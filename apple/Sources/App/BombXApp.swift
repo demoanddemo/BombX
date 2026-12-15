@@ -3,22 +3,30 @@ import AetherKit
 
 @main
 struct BombXApp: App {
+    @StateObject private var vm = AetherViewModel()
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
-        }
-    }
-}
+            TabView {
+                HomeDashboardView(vm: vm)
+                    .tabItem {
+                        Label("Dashboard", systemImage: "bolt.shield")
+                    }
 
-struct ContentView: View {
-    var body: some View {
-        VStack(spacing: 12) {
-            Text(AetherSharedConstants.appName)
-                .font(.title)
-            Text(helloFacade())
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                InspectorView(vm: vm)
+                    .tabItem {
+                        Label("Inspector", systemImage: "list.bullet.rectangle.portrait")
+                    }
+
+                DetourAndDiagnosticsView(vm: vm)
+                    .tabItem {
+                        Label("Routing", systemImage: "arrow.triangle.branch")
+                    }
+            }
+            .onChange(of: scenePhase) { newPhase in
+                vm.handleScenePhase(newPhase)
+            }
         }
-        .padding()
     }
 }

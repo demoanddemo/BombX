@@ -11,6 +11,7 @@ pub mod hysteria2;
 pub mod outbound;
 pub mod ring;
 pub mod runtime;
+pub mod smart_router;
 pub mod ss2022;
 pub mod transport;
 pub mod trojan;

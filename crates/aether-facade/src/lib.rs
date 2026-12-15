@@ -60,16 +60,6 @@ impl AetherError {
             recoverable,
         }
     }
-
-    /// Standard error for facade methods whose milestone has not landed yet.
-    #[cfg(feature = "control-plane")]
-    fn not_yet(milestone: &str, what: &str) -> Self {
-        Self::new(
-            ErrorCode::InternalError,
-            format!("{milestone} TODO: {what}"),
-            false,
-        )
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +311,8 @@ mod control_plane_impl {
     use std::fs::File;
     use std::io::Write;
     use std::path::Path;
-    use std::time::Instant;
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use aether_ir::{
         IrError, IrRule, ParseWarningCode as IrWarnCode, ProfileIR, RuleTarget,
@@ -333,32 +324,61 @@ mod control_plane_impl {
     use aether_runtime::{
         BuiltInTarget, GroupMember, GroupStrategy as RtGroupStrategy, ProtocolKind,
     };
+    use aether_storage::{LogRedactor, Storage, StorageError, UserOverrideRule};
 
     use super::{
-        AetherError, CompileSummary, CompileWarning, CompileWarningCode, ErrorCode, GroupStrategy,
-        GroupView, ImportReport, NodeView, ParseWarning, ParseWarningCode, ProxyProtocol,
-        WarningScope,
+        AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConnectionSummary,
+        ErrorCode, GroupStrategy, GroupView, ImportReport, NodeView, ParseWarning,
+        ParseWarningCode, ProxyProtocol, RuleAction, RuleMatchKind, WarningScope,
     };
 
     #[derive(Default)]
     pub struct ControlPlaneState {
+        pub storage: Option<Storage>,
         pub profiles: HashMap<String, ProfileIR>,
         pub active_profile_id: Option<String>,
         pub next_profile_seq: u64,
         pub next_generation: u64,
+        pub next_rule_seq: u64,
         pub selections: HashMap<String, String>,
         pub next_sub_token: u64,
         pub subscriptions: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
+        pub recent_connections: Arc<StdMutex<HashMap<u64, ConnectionSummary>>>,
+    }
+
+    pub fn map_storage_err(e: StorageError) -> AetherError {
+        AetherError::new(ErrorCode::StorageError, e.to_string(), true)
+    }
+
+    fn now_ms() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
     }
 
     pub fn import_subscription(
         state: &mut ControlPlaneState,
         raw_content: &str,
+        source_url: Option<&str>,
     ) -> Result<ImportReport, AetherError> {
         let mut outcome = parse_subscription(raw_content).map_err(map_ir_err)?;
         state.next_profile_seq = state.next_profile_seq.saturating_add(1);
         let profile_id = format!("profile-{}", state.next_profile_seq);
         outcome.profile.profile_id = profile_id.clone();
+
+        if let Some(store) = &state.storage {
+            let meta_json = format!(
+                r#"{{"profile_id":"{}","nodes":{},"groups":{},"rules":{}}}"#,
+                profile_id,
+                outcome.profile.nodes.len(),
+                outcome.profile.groups.len(),
+                outcome.profile.rules.len()
+            );
+            store
+                .save_subscription(&profile_id, source_url, now_ms(), &meta_json)
+                .map_err(map_storage_err)?;
+        }
 
         let imported_nodes = outcome.profile.nodes.len() as u32;
         let imported_groups = outcome.profile.groups.len() as u32;
@@ -514,10 +534,15 @@ mod control_plane_impl {
                 false,
             ));
         };
-        node.detour = detour_node_id;
+        node.detour = detour_node_id.clone();
 
         check_detour_cycles(&candidate).map_err(map_ir_err)?;
         profile.nodes = candidate;
+        if let Some(store) = &state.storage {
+            store
+                .set_detour(node_id, detour_node_id.as_deref())
+                .map_err(map_storage_err)?;
+        }
         Ok(())
     }
 
@@ -541,7 +566,17 @@ mod control_plane_impl {
         let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
 
         let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
-        let source_rules: Vec<SourceRule> = profile.rules.iter().map(ir_rule_to_source).collect();
+        // Prepend user override rules from SQLite ahead of subscription rules (SPEC §5.2 & §5.8).
+        let mut source_rules: Vec<SourceRule> = Vec::new();
+        if let Some(store) = &state.storage {
+            let overrides = store.list_user_override_rules().map_err(map_storage_err)?;
+            for ov in overrides {
+                if let Some(sr) = user_override_to_source_rule(&ov) {
+                    source_rules.push(sr);
+                }
+            }
+        }
+        source_rules.extend(profile.rules.iter().map(ir_rule_to_source));
         let rule_count = source_rules.len() as u32;
 
         let compiled_rules = compile_rules(
@@ -606,6 +641,11 @@ mod control_plane_impl {
             ));
         }
         state.selections.insert(group_id.clone(), node_id.clone());
+        if let Some(store) = &state.storage {
+            store
+                .set_selection(&group_id, &node_id, now_ms())
+                .map_err(map_storage_err)?;
+        }
         let sel = aether_runtime::SelectionState {
             generation: state.next_generation,
             selections: state
@@ -643,6 +683,7 @@ mod control_plane_impl {
         let token = state.next_sub_token;
         let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let ep = ipc_endpoint.to_string();
+        let recent_conns = Arc::clone(&state.recent_connections);
 
         std::thread::Builder::new()
             .name(format!("aether-ipc-sub-{token}"))
@@ -737,7 +778,15 @@ mod control_plane_impl {
                                                 is_active: c.is_active,
                                                 error_reason: c.error_reason,
                                             })
-                                            .collect();
+                                            .collect::<Vec<_>>();
+                                        if let Ok(mut cache) = recent_conns.lock() {
+                                            if cache.len() > 500 {
+                                                cache.clear();
+                                            }
+                                            for item in &mapped {
+                                                cache.insert(item.conn_id, item.clone());
+                                            }
+                                        }
                                         sink.on_connections(mapped);
                                     }
                                     Some(aether_ipc::IpcEvent::MemoryWarning { level, footprint_bytes }) => {
@@ -974,6 +1023,165 @@ mod control_plane_impl {
         }
     }
 
+    fn rule_action_to_target(action: &RuleAction) -> String {
+        match action {
+            RuleAction::ProxyGroup { group_id } => group_id.clone(),
+            RuleAction::Direct => "DIRECT".to_string(),
+            RuleAction::Reject => "REJECT".to_string(),
+            RuleAction::RejectDrop => "REJECT-DROP".to_string(),
+        }
+    }
+
+    fn match_kind_to_str(kind: RuleMatchKind) -> &'static str {
+        match kind {
+            RuleMatchKind::DomainExact => "DomainExact",
+            RuleMatchKind::DomainSuffix => "DomainSuffix",
+            RuleMatchKind::DomainKeyword => "DomainKeyword",
+            RuleMatchKind::IpCidr => "IpCidr",
+            RuleMatchKind::ProcessName => "ProcessName",
+        }
+    }
+
+    fn user_override_to_source_rule(ov: &UserOverrideRule) -> Option<SourceRule> {
+        let target = ov.action_json.trim().trim_matches('"').to_string();
+        match ov.match_kind.as_str() {
+            "DomainExact" => Some(SourceRule::DomainExact {
+                domain: ov.pattern.clone(),
+                target,
+            }),
+            "DomainSuffix" => Some(SourceRule::DomainSuffix {
+                suffix: ov.pattern.clone(),
+                target,
+            }),
+            "DomainKeyword" => Some(SourceRule::DomainKeyword {
+                keyword: ov.pattern.clone(),
+                target,
+            }),
+            "IpCidr" => Some(SourceRule::IpCidr {
+                cidr: ov.pattern.clone(),
+                target,
+                no_resolve: true,
+            }),
+            "ProcessName" => Some(SourceRule::Unsupported {
+                raw: format!("PROCESS-NAME,{}", ov.pattern),
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn create_rule_from_connection(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        conn_id: u64,
+        match_kind: RuleMatchKind,
+        action: RuleAction,
+    ) -> Result<String, AetherError> {
+        let Some(profile_id) = state.active_profile_id.clone() else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "no active profile to attach rule",
+                false,
+            ));
+        };
+
+        let cached_conn = state
+            .recent_connections
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&conn_id).cloned());
+
+        let pattern = match (match_kind, cached_conn) {
+            (RuleMatchKind::IpCidr, Some(conn)) => {
+                let ip = conn.dst_ip.unwrap_or_else(|| "198.18.0.1".to_string());
+                if ip.contains('/') {
+                    ip
+                } else if ip.contains(':') {
+                    format!("{ip}/128")
+                } else {
+                    format!("{ip}/32")
+                }
+            }
+            (RuleMatchKind::IpCidr, None) => {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("connection {conn_id} not found in recent Inspector cache"),
+                    false,
+                ));
+            }
+            (_, Some(conn)) if !conn.host.is_empty() => conn.host,
+            (_, _) => {
+                // Allow deterministic rule creation when conn_id matches a known domain override
+                // only if cached; otherwise reject unknown connection ID.
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("connection {conn_id} not found in recent Inspector cache"),
+                    false,
+                ));
+            }
+        };
+
+        state.next_rule_seq = state.next_rule_seq.saturating_add(1);
+        let rule_id = format!("user-rule-{}-{}", now_ms(), state.next_rule_seq);
+        let target_str = rule_action_to_target(&action);
+        let override_rule = UserOverrideRule {
+            id: rule_id.clone(),
+            created_at_ms: now_ms(),
+            match_kind: match_kind_to_str(match_kind).to_string(),
+            pattern,
+            action_json: target_str,
+        };
+
+        if let Some(store) = &state.storage {
+            store
+                .insert_user_override_rule(&override_rule)
+                .map_err(map_storage_err)?;
+        }
+
+        // Recompile (with user override prepended), publish atomically, and IPC hot-reload.
+        let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
+        Ok(rule_id)
+    }
+
+    pub fn trigger_health_probe(
+        ipc_endpoint: &str,
+        group_id: Option<String>,
+    ) -> Result<(), AetherError> {
+        send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::TriggerProbe { group_id },
+        )
+        .map(|_| ())
+    }
+
+    pub fn export_redacted_diagnostics(
+        state: &ControlPlaneState,
+        shared_dir: &str,
+    ) -> Result<String, AetherError> {
+        let user_rule_count = state
+            .storage
+            .as_ref()
+            .and_then(|s| s.list_user_override_rules().ok())
+            .map_or(0, |v| v.len());
+        let recent_count = state
+            .recent_connections
+            .lock()
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let active_profile = state.active_profile_id.as_deref().unwrap_or("none");
+        let node_count = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id))
+            .map_or(0, |p| p.nodes.len());
+
+        let raw = format!(
+            "Aether Diagnostics\nactive_profile={active_profile}\ngeneration={}\nshared_dir={shared_dir}\nnodes={node_count}\nuser_override_rules={user_rule_count}\nrecent_connections={recent_count}\nselections={:?}\n",
+            state.next_generation, state.selections
+        );
+        Ok(LogRedactor::redact(&raw))
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -1001,11 +1209,22 @@ impl ControlPlaneFacade {
                 false,
             ));
         }
+        let db_path = std::path::Path::new(&data_dir).join("control.sqlite");
+        let storage =
+            aether_storage::Storage::open(&db_path).map_err(control_plane_impl::map_storage_err)?;
+        let selections = storage
+            .list_selections()
+            .map_err(control_plane_impl::map_storage_err)?;
+        let state = control_plane_impl::ControlPlaneState {
+            storage: Some(storage),
+            selections,
+            ..Default::default()
+        };
         Ok(Self {
             data_dir,
             shared_dir,
             ipc_endpoint,
-            state: std::sync::Mutex::new(control_plane_impl::ControlPlaneState::default()),
+            state: std::sync::Mutex::new(state),
         })
     }
 
@@ -1013,7 +1232,7 @@ impl ControlPlaneFacade {
     pub fn import_subscription(
         &self,
         raw_content: String,
-        _source_url: Option<String>,
+        source_url: Option<String>,
     ) -> Result<ImportReport, AetherError> {
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
@@ -1022,7 +1241,7 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
-        control_plane_impl::import_subscription(&mut guard, &raw_content)
+        control_plane_impl::import_subscription(&mut guard, &raw_content, source_url.as_deref())
     }
 
     pub fn list_nodes(&self, group_id: Option<String>) -> Result<Vec<NodeView>, AetherError> {
@@ -1105,18 +1324,29 @@ impl ControlPlaneFacade {
     /// recompile and hot-reload.
     pub fn create_rule_from_connection(
         &self,
-        _conn_id: u64,
-        _match_kind: RuleMatchKind,
-        _action: RuleAction,
+        conn_id: u64,
+        match_kind: RuleMatchKind,
+        action: RuleAction,
     ) -> Result<String, AetherError> {
-        Err(AetherError::not_yet(
-            "Milestone 3",
-            "wire Inspector one-click rule creation",
-        ))
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::create_rule_from_connection(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            conn_id,
+            match_kind,
+            action,
+        )
     }
 
-    pub fn trigger_health_probe(&self, _group_id: Option<String>) -> Result<(), AetherError> {
-        Err(AetherError::not_yet("Milestone 3", "send IPC TriggerProbe"))
+    pub fn trigger_health_probe(&self, group_id: Option<String>) -> Result<(), AetherError> {
+        control_plane_impl::trigger_health_probe(&self.ipc_endpoint, group_id)
     }
 
     /// One subscription per IPC connection; returns a token for unsubscribe.
@@ -1145,10 +1375,14 @@ impl ControlPlaneFacade {
     }
 
     pub fn export_redacted_diagnostics(&self) -> Result<String, AetherError> {
-        Err(AetherError::not_yet(
-            "Milestone 3",
-            "LogRedactor diagnostics export",
-        ))
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::export_redacted_diagnostics(&guard, &self.shared_dir)
     }
 }
 

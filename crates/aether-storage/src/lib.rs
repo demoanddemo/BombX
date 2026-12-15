@@ -3,3 +3,9 @@
 //! Crate rules: `crates/aether-storage/AGENTS.md`.
 
 #![forbid(unsafe_code)]
+
+pub mod db;
+pub mod redactor;
+
+pub use db::{DailyTraffic, Storage, StorageError, StoredSubscription, UserOverrideRule};
+pub use redactor::{LogRedactor, REDACTED_PLACEHOLDER};

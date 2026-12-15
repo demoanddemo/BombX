@@ -38,3 +38,6 @@ aether-storage = { workspace = true, optional = true }
 aether-engine = { workspace = true, optional = true }
 aether-rules = { workspace = true, optional = true }
 aether-ipc = { workspace = true, optional = true }
+
+[dev-dependencies]
+aether-ipc = { workspace = true, features = ["client", "server"] }

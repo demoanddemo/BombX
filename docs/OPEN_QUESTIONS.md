@@ -22,9 +22,7 @@
 - **状态**：待决
 
 ### Q4 Smart Router 参数（SPEC §5.3.4 中的提议值）
-- **阻塞**：M3。
-- **待确认**：探测周期 30 s、RTT 归一化区间 100–1000 ms、抖动基准 200 ms、样本不足时 S_succ 取 0.5、未配置场景探测时重新分配 S_target 的权重、连接超时 1.5 s。
-- **状态**：待决
+- **状态**：已决（见页尾"已决"）
 
 ### Q5 订阅拉取在哪一层做
 - **阻塞**：M1 的"从 URL 导入"和 M3 的订阅管理 UI。
@@ -55,9 +53,7 @@
 - **状态**：待维护者确认
 
 ### Q11 最低系统版本与 Control Center 控件
-- **背景**：v2.0 要求最低 iOS 16，同时要求集成 Control Center，但 Control Center 控件需要 iOS 18。Dynamic Island 需要 iOS 16.1 以上且仅部分机型支持。
-- **推荐**：保留最低 iOS 16；Control Center 控件只在 iOS 18+ 上提供，在 SPEC §6.1 中注明。
-- **状态**：待决
+- **状态**：已决（见页尾"已决"）
 
 ---
 
@@ -65,3 +61,5 @@
 
 - **Q2（2026-12-15）**：Apple Developer Team `Zemin Shao`（Team ID：`X7C6U5RBVY`，Individual，有效至 `2027-09-08`，已开通 App Groups 与 Network Extensions）。App Bundle ID：`com.X7C6U5RBVY.bombx`；PacketTunnel Bundle ID：`com.X7C6U5RBVY.bombx.packet-tunnel`；AetherKit Bundle ID：`com.X7C6U5RBVY.bombx.kit`；App Group ID：`group.com.X7C6U5RBVY.bombx.shared`。结论已写入 `apple/project.yml`、`apple/Entitlements/{App,PacketTunnel}.entitlements` 与 `apple/Sources/AetherKit/AetherSharedConstants.swift`。
 - **Q6（2026-12-15）**：agent 在 Windows 本机开发并运行 `[A]` 门禁；`[A-mac]` 构建（XCFramework + XcodeGen + `xcodebuild`）通过 GitHub Actions `macos` runner 验证；维护者批准在 M0 `[A-mac]`/`[H]` 待签期间并行起草并推进 M1 纯 Rust 核心计划。
+- **Q4（2026-12-16）**：维护者确认直接采用 `SPEC §5.3.4` 提议的 Smart Router 参数默认值（30s 探测周期、无流量 5min/锁屏/低电量暂停主动探测、RTT 100–1000ms、抖动 200ms、样本 < 3 时 `S_succ = 0.5`、未配置场景探测时按比例重分配 `S_target` 权重、1.5s 连接超时、连续 2 周期领先 ≥ 12 分或连续 3 次真实连接失败即时切换）。
+- **Q11（2026-12-16）**：维护者确认最低系统版本保留 iOS 16.0，Control Center 控件通过 `@available(iOS 18.0, *)` 在 iOS 18+ 上渐进提供。
