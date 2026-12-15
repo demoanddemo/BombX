@@ -14,8 +14,7 @@
 - **状态**：待决
 
 ### Q2 Bundle ID、App Group ID、开发团队
-- **阻塞**：M0 的 `[H]` 项和 `apple/project.yml`。
-- **状态**：待维护者提供
+- **状态**：已决（见页尾"已决"）
 
 ### Q3 基准测试的参考硬件
 - **阻塞**：M1 bench 预算的强制执行（`AETHER_REFERENCE_HW=1`）。
@@ -35,9 +34,7 @@
 - **状态**：待决（涉及 facade API，必须由维护者决定）
 
 ### Q6 agent 在哪种环境下工作
-- **阻塞**：决定 `[A-mac]` 步骤能否由 agent 完成。
-- **选项**：macOS + Xcode（本地 Claude Code）或 Linux（云端）。选 Linux 时，M0 的 `[A-mac]` 只能由维护者在 Mac 上跑。
-- **状态**：待决
+- **状态**：已决（见页尾"已决"）
 
 ### Q7 Shadowrocket `.conf` 中除节点、策略组、规则之外的段
 - **背景**：`[General]` 的 `dns-server` / `skip-proxy`、`[Host]`、`[URL Rewrite]`、`[MITM]`、`[Script]`。
@@ -66,4 +63,5 @@
 
 ## 已决
 
-（暂无）
+- **Q2（2026-12-15）**：Apple Developer Team `Zemin Shao`（Team ID：`X7C6U5RBVY`，Individual，有效至 `2027-09-08`，已开通 App Groups 与 Network Extensions）。App Bundle ID：`com.X7C6U5RBVY.bombx`；PacketTunnel Bundle ID：`com.X7C6U5RBVY.bombx.packet-tunnel`；AetherKit Bundle ID：`com.X7C6U5RBVY.bombx.kit`；App Group ID：`group.com.X7C6U5RBVY.bombx.shared`。结论已写入 `apple/project.yml`、`apple/Entitlements/{App,PacketTunnel}.entitlements` 与 `apple/Sources/AetherKit/AetherSharedConstants.swift`。
+- **Q6（2026-12-15）**：agent 在 Windows 本机开发并运行 `[A]` 门禁；`[A-mac]` 构建（XCFramework + XcodeGen + `xcodebuild`）通过 GitHub Actions `macos` runner 验证；维护者批准在 M0 `[A-mac]`/`[H]` 待签期间并行起草并推进 M1 纯 Rust 核心计划。

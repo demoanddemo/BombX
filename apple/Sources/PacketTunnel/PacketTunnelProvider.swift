@@ -3,7 +3,7 @@ import os.log
 import AetherKit
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
-    private let logger = Logger(subsystem: "com.bombx.app.packet-tunnel", category: "tunnel")
+    private let logger = Logger(subsystem: "com.X7C6U5RBVY.bombx.packet-tunnel", category: "tunnel")
 
     override func startTunnel(
         options: [String: NSObject]?,
