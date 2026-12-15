@@ -47,14 +47,16 @@ build_role() {
     --config "$REPO_ROOT/bindings/$pkg/uniffi.toml" \
     --language swift --out-dir "$swift_out"
 
-  # Prepare headers directory for xcframework
+  # Prepare headers directory for xcframework (nest under $modname/ to prevent
+  # Xcode ProcessXCFramework colliding on Release-iphoneos/include/module.modulemap)
   local hdr_dir="$REPO_ROOT/target/xcframework-headers/$modname"
-  rm -rf "$hdr_dir" && mkdir -p "$hdr_dir"
-  cp "$swift_out"/*.h "$hdr_dir/"
+  local hdr_sub="$hdr_dir/$modname"
+  rm -rf "$hdr_dir" && mkdir -p "$hdr_sub"
+  cp "$swift_out"/*.h "$hdr_sub/"
   if [ -f "$swift_out/${modname}FFI.modulemap" ]; then
-    cp "$swift_out/${modname}FFI.modulemap" "$hdr_dir/module.modulemap"
+    cp "$swift_out/${modname}FFI.modulemap" "$hdr_sub/module.modulemap"
   elif [ -f "$swift_out/${libname}FFI.modulemap" ]; then
-    cp "$swift_out/${libname}FFI.modulemap" "$hdr_dir/module.modulemap"
+    cp "$swift_out/${libname}FFI.modulemap" "$hdr_sub/module.modulemap"
   fi
 
   # Create macOS universal static library
