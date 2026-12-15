@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   build-and-upload-testflight:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Checkout

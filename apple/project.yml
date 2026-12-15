@@ -25,6 +25,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx.kit
+        GENERATE_INFOPLIST_FILE: YES
+        MACH_O_TYPE: staticlib
 
   AetherProxy-iOS:
     type: application
@@ -38,8 +40,25 @@ targets:
           - "**/*.modulemap"
     entitlements:
       path: Entitlements/App.entitlements
+    info:
+      path: Info-App-iOS.plist
+      properties:
+        CFBundleDisplayName: BombX
+        CFBundleIconName: AppIcon
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     dependencies:
       - target: AetherKit_iOS
+        embed: false
       - target: PacketTunnel-iOS
         embed: true
       - framework: Frameworks/AetherCoreApp.xcframework
@@ -48,10 +67,7 @@ targets:
       base:
         PRODUCT_NAME: BombX
         PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx
-        INFOPLIST_KEY_CFBundleDisplayName: BombX
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   PacketTunnel-iOS:
     type: app-extension
@@ -65,16 +81,20 @@ targets:
           - "**/*.modulemap"
     entitlements:
       path: Entitlements/PacketTunnel.entitlements
+    info:
+      path: Info-PacketTunnel-iOS.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"
     dependencies:
       - target: AetherKit_iOS
+        embed: false
       - framework: Frameworks/AetherCoreTunnel.xcframework
         embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx.packet-tunnel
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
-        INFOPLIST_KEY_NSExtension_NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"
 
   AetherProxy-macOS:
     type: application
@@ -90,6 +110,7 @@ targets:
       path: Entitlements/App.entitlements
     dependencies:
       - target: AetherKit_macOS
+        embed: false
       - framework: Frameworks/AetherCoreApp.xcframework
         embed: false
     settings:
