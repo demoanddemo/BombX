@@ -12,9 +12,17 @@ workspace = true
 [features]
 default = []
 # Control plane: builds rules.arule from an ordered rule list. MAY pull heavy deps.
-compiler = []
+compiler = ["dep:blake3", "dep:fst"]
 # Data plane: read-only mmap loader + matcher. MUST stay allocation-free on the
 # lookup path and MUST NOT depend on aether-ir, YAML or SQLite.
-mmap-reader = []
+mmap-reader = ["dep:blake3", "dep:fst", "dep:memmap2"]
 
 [dependencies]
+blake3 = { workspace = true, optional = true }
+fst = { workspace = true, optional = true }
+memmap2 = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1.6"
+serde_json.workspace = true

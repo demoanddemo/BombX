@@ -13,6 +13,7 @@ workspace = true
 default = ["control-plane"]
 # Main App (SwiftUI / Flutter): IR parsing, rule compiling, SQLite, E2EE sync, IPC client
 control-plane = [
+    "dep:aether-runtime",
     "dep:aether-ir",
     "dep:aether-storage",
     "aether-rules/compiler",
@@ -30,6 +31,7 @@ data-plane = [
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
+aether-runtime = { workspace = true, optional = true }
 aether-ir = { workspace = true, optional = true }
 aether-storage = { workspace = true, optional = true }
 aether-engine = { workspace = true, optional = true }

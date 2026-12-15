@@ -1,0 +1,22 @@
+[package]
+name = "aether-ir-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aether-ir = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "parse_subscription"
+path = "fuzz_targets/parse_subscription.rs"
+test = false
+doc = false
+bench = false

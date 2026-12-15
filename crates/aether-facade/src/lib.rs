@@ -312,6 +312,454 @@ pub struct ControlPlaneFacade {
     data_dir: String,
     shared_dir: String,
     ipc_endpoint: String,
+    state: std::sync::Mutex<control_plane_impl::ControlPlaneState>,
+}
+
+#[cfg(feature = "control-plane")]
+mod control_plane_impl {
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::io::Write;
+    use std::path::Path;
+    use std::time::Instant;
+
+    use aether_ir::{
+        IrError, IrRule, ParseWarningCode as IrWarnCode, ProfileIR, RuleTarget,
+        WarningScope as IrWarnScope, check_detour_cycles, compile_runtime_bin, parse_subscription,
+    };
+    use aether_rules::{
+        CompileOptions, CompileWarningCode as RulesWarnCode, SourceRule, compile_rules,
+    };
+    use aether_runtime::{
+        BuiltInTarget, GroupMember, GroupStrategy as RtGroupStrategy, ProtocolKind,
+    };
+
+    use super::{
+        AetherError, CompileSummary, CompileWarning, CompileWarningCode, ErrorCode, GroupStrategy,
+        GroupView, ImportReport, NodeView, ParseWarning, ParseWarningCode, ProxyProtocol,
+        WarningScope,
+    };
+
+    #[derive(Default)]
+    pub struct ControlPlaneState {
+        pub profiles: HashMap<String, ProfileIR>,
+        pub active_profile_id: Option<String>,
+        pub next_profile_seq: u64,
+        pub next_generation: u64,
+    }
+
+    pub fn import_subscription(
+        state: &mut ControlPlaneState,
+        raw_content: &str,
+    ) -> Result<ImportReport, AetherError> {
+        let mut outcome = parse_subscription(raw_content).map_err(map_ir_err)?;
+        state.next_profile_seq = state.next_profile_seq.saturating_add(1);
+        let profile_id = format!("profile-{}", state.next_profile_seq);
+        outcome.profile.profile_id = profile_id.clone();
+
+        let imported_nodes = outcome.profile.nodes.len() as u32;
+        let imported_groups = outcome.profile.groups.len() as u32;
+        let imported_rules = outcome.profile.rules.len() as u32;
+        let warnings = outcome
+            .warnings
+            .into_iter()
+            .map(|w| ParseWarning {
+                scope: match w.scope {
+                    IrWarnScope::Node => WarningScope::Node,
+                    IrWarnScope::Group => WarningScope::Group,
+                    IrWarnScope::Rule => WarningScope::Rule,
+                },
+                index: w.index,
+                raw_name: w.raw_name,
+                code: map_parse_warn_code(w.code),
+                detail: w.detail,
+            })
+            .collect();
+
+        state.profiles.insert(profile_id.clone(), outcome.profile);
+        state.active_profile_id = Some(profile_id.clone());
+
+        Ok(ImportReport {
+            profile_id,
+            imported_nodes,
+            imported_groups,
+            imported_rules,
+            warnings,
+        })
+    }
+
+    pub fn list_nodes(state: &ControlPlaneState, group_id: Option<&str>) -> Vec<NodeView> {
+        let Some(profile_id) = state.active_profile_id.as_deref() else {
+            return Vec::new();
+        };
+        let Some(profile) = state.profiles.get(profile_id) else {
+            return Vec::new();
+        };
+
+        let allowed_ids: Option<std::collections::HashSet<&str>> = group_id.map(|gid| {
+            profile
+                .groups
+                .iter()
+                .find(|g| g.id == gid || g.name == gid)
+                .map(|g| {
+                    g.members
+                        .iter()
+                        .filter_map(|m| match m {
+                            GroupMember::Node(id) => Some(id.as_str()),
+                            GroupMember::Group(_) | GroupMember::BuiltIn(_) => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+
+        profile
+            .nodes
+            .iter()
+            .filter(|n| {
+                allowed_ids
+                    .as_ref()
+                    .is_none_or(|set| set.contains(n.id.as_str()))
+            })
+            .map(|n| NodeView {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                protocol: map_protocol(n.protocol_kind()),
+                server: n.server.clone(),
+                port: n.port,
+                region_tag: n.region_tag.clone(),
+                detour_node_id: n.detour.clone(),
+                health_score: 0,
+                rtt_ms: None,
+            })
+            .collect()
+    }
+
+    pub fn list_groups(state: &ControlPlaneState) -> Vec<GroupView> {
+        let Some(profile_id) = state.active_profile_id.as_deref() else {
+            return Vec::new();
+        };
+        let Some(profile) = state.profiles.get(profile_id) else {
+            return Vec::new();
+        };
+
+        profile
+            .groups
+            .iter()
+            .map(|g| {
+                let member_ids: Vec<String> = g
+                    .members
+                    .iter()
+                    .map(|m| match m {
+                        GroupMember::Node(id) | GroupMember::Group(id) => id.clone(),
+                        GroupMember::BuiltIn(b) => builtin_name(*b).to_string(),
+                    })
+                    .collect();
+                GroupView {
+                    id: g.id.clone(),
+                    name: g.name.clone(),
+                    strategy: map_strategy(g.strategy),
+                    active_node_id: member_ids.first().cloned(),
+                    member_ids,
+                    health_score: 0,
+                }
+            })
+            .collect()
+    }
+
+    pub fn set_detour(
+        state: &mut ControlPlaneState,
+        node_id: &str,
+        detour_node_id: Option<String>,
+    ) -> Result<(), AetherError> {
+        let Some(profile_id) = state.active_profile_id.clone() else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "no active profile",
+                false,
+            ));
+        };
+        let Some(profile) = state.profiles.get_mut(&profile_id) else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "active profile not found",
+                false,
+            ));
+        };
+
+        if let Some(ref target) = detour_node_id
+            && !profile
+                .nodes
+                .iter()
+                .any(|n| n.id == *target || n.name == *target)
+        {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("detour target '{target}' does not exist"),
+                false,
+            ));
+        }
+
+        let mut candidate = profile.nodes.clone();
+        let Some(node) = candidate
+            .iter_mut()
+            .find(|n| n.id == node_id || n.name == node_id)
+        else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("node '{node_id}' does not exist"),
+                false,
+            ));
+        };
+        node.detour = detour_node_id;
+
+        check_detour_cycles(&candidate).map_err(map_ir_err)?;
+        profile.nodes = candidate;
+        Ok(())
+    }
+
+    pub fn compile_and_activate(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        profile_id: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        let Some(profile) = state.profiles.get(profile_id).cloned() else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("profile '{profile_id}' not found"),
+                false,
+            ));
+        };
+
+        let start = Instant::now();
+        let generation = state.next_generation.saturating_add(1);
+
+        let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
+
+        let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
+        let source_rules: Vec<SourceRule> = profile.rules.iter().map(ir_rule_to_source).collect();
+        let rule_count = source_rules.len() as u32;
+
+        let compiled_rules = compile_rules(
+            &source_rules,
+            &CompileOptions {
+                generation,
+                groups,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
+
+        publish_generation(
+            shared_dir,
+            generation,
+            &runtime_bytes,
+            &compiled_rules.bytes,
+        )?;
+
+        state.next_generation = generation;
+        state.active_profile_id = Some(profile_id.to_string());
+
+        let compile_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let warnings = compiled_rules
+            .warnings
+            .into_iter()
+            .map(|w| CompileWarning {
+                rule_index: w.rule_index,
+                code: map_compile_warn_code(w.code),
+                detail: w.detail,
+            })
+            .collect();
+
+        Ok(CompileSummary {
+            generation,
+            runtime_bytes: runtime_bytes.len() as u64,
+            rule_blob_bytes: compiled_rules.bytes.len() as u64,
+            rule_count,
+            compile_ms,
+            warnings,
+        })
+    }
+
+    /// Atomic publish per SPEC §5.7: write into `gen-<N>.tmp/`, fsync, rename to
+    /// `gen-<N>/`, write `current.tmp`, fsync, rename to `current`.
+    fn publish_generation(
+        shared_dir: &str,
+        generation: u64,
+        runtime_bytes: &[u8],
+        rule_bytes: &[u8],
+    ) -> Result<(), AetherError> {
+        let base = Path::new(shared_dir);
+        std::fs::create_dir_all(base).map_err(map_io_err)?;
+
+        let gen_name = format!("gen-{generation:06}");
+        let tmp_dir = base.join(format!("{gen_name}.tmp"));
+        let final_dir = base.join(&gen_name);
+
+        if tmp_dir.exists() {
+            std::fs::remove_dir_all(&tmp_dir).map_err(map_io_err)?;
+        }
+        std::fs::create_dir_all(&tmp_dir).map_err(map_io_err)?;
+
+        write_and_sync(&tmp_dir.join("runtime.bin"), runtime_bytes)?;
+        write_and_sync(&tmp_dir.join("rules.arule"), rule_bytes)?;
+
+        std::fs::rename(&tmp_dir, &final_dir).map_err(map_io_err)?;
+
+        let current_tmp = base.join("current.tmp");
+        let current_path = base.join("current");
+        write_and_sync(&current_tmp, format!("{gen_name}\n").as_bytes())?;
+        // On Windows, rename fails if target exists; remove old pointer file before rename if needed.
+        if current_path.exists() {
+            let _ = std::fs::remove_file(&current_path);
+        }
+        std::fs::rename(&current_tmp, &current_path).map_err(map_io_err)?;
+        Ok(())
+    }
+
+    fn write_and_sync(path: &Path, data: &[u8]) -> Result<(), AetherError> {
+        let mut f = File::create(path).map_err(map_io_err)?;
+        f.write_all(data).map_err(map_io_err)?;
+        f.sync_all().map_err(map_io_err)?;
+        Ok(())
+    }
+
+    fn map_io_err(e: std::io::Error) -> AetherError {
+        AetherError::new(
+            ErrorCode::StorageError,
+            format!("publish I/O error: {e}"),
+            true,
+        )
+    }
+
+    fn map_ir_err(err: IrError) -> AetherError {
+        match err {
+            IrError::ParseFailed(msg) => AetherError::new(ErrorCode::ParseFailed, msg, false),
+            IrError::CircularDetour { cycle } => AetherError::new(
+                ErrorCode::CircularDetour,
+                format!("circular detour: {cycle}"),
+                false,
+            ),
+            IrError::RuntimeEncode(msg) => AetherError::new(ErrorCode::CompileFailed, msg, false),
+        }
+    }
+
+    fn map_protocol(p: ProtocolKind) -> ProxyProtocol {
+        match p {
+            ProtocolKind::Vless => ProxyProtocol::Vless,
+            ProtocolKind::Vmess => ProxyProtocol::Vmess,
+            ProtocolKind::Trojan => ProxyProtocol::Trojan,
+            ProtocolKind::Shadowsocks => ProxyProtocol::Shadowsocks,
+            ProtocolKind::Hysteria2 => ProxyProtocol::Hysteria2,
+            ProtocolKind::Tuic => ProxyProtocol::Tuic,
+            ProtocolKind::WireGuard => ProxyProtocol::WireGuard,
+            ProtocolKind::Socks5 => ProxyProtocol::Socks5,
+            ProtocolKind::Http => ProxyProtocol::Http,
+            ProtocolKind::AnyTls => ProxyProtocol::AnyTls,
+        }
+    }
+
+    fn map_strategy(s: RtGroupStrategy) -> GroupStrategy {
+        match s {
+            RtGroupStrategy::Manual => GroupStrategy::Manual,
+            RtGroupStrategy::SmartAuto => GroupStrategy::SmartAuto,
+            RtGroupStrategy::Fallback => GroupStrategy::Fallback,
+            RtGroupStrategy::LoadBalance => GroupStrategy::LoadBalance,
+        }
+    }
+
+    fn builtin_name(b: BuiltInTarget) -> &'static str {
+        match b {
+            BuiltInTarget::Direct => "DIRECT",
+            BuiltInTarget::Reject => "REJECT",
+            BuiltInTarget::RejectDrop => "REJECT-DROP",
+            BuiltInTarget::Dns => "DNS",
+        }
+    }
+
+    fn rule_target_to_string(t: &RuleTarget) -> String {
+        match t {
+            RuleTarget::BuiltIn(b) => builtin_name(*b).to_string(),
+            RuleTarget::GroupOrNode(s) => s.clone(),
+        }
+    }
+
+    fn ir_rule_to_source(rule: &IrRule) -> SourceRule {
+        match rule {
+            IrRule::DomainExact { domain, target } => SourceRule::DomainExact {
+                domain: domain.clone(),
+                target: rule_target_to_string(target),
+            },
+            IrRule::DomainSuffix { suffix, target } => SourceRule::DomainSuffix {
+                suffix: suffix.clone(),
+                target: rule_target_to_string(target),
+            },
+            IrRule::DomainKeyword { keyword, target } => SourceRule::DomainKeyword {
+                keyword: keyword.clone(),
+                target: rule_target_to_string(target),
+            },
+            IrRule::IpCidr {
+                cidr,
+                target,
+                no_resolve,
+            } => SourceRule::IpCidr {
+                cidr: cidr.clone(),
+                target: rule_target_to_string(target),
+                no_resolve: *no_resolve,
+            },
+            IrRule::GeoIp {
+                code,
+                target,
+                no_resolve,
+            } => SourceRule::GeoIp {
+                code: code.clone(),
+                target: rule_target_to_string(target),
+                no_resolve: *no_resolve,
+            },
+            IrRule::GeoSite { code, target } => SourceRule::GeoSite {
+                code: code.clone(),
+                target: rule_target_to_string(target),
+            },
+            IrRule::RuleSet { name, target } => SourceRule::RuleSet {
+                name: name.clone(),
+                target: rule_target_to_string(target),
+            },
+            IrRule::ProcessName { name, .. } => SourceRule::Unsupported {
+                raw: format!("PROCESS-NAME,{name}"),
+            },
+            IrRule::Final { target } => SourceRule::Final {
+                target: rule_target_to_string(target),
+            },
+            IrRule::Unsupported { raw, .. } => SourceRule::Unsupported { raw: raw.clone() },
+        }
+    }
+
+    fn map_parse_warn_code(c: IrWarnCode) -> ParseWarningCode {
+        match c {
+            IrWarnCode::UnknownScheme => ParseWarningCode::UnknownScheme,
+            IrWarnCode::MissingField => ParseWarningCode::MissingField,
+            IrWarnCode::InvalidPort => ParseWarningCode::InvalidPort,
+            IrWarnCode::InvalidAddress => ParseWarningCode::InvalidAddress,
+            IrWarnCode::InvalidBase64 => ParseWarningCode::InvalidBase64,
+            IrWarnCode::InvalidJson => ParseWarningCode::InvalidJson,
+            IrWarnCode::UnsupportedOption => ParseWarningCode::UnsupportedOption,
+            IrWarnCode::DuplicateNode => ParseWarningCode::DuplicateNode,
+            IrWarnCode::UnknownDetourTarget => ParseWarningCode::UnknownDetourTarget,
+            IrWarnCode::UnknownGroupMember => ParseWarningCode::UnknownGroupMember,
+            IrWarnCode::MalformedRule => ParseWarningCode::MalformedRule,
+        }
+    }
+
+    fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
+        match c {
+            RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
+            RulesWarnCode::UnsupportedMatcher => CompileWarningCode::UnsupportedMatcher,
+            RulesWarnCode::DeadRuleAfterMatch => CompileWarningCode::DeadRuleAfterMatch,
+            RulesWarnCode::UnknownTarget => CompileWarningCode::UnknownTarget,
+            RulesWarnCode::GeoDataUnavailable => CompileWarningCode::GeoDataUnavailable,
+            RulesWarnCode::EmptyRuleSet => CompileWarningCode::EmptyRuleSet,
+        }
+    }
 }
 
 #[cfg(feature = "control-plane")]
@@ -333,27 +781,46 @@ impl ControlPlaneFacade {
             data_dir,
             shared_dir,
             ipc_endpoint,
+            state: std::sync::Mutex::new(control_plane_impl::ControlPlaneState::default()),
         })
     }
 
     /// Detect format, parse with per-entry fault tolerance, persist.
     pub fn import_subscription(
         &self,
-        _raw_content: String,
+        raw_content: String,
         _source_url: Option<String>,
     ) -> Result<ImportReport, AetherError> {
-        Err(AetherError::not_yet(
-            "Milestone 1",
-            "wire aether-ir subscription parser",
-        ))
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::import_subscription(&mut guard, &raw_content)
     }
 
-    pub fn list_nodes(&self, _group_id: Option<String>) -> Result<Vec<NodeView>, AetherError> {
-        Ok(Vec::new())
+    pub fn list_nodes(&self, group_id: Option<String>) -> Result<Vec<NodeView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        Ok(control_plane_impl::list_nodes(&guard, group_id.as_deref()))
     }
 
     pub fn list_groups(&self) -> Result<Vec<GroupView>, AetherError> {
-        Ok(Vec::new())
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        Ok(control_plane_impl::list_groups(&guard))
     }
 
     /// Persist the manual selection (SQLite + `shared/state/selection.bin`)
@@ -369,22 +836,30 @@ impl ControlPlaneFacade {
     /// Takes effect after the next `compile_and_activate`.
     pub fn set_detour(
         &self,
-        _node_id: String,
-        _detour_node_id: Option<String>,
+        node_id: String,
+        detour_node_id: Option<String>,
     ) -> Result<(), AetherError> {
-        Err(AetherError::not_yet(
-            "Milestone 1",
-            "detour graph validation and persistence",
-        ))
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_detour(&mut guard, &node_id, detour_node_id)
     }
 
     /// Compile `runtime.bin` + `rules.arule` into a new generation directory,
     /// publish it atomically, and ask the data plane to reload (SPEC §5.7).
-    pub fn compile_and_activate(&self, _profile_id: String) -> Result<CompileSummary, AetherError> {
-        Err(AetherError::not_yet(
-            "Milestone 1",
-            "wire runtime.bin + rules.arule compiler",
-        ))
+    pub fn compile_and_activate(&self, profile_id: String) -> Result<CompileSummary, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::compile_and_activate(&mut guard, &self.shared_dir, &profile_id)
     }
 
     /// Add a rule to the user override layer from an Inspector connection,
@@ -512,6 +987,73 @@ mod tests {
             .expect("empty data_dir must be rejected");
         assert_eq!(err.code, ErrorCode::InvalidArgument);
         assert!(!err.recoverable);
+    }
+
+    #[cfg(feature = "control-plane")]
+    #[test]
+    fn control_plane_import_detour_and_compile_publish() {
+        let tmp =
+            std::env::temp_dir().join(format!("aether_facade_m1_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let shared = tmp.join("shared");
+        let facade = ControlPlaneFacade::init(
+            tmp.join("data").to_string_lossy().into_owned(),
+            shared.to_string_lossy().into_owned(),
+            "ipc://test".into(),
+        )
+        .expect("init");
+
+        let yaml = r#"
+proxies:
+  - {name: "NodeA", type: trojan, server: a.example.com, port: 443, password: p1}
+  - {name: "NodeB", type: trojan, server: b.example.com, port: 443, password: p2}
+proxy-groups:
+  - {name: "Proxy", type: select, proxies: ["NodeA", "NodeB", DIRECT]}
+rules:
+  - DOMAIN-SUFFIX,example.com,Proxy
+  - MATCH,DIRECT
+"#;
+        let report = facade
+            .import_subscription(yaml.to_string(), None)
+            .expect("import");
+        assert_eq!(report.imported_nodes, 2);
+        assert_eq!(report.imported_groups, 1);
+        assert_eq!(report.imported_rules, 2);
+        assert!(report.warnings.is_empty());
+
+        assert_eq!(facade.list_nodes(None).expect("list_nodes").len(), 2);
+        assert_eq!(
+            facade
+                .list_nodes(Some("Proxy".into()))
+                .expect("list_nodes by group")
+                .len(),
+            2
+        );
+        assert_eq!(facade.list_groups().expect("list_groups").len(), 1);
+
+        // Valid detour A -> B succeeds; adding B -> A must fail with CircularDetour.
+        facade
+            .set_detour("NodeA".into(), Some("NodeB".into()))
+            .expect("valid detour");
+        let cycle_err = facade
+            .set_detour("NodeB".into(), Some("NodeA".into()))
+            .unwrap_err();
+        assert_eq!(cycle_err.code, ErrorCode::CircularDetour);
+
+        let summary = facade
+            .compile_and_activate(report.profile_id)
+            .expect("compile_and_activate");
+        assert_eq!(summary.generation, 1);
+        assert!(summary.runtime_bytes > 0);
+        assert!(summary.rule_blob_bytes >= 256);
+        assert_eq!(summary.rule_count, 2);
+
+        let current = std::fs::read_to_string(shared.join("current")).expect("read current");
+        assert_eq!(current.trim(), "gen-000001");
+        assert!(shared.join("gen-000001/runtime.bin").is_file());
+        assert!(shared.join("gen-000001/rules.arule").is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[cfg(feature = "data-plane")]

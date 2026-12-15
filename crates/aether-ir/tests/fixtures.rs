@@ -1,0 +1,208 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use aether_ir::{IrError, compile_runtime_bin, parse_subscription};
+use serde_json::Value;
+
+fn fixtures_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/subscriptions")
+}
+
+#[test]
+fn subscription_fixtures_conform_to_manifest() {
+    let root = fixtures_root();
+    let manifest_text =
+        std::fs::read_to_string(root.join("manifest.json")).expect("read manifest.json");
+    let manifest: Value = serde_json::from_str(&manifest_text).expect("valid manifest JSON");
+    let cases = manifest["cases"]
+        .as_array()
+        .expect("manifest.cases must be array");
+    assert!(!cases.is_empty(), "manifest must contain cases");
+
+    for case in cases {
+        let rel = case["file"].as_str().expect("case.file");
+        let raw = std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("failed reading fixture {rel}: {e}"));
+        let expect = &case["expect"];
+        let expect_result = expect["result"].as_str().expect("expect.result");
+
+        match expect_result {
+            "error" => {
+                let err = parse_subscription(&raw)
+                    .expect_err(&format!("fixture {rel} expected parse error"));
+                let expected_code = expect["error_code"].as_str().expect("expect.error_code");
+                match expected_code {
+                    "ParseFailed" => assert!(
+                        matches!(err, IrError::ParseFailed(_)),
+                        "{rel}: expected ParseFailed, got {err:?}"
+                    ),
+                    other => panic!("{rel}: unexpected error_code {other}"),
+                }
+            }
+            "ok" => {
+                let outcome = parse_subscription(&raw)
+                    .unwrap_or_else(|e| panic!("fixture {rel} failed to parse: {e}"));
+
+                if let Some(fmt) = case.get("detected_format").and_then(Value::as_str) {
+                    let actual_fmt = format!("{:?}", outcome.detected_format);
+                    assert_eq!(actual_fmt, fmt, "{rel}: detected_format mismatch");
+                }
+
+                let exp_nodes = expect["nodes"].as_u64().expect("expect.nodes") as usize;
+                let exp_groups = expect["groups"].as_u64().expect("expect.groups") as usize;
+                let exp_rules = expect["rules"].as_u64().expect("expect.rules") as usize;
+
+                assert_eq!(
+                    outcome.profile.nodes.len(),
+                    exp_nodes,
+                    "{rel}: node count mismatch (warnings: {:?})",
+                    outcome.warnings
+                );
+                assert_eq!(
+                    outcome.profile.groups.len(),
+                    exp_groups,
+                    "{rel}: group count mismatch (warnings: {:?})",
+                    outcome.warnings
+                );
+                assert_eq!(
+                    outcome.profile.rules.len(),
+                    exp_rules,
+                    "{rel}: rule count mismatch (warnings: {:?})",
+                    outcome.warnings
+                );
+
+                // Compare warnings as an order-insensitive exact multiset of (scope, index, code).
+                let mut actual_warns: BTreeMap<(String, u32, String), usize> = BTreeMap::new();
+                for w in &outcome.warnings {
+                    let key = (format!("{:?}", w.scope), w.index, format!("{:?}", w.code));
+                    *actual_warns.entry(key).or_insert(0) += 1;
+                }
+
+                let mut exp_warns: BTreeMap<(String, u32, String), usize> = BTreeMap::new();
+                for w in expect["warnings"].as_array().expect("expect.warnings") {
+                    let key = (
+                        w["scope"].as_str().expect("scope").to_string(),
+                        w["index"].as_u64().expect("index") as u32,
+                        w["code"].as_str().expect("code").to_string(),
+                    );
+                    *exp_warns.entry(key).or_insert(0) += 1;
+                }
+                assert_eq!(
+                    actual_warns, exp_warns,
+                    "{rel}: warnings multiset mismatch.\nActual full warnings: {:?}",
+                    outcome.warnings
+                );
+
+                // `same_nodes_as` cross-check.
+                if let Some(other_rel) = case.get("same_nodes_as").and_then(Value::as_str) {
+                    let other_raw =
+                        std::fs::read_to_string(root.join(other_rel)).expect("read same_nodes_as");
+                    let other = parse_subscription(&other_raw).expect("parse same_nodes_as");
+                    assert_eq!(
+                        outcome.profile.nodes, other.profile.nodes,
+                        "{rel}: nodes differ from {other_rel}"
+                    );
+                }
+
+                // `node_checks`
+                if let Some(checks) = case.get("node_checks").and_then(Value::as_array) {
+                    for chk in checks {
+                        let name = chk["name"].as_str().expect("node_check.name");
+                        let node = outcome
+                            .profile
+                            .nodes
+                            .iter()
+                            .find(|n| n.name == name)
+                            .unwrap_or_else(|| panic!("{rel}: missing node '{name}'"));
+
+                        if let Some(proto) = chk.get("protocol").and_then(Value::as_str) {
+                            assert_eq!(
+                                format!("{:?}", node.protocol_kind()),
+                                proto,
+                                "{rel}: node '{name}' protocol mismatch"
+                            );
+                        }
+                        if let Some(server) = chk.get("server").and_then(Value::as_str) {
+                            assert_eq!(node.server, server, "{rel}: node '{name}' server mismatch");
+                        }
+                        if let Some(port) = chk.get("port").and_then(Value::as_u64) {
+                            assert_eq!(
+                                u64::from(node.port),
+                                port,
+                                "{rel}: node '{name}' port mismatch"
+                            );
+                        }
+                        if let Some(region) = chk.get("region_tag") {
+                            assert_eq!(
+                                node.region_tag.as_deref(),
+                                region.as_str(),
+                                "{rel}: node '{name}' region_tag mismatch"
+                            );
+                        }
+                        if let Some(detour_val) = chk.get("detour") {
+                            assert_eq!(
+                                node.detour.as_deref(),
+                                detour_val.as_str(),
+                                "{rel}: node '{name}' detour mismatch"
+                            );
+                        }
+                    }
+                }
+
+                // `group_checks`
+                if let Some(checks) = case.get("group_checks").and_then(Value::as_array) {
+                    for chk in checks {
+                        let name = chk["name"].as_str().expect("group_check.name");
+                        let group = outcome
+                            .profile
+                            .groups
+                            .iter()
+                            .find(|g| g.name == name)
+                            .unwrap_or_else(|| panic!("{rel}: missing group '{name}'"));
+
+                        if let Some(strat) = chk.get("strategy").and_then(Value::as_str) {
+                            assert_eq!(
+                                format!("{:?}", group.strategy),
+                                strat,
+                                "{rel}: group '{name}' strategy mismatch"
+                            );
+                        }
+                        if let Some(count) = chk.get("member_count").and_then(Value::as_u64) {
+                            assert_eq!(
+                                group.members.len(),
+                                count as usize,
+                                "{rel}: group '{name}' member_count mismatch"
+                            );
+                        }
+                    }
+                }
+
+                // Detour cycle compile_expect check.
+                if let Some(ce) = case.get("compile_expect")
+                    && ce.get("result").and_then(Value::as_str) == Some("error")
+                    && ce.get("error_code").and_then(Value::as_str) == Some("CircularDetour")
+                {
+                    let err = compile_runtime_bin(&outcome.profile, 1)
+                        .expect_err(&format!("{rel}: expected CircularDetour"));
+                    let msg = err.to_string();
+                    assert!(
+                        matches!(err, IrError::CircularDetour { .. }),
+                        "{rel}: expected CircularDetour, got {err:?}"
+                    );
+                    if let Some(substrs) = ce.get("message_contains").and_then(Value::as_array) {
+                        for s in substrs {
+                            let needle = s.as_str().expect("needle");
+                            assert!(
+                                msg.contains(needle),
+                                "{rel}: CircularDetour message '{msg}' missing '{needle}'"
+                            );
+                        }
+                    }
+                }
+            }
+            other => panic!("{rel}: unknown expect.result '{other}'"),
+        }
+    }
+}

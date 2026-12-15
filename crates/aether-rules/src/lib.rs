@@ -8,6 +8,26 @@
 #![deny(unsafe_code)] // the mmap call site is the only allowed exception, with a SAFETY comment
 #![deny(clippy::indexing_slicing)]
 
+pub mod types;
+
+#[cfg(feature = "compiler")]
+pub mod compiler;
+
+#[cfg(feature = "mmap-reader")]
+pub mod reader;
+
+pub use types::{
+    Action, AruleError, AruleHeader, CompileWarning, CompileWarningCode, GeoSiteEntry,
+    MAX_DOMAIN_LEN, MatchDecision, MatchHit, REVERSED_KEY_BUF_LEN, SectionSlot, SourceRule,
+    host_contains_keyword_ci, write_reversed_domain_key,
+};
+
+#[cfg(feature = "compiler")]
+pub use compiler::{CompileOptions, CompileOutput, compile_rules};
+
+#[cfg(feature = "mmap-reader")]
+pub use reader::{Ipv4Entry, Ipv6Entry, RuleMatcher};
+
 /// Layout constants for `rules.arule` v1 (docs/ARULE_FORMAT.md §2–§3).
 /// All integers little-endian; IP addresses in network byte order.
 pub mod format {
@@ -71,16 +91,6 @@ pub mod format {
         RejectDrop = 2,
         ProxyGroup = 3,
     }
-}
-
-#[cfg(feature = "compiler")]
-pub mod compiler {
-    //! Ordered rule list -> `rules.arule` bytes (Milestone 1).
-}
-
-#[cfg(feature = "mmap-reader")]
-pub mod reader {
-    //! Zero-copy, allocation-free matcher over a mapped `rules.arule` (Milestone 1).
 }
 
 // The v2.0 spec asked for a 64-byte header that could not hold its own fields

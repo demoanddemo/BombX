@@ -1,0 +1,350 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use aether_runtime::{
+    BuiltInTarget, GroupMember, GroupStrategy, HEADER_LEN, MAGIC, ProtocolConfig, ProtocolKind,
+    RealityConfig, RuntimeDnsConfig, RuntimeError, RuntimeGroup, RuntimeNode, RuntimeProfile,
+    SCHEMA_VERSION, SELECTION_MAGIC, SelectionState, TlsConfig, TransportConfig,
+    decode_runtime_profile, decode_selection_state, encode_runtime_profile, encode_selection_state,
+    peek_runtime_header, peek_selection_header,
+};
+
+fn sample_node(
+    id: &str,
+    protocol: ProtocolConfig,
+    transport: TransportConfig,
+    tls: Option<TlsConfig>,
+) -> RuntimeNode {
+    RuntimeNode {
+        id: id.to_string(),
+        name: format!("Node {id} 🇭🇰"),
+        server: "2001:db8::1".to_string(),
+        port: 443,
+        region_tag: Some("HK".to_string()),
+        detour_node_id: None,
+        protocol,
+        transport,
+        tls,
+        udp_enabled: true,
+    }
+}
+
+fn full_sample_profile(generation: u64) -> RuntimeProfile {
+    let tls_reality = TlsConfig {
+        server_name: Some("www.example.com".to_string()),
+        alpn: vec!["h2".to_string(), "http/1.1".to_string()],
+        insecure: false,
+        fingerprint: Some("chrome".to_string()),
+        reality: Some(RealityConfig {
+            public_key: "pub_key_placeholder".to_string(),
+            short_id: Some("01234567".to_string()),
+            spider_x: Some("/".to_string()),
+        }),
+    };
+
+    let nodes = vec![
+        sample_node(
+            "n-vless",
+            ProtocolConfig::Vless {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: Some("xtls-rprx-vision".to_string()),
+                encryption: Some("none".to_string()),
+                packet_encoding: Some("xudp".to_string()),
+            },
+            TransportConfig::Tcp,
+            Some(tls_reality),
+        ),
+        sample_node(
+            "n-vmess",
+            ProtocolConfig::Vmess {
+                uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                alter_id: 0,
+                security: "auto".to_string(),
+            },
+            TransportConfig::Ws {
+                path: "/ws".to_string(),
+                host: Some("ws.example.com".to_string()),
+                headers: vec![("X-Test".to_string(), "1".to_string())],
+                max_early_data: Some(2048),
+                early_data_header_name: Some("Sec-WebSocket-Protocol".to_string()),
+            },
+            Some(TlsConfig::default()),
+        ),
+        sample_node(
+            "n-trojan",
+            ProtocolConfig::Trojan {
+                password: "secret".to_string(),
+            },
+            TransportConfig::Grpc {
+                service_name: "grpc-svc".to_string(),
+                authority: Some("auth.example.com".to_string()),
+            },
+            Some(TlsConfig::default()),
+        ),
+        sample_node(
+            "n-ss",
+            ProtocolConfig::Shadowsocks {
+                method: "2022-blake3-aes-128-gcm".to_string(),
+                password: "ss-password".to_string(),
+                plugin: Some("obfs-local".to_string()),
+                plugin_opts: Some("obfs=tls".to_string()),
+            },
+            TransportConfig::Tcp,
+            None,
+        ),
+        sample_node(
+            "n-hy2",
+            ProtocolConfig::Hysteria2 {
+                password: "hy2-password".to_string(),
+                obfs_type: Some("salamander".to_string()),
+                obfs_password: Some("salamander-pw".to_string()),
+                up_mbps: Some(50),
+                down_mbps: Some(200),
+                hop_ports: Some("20000-30000".to_string()),
+                hop_interval_secs: Some(30),
+            },
+            TransportConfig::Quic,
+            Some(TlsConfig::default()),
+        ),
+        sample_node(
+            "n-tuic",
+            ProtocolConfig::Tuic {
+                uuid: "33333333-3333-3333-3333-333333333333".to_string(),
+                password: "tuic-password".to_string(),
+                congestion_control: Some("bbr".to_string()),
+                udp_relay_mode: Some("native".to_string()),
+                zero_rtt_handshake: true,
+            },
+            TransportConfig::Quic,
+            Some(TlsConfig::default()),
+        ),
+        sample_node(
+            "n-wg",
+            ProtocolConfig::WireGuard {
+                private_key: "wg-priv".to_string(),
+                peer_public_key: "wg-pub".to_string(),
+                pre_shared_key: Some("wg-psk".to_string()),
+                local_addresses: vec!["10.0.0.2/32".to_string(), "fd00::2/128".to_string()],
+                mtu: Some(1280),
+                reserved: Some([1, 2, 3]),
+            },
+            TransportConfig::Tcp,
+            None,
+        ),
+        sample_node(
+            "n-socks5",
+            ProtocolConfig::Socks5 {
+                username: Some("u".to_string()),
+                password: Some("p".to_string()),
+            },
+            TransportConfig::HttpUpgrade {
+                path: "/up".to_string(),
+                host: Some("up.example.com".to_string()),
+                headers: Vec::new(),
+            },
+            None,
+        ),
+        sample_node(
+            "n-http",
+            ProtocolConfig::Http {
+                username: None,
+                password: None,
+            },
+            TransportConfig::H2 {
+                path: "/h2".to_string(),
+                hosts: vec!["h2.example.com".to_string()],
+            },
+            Some(TlsConfig::default()),
+        ),
+        RuntimeNode {
+            detour_node_id: Some("n-vless".to_string()),
+            ..sample_node(
+                "n-anytls",
+                ProtocolConfig::AnyTls {
+                    password: "anytls-password".to_string(),
+                    idle_session_check_interval_secs: Some(30),
+                    idle_session_timeout_secs: Some(60),
+                    min_idle_session: Some(2),
+                },
+                TransportConfig::Tcp,
+                Some(TlsConfig::default()),
+            )
+        },
+    ];
+
+    let groups = vec![
+        RuntimeGroup {
+            id: "g-auto".to_string(),
+            name: "Auto".to_string(),
+            strategy: GroupStrategy::SmartAuto,
+            members: vec![
+                GroupMember::Node("n-vless".to_string()),
+                GroupMember::Node("n-hy2".to_string()),
+            ],
+            test_url: Some("https://www.gstatic.com/generate_204".to_string()),
+            interval_secs: Some(300),
+        },
+        RuntimeGroup {
+            id: "g-main".to_string(),
+            name: "Proxy".to_string(),
+            strategy: GroupStrategy::Manual,
+            members: vec![
+                GroupMember::Group("g-auto".to_string()),
+                GroupMember::BuiltIn(BuiltInTarget::Direct),
+                GroupMember::BuiltIn(BuiltInTarget::Reject),
+                GroupMember::BuiltIn(BuiltInTarget::RejectDrop),
+                GroupMember::BuiltIn(BuiltInTarget::Dns),
+            ],
+            test_url: None,
+            interval_secs: None,
+        },
+    ];
+
+    RuntimeProfile {
+        generation,
+        profile_id: "prof-001".to_string(),
+        nodes,
+        groups,
+        default_group_id: Some("g-main".to_string()),
+        dns: RuntimeDnsConfig {
+            direct_servers: vec!["223.5.5.5".to_string()],
+            proxy_servers: vec!["https://1.1.1.1/dns-query".to_string()],
+            fake_ip_enabled: true,
+            ipv6_enabled: false,
+        },
+    }
+}
+
+#[test]
+fn runtime_profile_roundtrip_all_protocols() {
+    let profile = full_sample_profile(42);
+    let expected_kinds = [
+        ProtocolKind::Vless,
+        ProtocolKind::Vmess,
+        ProtocolKind::Trojan,
+        ProtocolKind::Shadowsocks,
+        ProtocolKind::Hysteria2,
+        ProtocolKind::Tuic,
+        ProtocolKind::WireGuard,
+        ProtocolKind::Socks5,
+        ProtocolKind::Http,
+        ProtocolKind::AnyTls,
+    ];
+    let actual_kinds: Vec<ProtocolKind> = profile
+        .nodes
+        .iter()
+        .map(RuntimeNode::protocol_kind)
+        .collect();
+    assert_eq!(actual_kinds, expected_kinds);
+
+    let encoded = encode_runtime_profile(&profile).expect("encode succeeds");
+    let header = peek_runtime_header(&encoded).expect("header peeks cleanly");
+    assert_eq!(header.magic, MAGIC);
+    assert_eq!(header.schema_version, SCHEMA_VERSION);
+    assert_eq!(header.generation, 42);
+
+    let decoded = decode_runtime_profile(&encoded).expect("decode succeeds");
+    assert_eq!(decoded, profile);
+}
+
+#[test]
+fn selection_state_roundtrip() {
+    let state = SelectionState {
+        generation: 7,
+        selections: vec![("g-main".to_string(), "n-vless".to_string())],
+    };
+    let encoded = encode_selection_state(&state).expect("encode selection");
+    let header = peek_selection_header(&encoded).expect("peek selection");
+    assert_eq!(header.magic, SELECTION_MAGIC);
+    assert_eq!(header.schema_version, SCHEMA_VERSION);
+    assert_eq!(header.generation, 7);
+
+    let decoded = decode_selection_state(&encoded).expect("decode selection");
+    assert_eq!(decoded, state);
+}
+
+#[test]
+fn rejects_truncated_headers() {
+    for len in 0..HEADER_LEN {
+        let buf = vec![0u8; len];
+        let err = decode_runtime_profile(&buf).unwrap_err();
+        assert_eq!(
+            err,
+            RuntimeError::TruncatedHeader {
+                actual: len,
+                expected: HEADER_LEN
+            }
+        );
+    }
+}
+
+#[test]
+fn rejects_wrong_magic() {
+    let state = SelectionState {
+        generation: 1,
+        selections: Vec::new(),
+    };
+    let encoded_selection = encode_selection_state(&state).expect("encode");
+    let err = decode_runtime_profile(&encoded_selection).unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::InvalidMagic {
+            expected: MAGIC,
+            found: SELECTION_MAGIC
+        }
+    );
+}
+
+#[test]
+fn rejects_wrong_schema_version() {
+    let profile = full_sample_profile(1);
+    let mut encoded = encode_runtime_profile(&profile).expect("encode");
+    let bad_version = SCHEMA_VERSION.wrapping_add(1).to_le_bytes();
+    encoded[4] = bad_version[0];
+    encoded[5] = bad_version[1];
+
+    let err = decode_runtime_profile(&encoded).unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::UnsupportedSchemaVersion {
+            found: SCHEMA_VERSION.wrapping_add(1),
+            expected: SCHEMA_VERSION
+        }
+    );
+}
+
+#[test]
+fn rejects_generation_mismatch() {
+    let profile = full_sample_profile(10);
+    let mut encoded = encode_runtime_profile(&profile).expect("encode");
+    let forged_gen = 99u64.to_le_bytes();
+    encoded[6..14].copy_from_slice(&forged_gen);
+
+    let err = decode_runtime_profile(&encoded).unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::GenerationMismatch {
+            header: 99,
+            payload: 10
+        }
+    );
+}
+
+#[test]
+fn rejects_trailing_bytes() {
+    let profile = full_sample_profile(3);
+    let mut encoded = encode_runtime_profile(&profile).expect("encode");
+    encoded.extend_from_slice(&[0xDE, 0xAD]);
+
+    let err = decode_runtime_profile(&encoded).unwrap_err();
+    assert_eq!(err, RuntimeError::TrailingBytes { count: 2 });
+}
+
+#[test]
+fn rejects_corrupt_payload_without_panicking() {
+    let profile = full_sample_profile(5);
+    let encoded = encode_runtime_profile(&profile).expect("encode");
+    // Keep only the valid header + 1 byte of truncated payload.
+    let truncated = &encoded[..HEADER_LEN + 1];
+    let err = decode_runtime_profile(truncated).unwrap_err();
+    assert!(matches!(err, RuntimeError::DecodeFailed(_)));
+}

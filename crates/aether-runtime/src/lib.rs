@@ -4,14 +4,28 @@
 //! `runtime.bin` without depending on `aether-ir`, which carries the YAML /
 //! JSON subscription parsers. It MUST stay types-only: no parsers, no I/O
 //! beyond decoding a byte slice, no SQLite.
-//!
-//! Milestone 1 adds the `RuntimeProfile` types and postcard encode/decode.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
+pub mod codec;
+pub mod model;
+
 /// File magic for `runtime.bin`.
 pub const MAGIC: [u8; 4] = *b"ARTB";
 
+/// File magic for `state/selection.bin`.
+pub const SELECTION_MAGIC: [u8; 4] = *b"ASEL";
+
 /// Bump on any breaking change to the encoded schema.
 pub const SCHEMA_VERSION: u16 = 1;
+
+pub use codec::{
+    BinaryHeader, HEADER_LEN, RuntimeError, decode_runtime_profile, decode_selection_state,
+    encode_runtime_profile, encode_selection_state, peek_runtime_header, peek_selection_header,
+};
+pub use model::{
+    BuiltInTarget, GroupMember, GroupStrategy, ProtocolConfig, ProtocolKind, RealityConfig,
+    RuntimeDnsConfig, RuntimeGroup, RuntimeNode, RuntimeProfile, SelectionState, TlsConfig,
+    TransportConfig,
+};

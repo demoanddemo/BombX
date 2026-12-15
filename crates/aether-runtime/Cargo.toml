@@ -13,3 +13,6 @@ workspace = true
 default = []
 
 [dependencies]
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "aether-rules-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aether-rules = { path = "..", features = ["mmap-reader"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "arule_load"
+path = "fuzz_targets/arule_load.rs"
+test = false
+doc = false
+bench = false
