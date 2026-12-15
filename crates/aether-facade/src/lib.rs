@@ -408,7 +408,38 @@ mod control_plane_impl {
         }
     }
 
-    pub fn hydrate_from_storage(state: &mut ControlPlaneState) -> Result<(), AetherError> {
+    pub fn scan_max_generation(shared_dir: &str) -> u64 {
+        let base = Path::new(shared_dir);
+        let mut max_gen: u64 = 0;
+
+        if let Ok(current) = std::fs::read_to_string(base.join("current"))
+            && let Some(n) = current
+                .trim()
+                .strip_prefix("gen-")
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            max_gen = max_gen.max(n);
+        }
+
+        if let Ok(entries) = std::fs::read_dir(base) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str()
+                    && let Some(rest) = name.strip_prefix("gen-")
+                    && !rest.ends_with(".tmp")
+                    && let Ok(n) = rest.parse::<u64>()
+                {
+                    max_gen = max_gen.max(n);
+                }
+            }
+        }
+        max_gen
+    }
+
+    pub fn hydrate_from_storage(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+    ) -> Result<(), AetherError> {
+        state.next_generation = state.next_generation.max(scan_max_generation(shared_dir));
         let Some(store) = &state.storage else {
             return Ok(());
         };
@@ -720,7 +751,8 @@ mod control_plane_impl {
         };
 
         let start = Instant::now();
-        let generation = state.next_generation.saturating_add(1);
+        let disk_max = scan_max_generation(shared_dir);
+        let generation = state.next_generation.max(disk_max).saturating_add(1);
 
         let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
 
@@ -1724,7 +1756,7 @@ impl ControlPlaneFacade {
             selections,
             ..Default::default()
         };
-        control_plane_impl::hydrate_from_storage(&mut state)?;
+        control_plane_impl::hydrate_from_storage(&mut state, &shared_dir)?;
         Ok(Self {
             data_dir,
             shared_dir,

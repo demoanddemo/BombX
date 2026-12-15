@@ -3,6 +3,16 @@ import NetworkExtension
 import SwiftUI
 import AetherKit
 
+private func describeError(_ error: Error) -> String {
+    if let aetherErr = error as? AetherError {
+        switch aetherErr {
+        case .Facade(_, let message, _):
+            return message
+        }
+    }
+    return error.localizedDescription
+}
+
 /// Thin SwiftUI view model delegating all business logic to Rust `ControlPlaneFacade`
 /// (SPEC §3: Core-heavy, shell-thin).
 @MainActor
@@ -51,7 +61,7 @@ final class AetherViewModel: ObservableObject {
             )
             refreshViews()
         } catch {
-            self.lastError = "Init failed: \(error.localizedDescription)"
+            self.lastError = "Init failed: \(describeError(error))"
         }
     }
 
@@ -78,7 +88,7 @@ final class AetherViewModel: ObservableObject {
                 self.activeProfileId = self.subscriptions.first?.profileId
             }
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -107,7 +117,7 @@ final class AetherViewModel: ObservableObject {
                     self.lastError = nil
                     self.refreshViews()
                 case .failure(let err):
-                    self.lastError = err.localizedDescription
+                    self.lastError = describeError(err)
                 }
             }
         }
@@ -129,7 +139,7 @@ final class AetherViewModel: ObservableObject {
                     self.lastError = nil
                     self.refreshViews()
                 case .failure(let err):
-                    self.lastError = err.localizedDescription
+                    self.lastError = describeError(err)
                 }
             }
         }
@@ -145,7 +155,7 @@ final class AetherViewModel: ObservableObject {
             self.lastError = nil
             refreshViews()
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -156,7 +166,7 @@ final class AetherViewModel: ObservableObject {
             self.routingMode = mode
             self.lastError = nil
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -176,7 +186,7 @@ final class AetherViewModel: ObservableObject {
                     self.nodes = updated
                     self.lastError = nil
                 case .failure(let err):
-                    self.lastError = err.localizedDescription
+                    self.lastError = describeError(err)
                 }
             }
         }
@@ -191,7 +201,7 @@ final class AetherViewModel: ObservableObject {
             self.lastError = nil
             refreshViews()
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -216,7 +226,7 @@ final class AetherViewModel: ObservableObject {
             self.lastError = nil
             refreshViews()
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -227,7 +237,7 @@ final class AetherViewModel: ObservableObject {
             self.lastError = nil
             refreshViews()
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -241,7 +251,7 @@ final class AetherViewModel: ObservableObject {
             self.lastError = nil
             refreshViews()
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -251,7 +261,7 @@ final class AetherViewModel: ObservableObject {
             let _ = try facade.createRuleFromConnection(connId: connId, matchKind: matchKind, action: action)
             self.lastError = nil
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -260,7 +270,7 @@ final class AetherViewModel: ObservableObject {
         do {
             try facade.triggerHealthProbe(groupId: groupId)
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -270,7 +280,7 @@ final class AetherViewModel: ObservableObject {
             self.diagnosticsText = try facade.exportRedactedDiagnostics()
             self.lastError = nil
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 
@@ -314,7 +324,7 @@ final class AetherViewModel: ObservableObject {
                 self.tunnelManager = mgr
             }
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = describeError(error)
         }
     }
 

@@ -153,6 +153,21 @@ fn m35_subscription_url_refresh_mode_manual_node_and_probe() {
     assert_eq!(reopened.list_subscriptions().unwrap().len(), 1);
     assert_eq!(reopened.list_nodes(None).unwrap().len(), 3);
 
+    // Regression: publishing again after app restart MUST advance generation past existing
+    // `shared/gen-*` directories instead of failing with ENOTEMPTY (iOS os error 66).
+    reopened.set_routing_mode(RoutingMode::Rule).unwrap();
+    let gen_after_restart = std::fs::read_to_string(shared_dir.join("current")).unwrap();
+    let gen_num: u64 = gen_after_restart
+        .trim()
+        .strip_prefix("gen-")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        gen_num >= 6,
+        "expected generation >= 6 after restart, got {gen_num}"
+    );
+
     // 7. Delete subscription.
     reopened.delete_subscription(sub.profile_id).unwrap();
     assert!(reopened.list_subscriptions().unwrap().is_empty());
