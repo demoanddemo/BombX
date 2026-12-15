@@ -19,13 +19,16 @@
 - M0 `[H]` signed device test sign-off pending owner verification on real device/Mac.
 
 ## Next step
-- Owner: review and approve `docs/plans/M1.md` (and optionally answer Q1/Q3/Q7); after approval, agent begins M1 T1 (`aether-runtime`) while `[A-mac]` is validated on macOS CI / Mac.
+- **Resume at home**:
+  1. `git pull origin main` (latest commit has M0 `[A]` 14/14 PASS, Apple Team/IDs/entitlements configured, and `docs/plans/M1.md` drafted).
+  2. Owner reviews & approves `docs/plans/M1.md` (optional: confirm `OPEN_QUESTIONS.md` Q1/Q3/Q7 defaults); once approved, start **M1 T1 (`aether-runtime`)**.
+  3. On macOS (or macOS CI runner): run `./scripts/gates/m0.sh` for `[A-mac]` (XCFrameworks + XcodeGen + `xcodebuild`), then complete M0 `[H]` signed device verification and sign off below.
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
 
 ## Questions raised this session
-- Awaiting owner answers on OPEN_QUESTIONS Q2 (Bundle ID / App Group / Team) and Q6 (macOS build runner) before M0 can reach exit 0 + `[H]` sign-off.
+- Q2 and Q6 resolved 2026-12-15 (see `docs/OPEN_QUESTIONS.md` "已决"). Remaining M1 optional questions: Q1 (GEO data source, default skip with `GeoDataUnavailable`), Q3 (reference hardware for `arule_bench`), Q7 (Shadowrocket extra sections).
 
 ## [H] sign-offs (owner only)
 | milestone | item | date | result | signed by |
