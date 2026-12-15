@@ -17,7 +17,7 @@ struct DetourAndDiagnosticsView: View {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(node.name).font(.headline)
-                                    Text("\(node.protocol) • \(node.server):\(node.port)")
+                                    Text("\(String(describing: node.`protocol`)) • \(node.server):\(node.port)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
