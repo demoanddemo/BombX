@@ -1,0 +1,153 @@
+//! UniFFI data-plane bindings (`AetherCoreTunnel`).
+//!
+//! Exposes `aether_facade::DataPlaneFacade` to iOS NEPacketTunnelProvider and
+//! Android `:vpn` (Kotlin). Never links control-plane crates (`aether-ir`,
+//! `aether-storage`, `rusqlite`, YAML, `reqwest`, jemalloc).
+
+// UniFFI proc-macros generate FFI extern glue that requires unsafe code.
+#![allow(unsafe_code)]
+
+use std::sync::Arc;
+use thiserror::Error;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ErrorCode {
+    InvalidArgument,
+    StorageError,
+    ParseFailed,
+    CircularDetour,
+    CompileFailed,
+    IpcDisconnected,
+    IpcTimeout,
+    IpcProtocolMismatch,
+    EngineStartFailed,
+    MemoryLimitExceeded,
+    SyncCryptoFailed,
+    InternalError,
+}
+
+impl From<aether_facade::ErrorCode> for ErrorCode {
+    fn from(value: aether_facade::ErrorCode) -> Self {
+        match value {
+            aether_facade::ErrorCode::InvalidArgument => Self::InvalidArgument,
+            aether_facade::ErrorCode::StorageError => Self::StorageError,
+            aether_facade::ErrorCode::ParseFailed => Self::ParseFailed,
+            aether_facade::ErrorCode::CircularDetour => Self::CircularDetour,
+            aether_facade::ErrorCode::CompileFailed => Self::CompileFailed,
+            aether_facade::ErrorCode::IpcDisconnected => Self::IpcDisconnected,
+            aether_facade::ErrorCode::IpcTimeout => Self::IpcTimeout,
+            aether_facade::ErrorCode::IpcProtocolMismatch => Self::IpcProtocolMismatch,
+            aether_facade::ErrorCode::EngineStartFailed => Self::EngineStartFailed,
+            aether_facade::ErrorCode::MemoryLimitExceeded => Self::MemoryLimitExceeded,
+            aether_facade::ErrorCode::SyncCryptoFailed => Self::SyncCryptoFailed,
+            aether_facade::ErrorCode::InternalError => Self::InternalError,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Error, uniffi::Error)]
+pub enum AetherError {
+    #[error("[{code:?}] {message}")]
+    Facade {
+        code: ErrorCode,
+        message: String,
+        recoverable: bool,
+    },
+}
+
+impl From<aether_facade::AetherError> for AetherError {
+    fn from(err: aether_facade::AetherError) -> Self {
+        Self::Facade {
+            code: err.code.into(),
+            message: err.message,
+            recoverable: err.recoverable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MemoryPressureLevel {
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl From<MemoryPressureLevel> for aether_facade::MemoryPressureLevel {
+    fn from(v: MemoryPressureLevel) -> Self {
+        match v {
+            MemoryPressureLevel::Normal => Self::Normal,
+            MemoryPressureLevel::Warning => Self::Warning,
+            MemoryPressureLevel::Critical => Self::Critical,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn hello_facade() -> String {
+    aether_facade::hello_facade()
+}
+
+#[derive(uniffi::Object)]
+pub struct DataPlaneFacade {
+    inner: aether_facade::DataPlaneFacade,
+}
+
+#[uniffi::export]
+impl DataPlaneFacade {
+    #[uniffi::constructor]
+    pub fn start_with_tun_fd(
+        tun_fd: i32,
+        shared_dir: String,
+        ipc_endpoint: String,
+        is_mobile_constrained: bool,
+    ) -> Result<Arc<Self>, AetherError> {
+        let inner = aether_facade::DataPlaneFacade::start_with_tun_fd(
+            tun_fd,
+            shared_dir,
+            ipc_endpoint,
+            is_mobile_constrained,
+        )?;
+        Ok(Arc::new(Self { inner }))
+    }
+
+    pub fn reload_runtime(&self) -> Result<u64, AetherError> {
+        self.inner.reload_runtime().map_err(Into::into)
+    }
+
+    pub fn notify_network_changed(
+        &self,
+        interface_name: String,
+        is_cellular: bool,
+        mtu: u32,
+    ) -> Result<(), AetherError> {
+        self.inner
+            .notify_network_changed(interface_name, is_cellular, mtu)
+            .map_err(Into::into)
+    }
+
+    pub fn notify_power_state(&self, is_screen_on: bool, is_low_power_mode: bool) {
+        self.inner
+            .notify_power_state(is_screen_on, is_low_power_mode);
+    }
+
+    pub fn notify_memory_pressure(&self, level: MemoryPressureLevel) {
+        self.inner.notify_memory_pressure(level.into());
+    }
+
+    pub fn stop(&self) -> Result<(), AetherError> {
+        self.inner.stop().map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_facade_delegates() {
+        assert!(hello_facade().starts_with("aether-facade v"));
+    }
+}

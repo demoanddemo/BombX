@@ -1,0 +1,345 @@
+{
+  "schema": 1,
+  "doc": "Normative examples for docs/ARULE_FORMAT.md §4. Priority = rule index; null = NO_PRIORITY (0xFFFFFFFF). Actions are Clash target names; default action without MATCH is DIRECT.",
+  "sets": [
+    {
+      "name": "mixed-resolve",
+      "groups": [
+        "GroupA",
+        "GroupB",
+        "GroupC"
+      ],
+      "rules": [
+        "DOMAIN,exact.example.com,REJECT",
+        "IP-CIDR,198.51.100.0/24,DIRECT,no-resolve",
+        "DOMAIN-SUFFIX,example.com,GroupA",
+        "IP-CIDR,203.0.113.0/24,GroupB",
+        "DOMAIN-KEYWORD,ads,REJECT",
+        "IP-CIDR,10.1.0.0/16,GroupA,no-resolve",
+        "IP-CIDR,10.0.0.0/8,DIRECT",
+        "IP-CIDR6,2001:db8::/32,GroupB",
+        "MATCH,GroupC"
+      ],
+      "expected_header": {
+        "first_resolving_ip_priority": 3,
+        "final_priority": 8
+      },
+      "expected_sections": {
+        "IPV4_ALL": [
+          {
+            "start": "10.0.0.0",
+            "end": "10.0.255.255",
+            "priority": 6,
+            "action": "DIRECT"
+          },
+          {
+            "start": "10.1.0.0",
+            "end": "10.1.255.255",
+            "priority": 5,
+            "action": "GroupA"
+          },
+          {
+            "start": "10.2.0.0",
+            "end": "10.255.255.255",
+            "priority": 6,
+            "action": "DIRECT"
+          },
+          {
+            "start": "198.51.100.0",
+            "end": "198.51.100.255",
+            "priority": 1,
+            "action": "DIRECT"
+          },
+          {
+            "start": "203.0.113.0",
+            "end": "203.0.113.255",
+            "priority": 3,
+            "action": "GroupB"
+          }
+        ],
+        "IPV4_POST_RESOLVE": [
+          {
+            "start": "10.0.0.0",
+            "end": "10.0.255.255",
+            "priority": 6,
+            "action": "DIRECT"
+          },
+          {
+            "start": "10.1.0.0",
+            "end": "10.1.255.255",
+            "priority": 5,
+            "action": "GroupA"
+          },
+          {
+            "start": "10.2.0.0",
+            "end": "10.255.255.255",
+            "priority": 6,
+            "action": "DIRECT"
+          },
+          {
+            "start": "203.0.113.0",
+            "end": "203.0.113.255",
+            "priority": 3,
+            "action": "GroupB"
+          }
+        ],
+        "IPV6_ALL": [
+          {
+            "start": "2001:db8::",
+            "end": "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+            "priority": 7,
+            "action": "GroupB"
+          }
+        ],
+        "IPV6_POST_RESOLVE": [
+          {
+            "start": "2001:db8::",
+            "end": "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+            "priority": 7,
+            "action": "GroupB"
+          }
+        ]
+      },
+      "cases": [
+        {
+          "id": "exact-beats-suffix",
+          "host": "exact.example.com",
+          "dst_ip": null,
+          "expect": {
+            "decision": "Decided",
+            "priority": 0,
+            "action": "REJECT"
+          }
+        },
+        {
+          "id": "suffix-before-first-resolving-ip",
+          "host": "www.example.com",
+          "dst_ip": null,
+          "expect": {
+            "decision": "Decided",
+            "priority": 2,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "suffix-matches-apex",
+          "host": "EXAMPLE.COM.",
+          "dst_ip": null,
+          "expect": {
+            "decision": "Decided",
+            "priority": 2,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "suffix-respects-label-boundary",
+          "host": "notexample.com",
+          "dst_ip": null,
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 8
+          },
+          "after_resolve": {
+            "resolved_ip": null,
+            "priority": 8,
+            "action": "GroupC"
+          }
+        },
+        {
+          "id": "min-across-suffix-and-keyword",
+          "host": "sub.ads-free.example.com",
+          "dst_ip": null,
+          "expect": {
+            "decision": "Decided",
+            "priority": 2,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "keyword-after-p_r-resolves-and-ip-wins",
+          "host": "ads.foo.test",
+          "dst_ip": null,
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 4
+          },
+          "after_resolve": {
+            "resolved_ip": "203.0.113.5",
+            "priority": 3,
+            "action": "GroupB"
+          }
+        },
+        {
+          "id": "keyword-after-p_r-resolves-no-ip-hit",
+          "host": "ads.foo.test",
+          "dst_ip": null,
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 4
+          },
+          "after_resolve": {
+            "resolved_ip": "192.0.2.9",
+            "priority": 4,
+            "action": "REJECT"
+          }
+        },
+        {
+          "id": "no-resolve-rule-before-p_r-ignored-after-resolution",
+          "host": "other.test",
+          "dst_ip": null,
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 8
+          },
+          "after_resolve": {
+            "resolved_ip": "198.51.100.7",
+            "priority": 8,
+            "action": "GroupC"
+          }
+        },
+        {
+          "id": "no-resolve-rule-after-p_r-matches-resolved-ip",
+          "host": "other.test",
+          "dst_ip": null,
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 8
+          },
+          "after_resolve": {
+            "resolved_ip": "10.1.2.3",
+            "priority": 5,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "raw-ip-hits-no-resolve-rule",
+          "host": null,
+          "dst_ip": "198.51.100.7",
+          "expect": {
+            "decision": "Decided",
+            "priority": 1,
+            "action": "DIRECT"
+          }
+        },
+        {
+          "id": "raw-ip-more-specific-earlier-rule",
+          "host": null,
+          "dst_ip": "10.1.2.3",
+          "expect": {
+            "decision": "Decided",
+            "priority": 5,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "raw-ip-split-interval",
+          "host": null,
+          "dst_ip": "10.2.0.1",
+          "expect": {
+            "decision": "Decided",
+            "priority": 6,
+            "action": "DIRECT"
+          }
+        },
+        {
+          "id": "raw-ipv6",
+          "host": null,
+          "dst_ip": "2001:db8::1",
+          "expect": {
+            "decision": "Decided",
+            "priority": 7,
+            "action": "GroupB"
+          }
+        },
+        {
+          "id": "raw-ipv6-miss-falls-to-match",
+          "host": null,
+          "dst_ip": "2001:db9::1",
+          "expect": {
+            "decision": "Decided",
+            "priority": 8,
+            "action": "GroupC"
+          }
+        },
+        {
+          "id": "sniffed-host-and-ip-domain-wins",
+          "host": "www.example.com",
+          "dst_ip": "10.1.2.3",
+          "expect": {
+            "decision": "Decided",
+            "priority": 2,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "sniffed-host-and-ip-ip-wins",
+          "host": "ads.test",
+          "dst_ip": "198.51.100.1",
+          "expect": {
+            "decision": "Decided",
+            "priority": 1,
+            "action": "DIRECT"
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-resolving-ip-rule",
+      "doc": "No IP rule needs resolution (p_r = NO_PRIORITY) and there is no MATCH: an unmatched host MUST be decided as DIRECT without resolving.",
+      "groups": [
+        "GroupA"
+      ],
+      "rules": [
+        "DOMAIN-SUFFIX,example.com,GroupA",
+        "IP-CIDR,192.0.2.0/24,DIRECT,no-resolve",
+        "IP-CIDR6,2001:db8::/32,GroupA,no-resolve"
+      ],
+      "expected_header": {
+        "first_resolving_ip_priority": null,
+        "final_priority": null
+      },
+      "cases": [
+        {
+          "id": "unmatched-host-no-resolve",
+          "host": "nothing.test",
+          "dst_ip": null,
+          "expect": {
+            "decision": "Decided",
+            "priority": null,
+            "action": "DIRECT"
+          }
+        },
+        {
+          "id": "suffix",
+          "host": "www.example.com",
+          "dst_ip": null,
+          "expect": {
+            "decision": "Decided",
+            "priority": 0,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "raw-ipv4",
+          "host": null,
+          "dst_ip": "192.0.2.5",
+          "expect": {
+            "decision": "Decided",
+            "priority": 1,
+            "action": "DIRECT"
+          }
+        },
+        {
+          "id": "raw-ipv6",
+          "host": null,
+          "dst_ip": "2001:db8::5",
+          "expect": {
+            "decision": "Decided",
+            "priority": 2,
+            "action": "GroupA"
+          }
+        }
+      ]
+    }
+  ]
+}

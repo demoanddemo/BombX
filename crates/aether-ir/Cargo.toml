@@ -1,0 +1,16 @@
+[package]
+name = "aether-ir"
+description = "Canonical IR, subscription parsers, runtime.bin compiler (control-plane only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+aether-runtime.workspace = true

@@ -1,0 +1,14 @@
+# malformed cases; index counts non-empty, non-comment lines only
+trojan://fixture-ok-pass@ok.example.com:443?sni=ok.example.com#OK%20Trojan
+trojan://fixture-pass@bad.example.com:70000?sni=bad.example.com#Port%20Too%20Large
+foo://something@host.example.com:1#Unknown%20Scheme
+
+vmess://!!!notbase64!!!
+vless://@nouuid.example.com:443?encryption=none#No%20UUID
+trojan://fixture-pass@2001:db8::1:443#Unbracketed%20IPv6
+vmess://eyJ2IjoiMiIsInBzIjoiYnJva2VuIiwiYWRkIjo=
+   
+ss://YWVzLTI1Ni1nY206Zml4dHVyZS1zcy1wYXNz@198.51.100.22:8388#OK%20SS
+trojan://fixture-ok-pass@ok.example.com:443?sni=ok.example.com#Duplicate%20Of%20OK
+trojan://fixture-pass@np.example.com:abc#Non%20Numeric%20Port
+hysteria2://fixture-auth@hy.example.com:443?obfs=unknownobfs#Unknown%20Obfs

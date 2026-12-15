@@ -1,0 +1,15 @@
+[package]
+name = "aether-runtime"
+description = "runtime.bin schema shared by the control-plane writer (aether-ir) and the data-plane reader (aether-engine)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]

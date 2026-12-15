@@ -1,0 +1,622 @@
+//! UniFFI control-plane bindings (`AetherCoreApp`).
+//!
+//! Exposes `aether_facade::ControlPlaneFacade` and shared view/telemetry types
+//! to SwiftUI (and Kotlin control-plane if needed). Never links `aether-engine`.
+
+// UniFFI proc-macros generate FFI extern glue that requires unsafe code.
+#![allow(unsafe_code)]
+
+use std::sync::Arc;
+use thiserror::Error;
+
+uniffi::setup_scaffolding!();
+
+// ---------------------------------------------------------------------------
+// Error Model
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ErrorCode {
+    InvalidArgument,
+    StorageError,
+    ParseFailed,
+    CircularDetour,
+    CompileFailed,
+    IpcDisconnected,
+    IpcTimeout,
+    IpcProtocolMismatch,
+    EngineStartFailed,
+    MemoryLimitExceeded,
+    SyncCryptoFailed,
+    InternalError,
+}
+
+impl From<aether_facade::ErrorCode> for ErrorCode {
+    fn from(value: aether_facade::ErrorCode) -> Self {
+        match value {
+            aether_facade::ErrorCode::InvalidArgument => Self::InvalidArgument,
+            aether_facade::ErrorCode::StorageError => Self::StorageError,
+            aether_facade::ErrorCode::ParseFailed => Self::ParseFailed,
+            aether_facade::ErrorCode::CircularDetour => Self::CircularDetour,
+            aether_facade::ErrorCode::CompileFailed => Self::CompileFailed,
+            aether_facade::ErrorCode::IpcDisconnected => Self::IpcDisconnected,
+            aether_facade::ErrorCode::IpcTimeout => Self::IpcTimeout,
+            aether_facade::ErrorCode::IpcProtocolMismatch => Self::IpcProtocolMismatch,
+            aether_facade::ErrorCode::EngineStartFailed => Self::EngineStartFailed,
+            aether_facade::ErrorCode::MemoryLimitExceeded => Self::MemoryLimitExceeded,
+            aether_facade::ErrorCode::SyncCryptoFailed => Self::SyncCryptoFailed,
+            aether_facade::ErrorCode::InternalError => Self::InternalError,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Error, uniffi::Error)]
+pub enum AetherError {
+    #[error("[{code:?}] {message}")]
+    Facade {
+        code: ErrorCode,
+        message: String,
+        recoverable: bool,
+    },
+}
+
+impl From<aether_facade::AetherError> for AetherError {
+    fn from(err: aether_facade::AetherError) -> Self {
+        Self::Facade {
+            code: err.code.into(),
+            message: err.message,
+            recoverable: err.recoverable,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared View & Telemetry Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ProxyProtocol {
+    Vless,
+    Vmess,
+    Trojan,
+    Shadowsocks,
+    Hysteria2,
+    Tuic,
+    WireGuard,
+    Socks5,
+    Http,
+    AnyTls,
+}
+
+impl From<aether_facade::ProxyProtocol> for ProxyProtocol {
+    fn from(v: aether_facade::ProxyProtocol) -> Self {
+        match v {
+            aether_facade::ProxyProtocol::Vless => Self::Vless,
+            aether_facade::ProxyProtocol::Vmess => Self::Vmess,
+            aether_facade::ProxyProtocol::Trojan => Self::Trojan,
+            aether_facade::ProxyProtocol::Shadowsocks => Self::Shadowsocks,
+            aether_facade::ProxyProtocol::Hysteria2 => Self::Hysteria2,
+            aether_facade::ProxyProtocol::Tuic => Self::Tuic,
+            aether_facade::ProxyProtocol::WireGuard => Self::WireGuard,
+            aether_facade::ProxyProtocol::Socks5 => Self::Socks5,
+            aether_facade::ProxyProtocol::Http => Self::Http,
+            aether_facade::ProxyProtocol::AnyTls => Self::AnyTls,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GroupStrategy {
+    Manual,
+    SmartAuto,
+    Fallback,
+    LoadBalance,
+}
+
+impl From<aether_facade::GroupStrategy> for GroupStrategy {
+    fn from(v: aether_facade::GroupStrategy) -> Self {
+        match v {
+            aether_facade::GroupStrategy::Manual => Self::Manual,
+            aether_facade::GroupStrategy::SmartAuto => Self::SmartAuto,
+            aether_facade::GroupStrategy::Fallback => Self::Fallback,
+            aether_facade::GroupStrategy::LoadBalance => Self::LoadBalance,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RuleMatchKind {
+    DomainExact,
+    DomainSuffix,
+    DomainKeyword,
+    IpCidr,
+    ProcessName,
+}
+
+impl From<RuleMatchKind> for aether_facade::RuleMatchKind {
+    fn from(v: RuleMatchKind) -> Self {
+        match v {
+            RuleMatchKind::DomainExact => Self::DomainExact,
+            RuleMatchKind::DomainSuffix => Self::DomainSuffix,
+            RuleMatchKind::DomainKeyword => Self::DomainKeyword,
+            RuleMatchKind::IpCidr => Self::IpCidr,
+            RuleMatchKind::ProcessName => Self::ProcessName,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RuleAction {
+    ProxyGroup { group_id: String },
+    Direct,
+    Reject,
+    RejectDrop,
+}
+
+impl From<RuleAction> for aether_facade::RuleAction {
+    fn from(v: RuleAction) -> Self {
+        match v {
+            RuleAction::ProxyGroup { group_id } => Self::ProxyGroup { group_id },
+            RuleAction::Direct => Self::Direct,
+            RuleAction::Reject => Self::Reject,
+            RuleAction::RejectDrop => Self::RejectDrop,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MemoryPressureLevel {
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl From<aether_facade::MemoryPressureLevel> for MemoryPressureLevel {
+    fn from(v: aether_facade::MemoryPressureLevel) -> Self {
+        match v {
+            aether_facade::MemoryPressureLevel::Normal => Self::Normal,
+            aether_facade::MemoryPressureLevel::Warning => Self::Warning,
+            aether_facade::MemoryPressureLevel::Critical => Self::Critical,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TransportKind {
+    Tcp,
+    Udp,
+}
+
+impl From<aether_facade::TransportKind> for TransportKind {
+    fn from(v: aether_facade::TransportKind) -> Self {
+        match v {
+            aether_facade::TransportKind::Tcp => Self::Tcp,
+            aether_facade::TransportKind::Udp => Self::Udp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WarningScope {
+    Node,
+    Group,
+    Rule,
+}
+
+impl From<aether_facade::WarningScope> for WarningScope {
+    fn from(v: aether_facade::WarningScope) -> Self {
+        match v {
+            aether_facade::WarningScope::Node => Self::Node,
+            aether_facade::WarningScope::Group => Self::Group,
+            aether_facade::WarningScope::Rule => Self::Rule,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ParseWarningCode {
+    UnknownScheme,
+    MissingField,
+    InvalidPort,
+    InvalidAddress,
+    InvalidBase64,
+    InvalidJson,
+    UnsupportedOption,
+    DuplicateNode,
+    UnknownDetourTarget,
+    UnknownGroupMember,
+    MalformedRule,
+}
+
+impl From<aether_facade::ParseWarningCode> for ParseWarningCode {
+    fn from(v: aether_facade::ParseWarningCode) -> Self {
+        match v {
+            aether_facade::ParseWarningCode::UnknownScheme => Self::UnknownScheme,
+            aether_facade::ParseWarningCode::MissingField => Self::MissingField,
+            aether_facade::ParseWarningCode::InvalidPort => Self::InvalidPort,
+            aether_facade::ParseWarningCode::InvalidAddress => Self::InvalidAddress,
+            aether_facade::ParseWarningCode::InvalidBase64 => Self::InvalidBase64,
+            aether_facade::ParseWarningCode::InvalidJson => Self::InvalidJson,
+            aether_facade::ParseWarningCode::UnsupportedOption => Self::UnsupportedOption,
+            aether_facade::ParseWarningCode::DuplicateNode => Self::DuplicateNode,
+            aether_facade::ParseWarningCode::UnknownDetourTarget => Self::UnknownDetourTarget,
+            aether_facade::ParseWarningCode::UnknownGroupMember => Self::UnknownGroupMember,
+            aether_facade::ParseWarningCode::MalformedRule => Self::MalformedRule,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ParseWarning {
+    pub scope: WarningScope,
+    pub index: u32,
+    pub raw_name: Option<String>,
+    pub code: ParseWarningCode,
+    pub detail: String,
+}
+
+impl From<aether_facade::ParseWarning> for ParseWarning {
+    fn from(v: aether_facade::ParseWarning) -> Self {
+        Self {
+            scope: v.scope.into(),
+            index: v.index,
+            raw_name: v.raw_name,
+            code: v.code.into(),
+            detail: v.detail,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ImportReport {
+    pub profile_id: String,
+    pub imported_nodes: u32,
+    pub imported_groups: u32,
+    pub imported_rules: u32,
+    pub warnings: Vec<ParseWarning>,
+}
+
+impl From<aether_facade::ImportReport> for ImportReport {
+    fn from(v: aether_facade::ImportReport) -> Self {
+        Self {
+            profile_id: v.profile_id,
+            imported_nodes: v.imported_nodes,
+            imported_groups: v.imported_groups,
+            imported_rules: v.imported_rules,
+            warnings: v.warnings.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CompileWarningCode {
+    UnsupportedRuleType,
+    UnsupportedMatcher,
+    DeadRuleAfterMatch,
+    UnknownTarget,
+    GeoDataUnavailable,
+    EmptyRuleSet,
+}
+
+impl From<aether_facade::CompileWarningCode> for CompileWarningCode {
+    fn from(v: aether_facade::CompileWarningCode) -> Self {
+        match v {
+            aether_facade::CompileWarningCode::UnsupportedRuleType => Self::UnsupportedRuleType,
+            aether_facade::CompileWarningCode::UnsupportedMatcher => Self::UnsupportedMatcher,
+            aether_facade::CompileWarningCode::DeadRuleAfterMatch => Self::DeadRuleAfterMatch,
+            aether_facade::CompileWarningCode::UnknownTarget => Self::UnknownTarget,
+            aether_facade::CompileWarningCode::GeoDataUnavailable => Self::GeoDataUnavailable,
+            aether_facade::CompileWarningCode::EmptyRuleSet => Self::EmptyRuleSet,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CompileWarning {
+    pub rule_index: u32,
+    pub code: CompileWarningCode,
+    pub detail: String,
+}
+
+impl From<aether_facade::CompileWarning> for CompileWarning {
+    fn from(v: aether_facade::CompileWarning) -> Self {
+        Self {
+            rule_index: v.rule_index,
+            code: v.code.into(),
+            detail: v.detail,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CompileSummary {
+    pub generation: u64,
+    pub runtime_bytes: u64,
+    pub rule_blob_bytes: u64,
+    pub rule_count: u32,
+    pub compile_ms: u32,
+    pub warnings: Vec<CompileWarning>,
+}
+
+impl From<aether_facade::CompileSummary> for CompileSummary {
+    fn from(v: aether_facade::CompileSummary) -> Self {
+        Self {
+            generation: v.generation,
+            runtime_bytes: v.runtime_bytes,
+            rule_blob_bytes: v.rule_blob_bytes,
+            rule_count: v.rule_count,
+            compile_ms: v.compile_ms,
+            warnings: v.warnings.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NodeView {
+    pub id: String,
+    pub name: String,
+    pub protocol: ProxyProtocol,
+    pub server: String,
+    pub port: u16,
+    pub region_tag: Option<String>,
+    pub detour_node_id: Option<String>,
+    pub health_score: u8,
+    pub rtt_ms: Option<u32>,
+}
+
+impl From<aether_facade::NodeView> for NodeView {
+    fn from(v: aether_facade::NodeView) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            protocol: v.protocol.into(),
+            server: v.server,
+            port: v.port,
+            region_tag: v.region_tag,
+            detour_node_id: v.detour_node_id,
+            health_score: v.health_score,
+            rtt_ms: v.rtt_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupView {
+    pub id: String,
+    pub name: String,
+    pub strategy: GroupStrategy,
+    pub active_node_id: Option<String>,
+    pub member_ids: Vec<String>,
+    pub health_score: u8,
+}
+
+impl From<aether_facade::GroupView> for GroupView {
+    fn from(v: aether_facade::GroupView) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            strategy: v.strategy.into(),
+            active_node_id: v.active_node_id,
+            member_ids: v.member_ids,
+            health_score: v.health_score,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TrafficTick {
+    pub timestamp_ms: u64,
+    pub upload_bps: u64,
+    pub download_bps: u64,
+    pub total_upload_bytes: u64,
+    pub total_download_bytes: u64,
+    pub active_connections: u32,
+    pub memory_footprint_bytes: u64,
+    pub active_group_score: u8,
+}
+
+impl From<aether_facade::TrafficTick> for TrafficTick {
+    fn from(v: aether_facade::TrafficTick) -> Self {
+        Self {
+            timestamp_ms: v.timestamp_ms,
+            upload_bps: v.upload_bps,
+            download_bps: v.download_bps,
+            total_upload_bytes: v.total_upload_bytes,
+            total_download_bytes: v.total_download_bytes,
+            active_connections: v.active_connections,
+            memory_footprint_bytes: v.memory_footprint_bytes,
+            active_group_score: v.active_group_score,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ConnectionSummary {
+    pub conn_id: u64,
+    pub started_at_ms: u64,
+    pub host: String,
+    pub dst_ip: Option<String>,
+    pub dst_port: u16,
+    pub network: TransportKind,
+    pub dns_ms: u32,
+    pub handshake_ms: u32,
+    pub matched_rule: String,
+    pub outbound_chain: Vec<String>,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub is_active: bool,
+    pub error_reason: Option<String>,
+}
+
+impl From<aether_facade::ConnectionSummary> for ConnectionSummary {
+    fn from(v: aether_facade::ConnectionSummary) -> Self {
+        Self {
+            conn_id: v.conn_id,
+            started_at_ms: v.started_at_ms,
+            host: v.host,
+            dst_ip: v.dst_ip,
+            dst_port: v.dst_port,
+            network: v.network.into(),
+            dns_ms: v.dns_ms,
+            handshake_ms: v.handshake_ms,
+            matched_rule: v.matched_rule,
+            outbound_chain: v.outbound_chain,
+            upload_bytes: v.upload_bytes,
+            download_bytes: v.download_bytes,
+            is_active: v.is_active,
+            error_reason: v.error_reason,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Callback Interface
+// ---------------------------------------------------------------------------
+
+#[uniffi::export(callback_interface)]
+pub trait TelemetrySink: Send + Sync {
+    fn on_traffic_tick(&self, tick: TrafficTick);
+    fn on_connections(&self, events: Vec<ConnectionSummary>);
+    fn on_memory_warning(&self, level: MemoryPressureLevel, footprint_bytes: u64);
+    fn on_disconnected(&self, reason: String);
+}
+
+struct SinkAdapter {
+    inner: Box<dyn TelemetrySink>,
+}
+
+impl aether_facade::TelemetrySink for SinkAdapter {
+    fn on_traffic_tick(&self, tick: aether_facade::TrafficTick) {
+        self.inner.on_traffic_tick(tick.into());
+    }
+
+    fn on_connections(&self, events: Vec<aether_facade::ConnectionSummary>) {
+        self.inner
+            .on_connections(events.into_iter().map(Into::into).collect());
+    }
+
+    fn on_memory_warning(&self, level: aether_facade::MemoryPressureLevel, footprint_bytes: u64) {
+        self.inner.on_memory_warning(level.into(), footprint_bytes);
+    }
+
+    fn on_disconnected(&self, reason: String) {
+        self.inner.on_disconnected(reason);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entrypoints
+// ---------------------------------------------------------------------------
+
+#[uniffi::export]
+pub fn hello_facade() -> String {
+    aether_facade::hello_facade()
+}
+
+#[derive(uniffi::Object)]
+pub struct ControlPlaneFacade {
+    inner: aether_facade::ControlPlaneFacade,
+}
+
+#[uniffi::export]
+impl ControlPlaneFacade {
+    #[uniffi::constructor]
+    pub fn init(
+        data_dir: String,
+        shared_dir: String,
+        ipc_endpoint: String,
+    ) -> Result<Arc<Self>, AetherError> {
+        let inner = aether_facade::ControlPlaneFacade::init(data_dir, shared_dir, ipc_endpoint)?;
+        Ok(Arc::new(Self { inner }))
+    }
+
+    pub fn import_subscription(
+        &self,
+        raw_content: String,
+        source_url: Option<String>,
+    ) -> Result<ImportReport, AetherError> {
+        self.inner
+            .import_subscription(raw_content, source_url)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_nodes(&self, group_id: Option<String>) -> Result<Vec<NodeView>, AetherError> {
+        self.inner
+            .list_nodes(group_id)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn list_groups(&self) -> Result<Vec<GroupView>, AetherError> {
+        self.inner
+            .list_groups()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn select_node(&self, group_id: String, node_id: String) -> Result<(), AetherError> {
+        self.inner
+            .select_node(group_id, node_id)
+            .map_err(Into::into)
+    }
+
+    pub fn set_detour(
+        &self,
+        node_id: String,
+        detour_node_id: Option<String>,
+    ) -> Result<(), AetherError> {
+        self.inner
+            .set_detour(node_id, detour_node_id)
+            .map_err(Into::into)
+    }
+
+    pub fn compile_and_activate(&self, profile_id: String) -> Result<CompileSummary, AetherError> {
+        self.inner
+            .compile_and_activate(profile_id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn create_rule_from_connection(
+        &self,
+        conn_id: u64,
+        match_kind: RuleMatchKind,
+        action: RuleAction,
+    ) -> Result<String, AetherError> {
+        self.inner
+            .create_rule_from_connection(conn_id, match_kind.into(), action.into())
+            .map_err(Into::into)
+    }
+
+    pub fn trigger_health_probe(&self, group_id: Option<String>) -> Result<(), AetherError> {
+        self.inner
+            .trigger_health_probe(group_id)
+            .map_err(Into::into)
+    }
+
+    pub fn subscribe_telemetry(&self, sink: Box<dyn TelemetrySink>) -> Result<u64, AetherError> {
+        self.inner
+            .subscribe_telemetry(Box::new(SinkAdapter { inner: sink }))
+            .map_err(Into::into)
+    }
+
+    pub fn unsubscribe_telemetry(&self, token: u64) -> Result<(), AetherError> {
+        self.inner.unsubscribe_telemetry(token).map_err(Into::into)
+    }
+
+    pub fn export_redacted_diagnostics(&self) -> Result<String, AetherError> {
+        self.inner.export_redacted_diagnostics().map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_facade_delegates() {
+        assert!(hello_facade().starts_with("aether-facade v"));
+    }
+}

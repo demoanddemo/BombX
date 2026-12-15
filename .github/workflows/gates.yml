@@ -1,0 +1,44 @@
+name: gates
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Baseline gate
+        run: ./scripts/gates/baseline.sh
+      - name: Upload gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-report-${{ matrix.os }}
+          path: target/gates/
+
+  # Edits to gates, budgets or hooks must be visible in review.
+  protected-paths:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Flag changes to protected files
+        run: |
+          changed=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          prot=$(printf '%s\n' "$changed" | grep -E '^(budgets\.toml|scripts/gates/|scripts/lib/|scripts/check_feature_isolation\.sh|scripts/gen_facade_index\.py|\.claude/|\.github/workflows/)' || true)
+          if [ -n "$prot" ]; then
+            echo "::warning::This PR changes protected gate/budget files — owner review required:"
+            echo "$prot"
+          fi

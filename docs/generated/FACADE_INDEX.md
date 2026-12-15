@@ -1,0 +1,70 @@
+# FACADE_INDEX — generated, do not edit
+
+Source of truth: `crates/aether-facade/src/lib.rs`.
+Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `--check`.
+
+## Free functions
+
+- `hello_facade() -> String`
+
+## `AetherError`
+
+- `new(code: ErrorCode, message: impl Into<String>, recoverable: bool) -> Self`
+
+## trait `TelemetrySink`
+
+- `on_traffic_tick(&self, tick: TrafficTick)`
+- `on_connections(&self, events: Vec<ConnectionSummary>)`
+- `on_memory_warning(&self, level: MemoryPressureLevel, footprint_bytes: u64)`
+- `on_disconnected(&self, reason: String)`
+
+## `ControlPlaneFacade` — feature `control-plane`
+
+- `init(data_dir: String, shared_dir: String, ipc_endpoint: String) -> Result<Self, AetherError>`
+- `import_subscription(&self, raw_content: String, source_url: Option<String>) -> Result<ImportReport, AetherError>`
+- `list_nodes(&self, group_id: Option<String>) -> Result<Vec<NodeView>, AetherError>`
+- `list_groups(&self) -> Result<Vec<GroupView>, AetherError>`
+- `select_node(&self, group_id: String, node_id: String) -> Result<(), AetherError>`
+- `set_detour(&self, node_id: String, detour_node_id: Option<String>) -> Result<(), AetherError>`
+- `compile_and_activate(&self, profile_id: String) -> Result<CompileSummary, AetherError>`
+- `create_rule_from_connection(&self, conn_id: u64, match_kind: RuleMatchKind, action: RuleAction) -> Result<String, AetherError>`
+- `trigger_health_probe(&self, group_id: Option<String>) -> Result<(), AetherError>`
+- `subscribe_telemetry(&self, sink: Box<dyn TelemetrySink>) -> Result<u64, AetherError>`
+- `unsubscribe_telemetry(&self, token: u64) -> Result<(), AetherError>`
+- `export_redacted_diagnostics(&self) -> Result<String, AetherError>`
+
+## `DataPlaneFacade` — feature `data-plane`
+
+- `start_with_tun_fd(tun_fd: i32, shared_dir: String, ipc_endpoint: String, is_mobile_constrained: bool) -> Result<Self, AetherError>`
+- `reload_runtime(&self) -> Result<u64, AetherError>`
+- `notify_network_changed(&self, interface_name: String, is_cellular: bool, mtu: u32) -> Result<(), AetherError>`
+- `notify_power_state(&self, is_screen_on: bool, is_low_power_mode: bool)`
+- `notify_memory_pressure(&self, level: MemoryPressureLevel)`
+- `stop(&self) -> Result<(), AetherError>`
+
+## Types
+
+| kind | name | fields / variants |
+|---|---|---|
+| enum | `ErrorCode` | `InvalidArgument`, `StorageError`, `ParseFailed`, `CircularDetour`, `CompileFailed`, `IpcDisconnected`, `IpcTimeout`, `IpcProtocolMismatch`, `EngineStartFailed`, `MemoryLimitExceeded`, `SyncCryptoFailed`, `InternalError` |
+| struct | `AetherError` | `code: ErrorCode`, `message: String`, `recoverable: bool` |
+| enum | `ProxyProtocol` | `Vless`, `Vmess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `Tuic`, `WireGuard`, `Socks5`, `Http`, `AnyTls` |
+| enum | `GroupStrategy` | `Manual`, `SmartAuto`, `Fallback`, `LoadBalance` |
+| enum | `RuleMatchKind` | `DomainExact`, `DomainSuffix`, `DomainKeyword`, `IpCidr`, `ProcessName` |
+| enum | `RuleAction` | `ProxyGroup { … }`, `Direct`, `Reject`, `RejectDrop` |
+| enum | `MemoryPressureLevel` | `Normal`, `Warning`, `Critical` |
+| enum | `TransportKind` | `Tcp`, `Udp` |
+| enum | `WarningScope` | `Node`, `Group`, `Rule` |
+| enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
+| struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
+| struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>` |
+| enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet` |
+| struct | `CompileWarning` | `rule_index: u32`, `code: CompileWarningCode`, `detail: String` |
+| struct | `CompileSummary` | `generation: u64`, `runtime_bytes: u64`, `rule_blob_bytes: u64`, `rule_count: u32`, `compile_ms: u32`, `warnings: Vec<CompileWarning>` |
+| struct | `NodeView` | `id: String`, `name: String`, `protocol: ProxyProtocol`, `server: String`, `port: u16`, `region_tag: Option<String>`, `detour_node_id: Option<String>`, `health_score: u8`, `rtt_ms: Option<u32>` |
+| struct | `GroupView` | `id: String`, `name: String`, `strategy: GroupStrategy`, `active_node_id: Option<String>`, `member_ids: Vec<String>`, `health_score: u8` |
+| struct | `TrafficTick` | `timestamp_ms: u64`, `upload_bps: u64`, `download_bps: u64`, `total_upload_bytes: u64`, `total_download_bytes: u64`, `active_connections: u32`, `memory_footprint_bytes: u64`, `active_group_score: u8` |
+| struct | `ConnectionSummary` | `conn_id: u64`, `started_at_ms: u64`, `host: String`, `dst_ip: Option<String>`, `dst_port: u16`, `network: TransportKind`, `dns_ms: u32`, `handshake_ms: u32`, `matched_rule: String`, `outbound_chain: Vec<String>`, `upload_bytes: u64`, `download_bytes: u64`, `is_active: bool`, `error_reason: Option<String>` |
+| enum | `TelemetryEvent` | `Tick { … }`, `Connections { … }`, `MemoryWarning { … }`, `Disconnected { … }` |
+| struct | `ControlPlaneFacade` |  |
+| struct | `DataPlaneFacade` |  |

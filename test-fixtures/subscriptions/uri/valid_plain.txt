@@ -1,0 +1,14 @@
+# Aether fixture: one valid node per supported URI scheme (all addresses are RFC 5737 / RFC 3849 / example.*)
+vless://00000000-0000-4000-8000-000000000001@203.0.113.10:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.example.com&fp=chrome&pbk=Wx58RIOGolSIouwiwTvXEIxCF4lICz-2jcQbp4eVzsA&sid=0123abcd&type=tcp#%F0%9F%87%AF%F0%9F%87%B5%20JP%20Reality%2001
+ss://2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA%3D%3D@198.51.100.20:8388#HK%20SS2022
+ss://YWVzLTI1Ni1nY206Zml4dHVyZS1zcy1wYXNz@198.51.100.21:8389#HK%20SS%20Classic
+trojan://fixture-trojan-pass@trojan.example.net:443?sni=trojan.example.net&type=tcp#US%20Trojan
+
+hysteria2://fixture-hy2-auth@203.0.113.30:8443/?sni=hy2.example.com&obfs=salamander&obfs-password=fixture-obfs#SG%20Hy2
+hy2://fixture-hy2-auth-2@hy2b.example.com:443?sni=hy2b.example.com#SG%20Hy2%20Alias
+tuic://00000000-0000-4000-8000-000000000002:fixture-tuic-pass@203.0.113.50:443?congestion_control=bbr&alpn=h3&sni=tuic.example.com#TW%20TUIC
+vmess://eyJ2IjoiMiIsInBzIjoiS1IgVk1lc3MgV1MiLCJhZGQiOiJ2bWVzcy5leGFtcGxlLmNvbSIsInBvcnQiOiI0NDMiLCJpZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwNCIsImFpZCI6IjAiLCJzY3kiOiJhdXRvIiwibmV0Ijoid3MiLCJ0eXBlIjoibm9uZSIsImhvc3QiOiJ2bWVzcy5leGFtcGxlLmNvbSIsInBhdGgiOiIvcmF5IiwidGxzIjoidGxzIiwic25pIjoidm1lc3MuZXhhbXBsZS5jb20ifQ==
+wireguard://act7kP4mclTBSBCGD7L4kjFBtXZjriWT6nFd4hbMa%2Fo%3D@198.51.100.60:51820?publickey=jvM8iTikPC9QFG9%2Bfhyoe662%2BRImq1nxRbIO8UMWfdY%3D&address=10.0.0.2%2F32&mtu=1420#DE%20WG
+socks5://fixture-user:fixture-pass@192.0.2.70:1080#Lab%20SOCKS
+http://fixture-user:fixture-pass@192.0.2.71:8080#Lab%20HTTP
+anytls://fixture-anytls-pass@203.0.113.80:443?sni=anytls.example.com#AnyTLS%20Node

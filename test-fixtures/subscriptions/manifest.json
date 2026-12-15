@@ -1,0 +1,598 @@
+{
+  "schema": 1,
+  "doc": "See test-fixtures/README.md for field semantics. Warnings compare as an order-insensitive exact multiset of (scope, index, code).",
+  "cases": [
+    {
+      "file": "uri/valid_plain.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 12,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "🇯🇵 JP Reality 01",
+          "protocol": "Vless",
+          "server": "203.0.113.10",
+          "port": 443,
+          "region_tag": "JP"
+        },
+        {
+          "name": "HK SS2022",
+          "protocol": "Shadowsocks",
+          "server": "198.51.100.20",
+          "port": 8388,
+          "region_tag": "HK"
+        },
+        {
+          "name": "HK SS Classic",
+          "protocol": "Shadowsocks",
+          "server": "198.51.100.21",
+          "port": 8389
+        },
+        {
+          "name": "SG Hy2 Alias",
+          "protocol": "Hysteria2",
+          "server": "hy2b.example.com",
+          "port": 443
+        },
+        {
+          "name": "TW TUIC",
+          "protocol": "Tuic",
+          "server": "203.0.113.50",
+          "port": 443
+        },
+        {
+          "name": "KR VMess WS",
+          "protocol": "Vmess",
+          "server": "vmess.example.com",
+          "port": 443
+        },
+        {
+          "name": "DE WG",
+          "protocol": "WireGuard",
+          "server": "198.51.100.60",
+          "port": 51820
+        },
+        {
+          "name": "Lab SOCKS",
+          "protocol": "Socks5",
+          "server": "192.0.2.70",
+          "port": 1080
+        },
+        {
+          "name": "Lab HTTP",
+          "protocol": "Http",
+          "server": "192.0.2.71",
+          "port": 8080
+        },
+        {
+          "name": "AnyTLS Node",
+          "protocol": "AnyTls",
+          "server": "203.0.113.80",
+          "port": 443
+        }
+      ]
+    },
+    {
+      "file": "uri/valid_base64.txt",
+      "detected_format": "UriList",
+      "base64": "standard_padded",
+      "expect": {
+        "result": "ok",
+        "nodes": 12,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "same_nodes_as": "uri/valid_plain.txt"
+    },
+    {
+      "file": "uri/valid_base64_urlsafe_nopad.txt",
+      "detected_format": "UriList",
+      "base64": "urlsafe_unpadded",
+      "expect": {
+        "result": "ok",
+        "nodes": 12,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "same_nodes_as": "uri/valid_plain.txt"
+    },
+    {
+      "file": "uri/edge_ipv6_emoji.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 4,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "IPv6 Trojan",
+          "protocol": "Trojan",
+          "server": "2001:db8::10",
+          "port": 443
+        },
+        {
+          "name": "✨ 日本 | Emoji & Symbols",
+          "protocol": "Vless",
+          "server": "2001:db8::20",
+          "port": 8443,
+          "region_tag": "JP"
+        },
+        {
+          "name": "香港 # 1",
+          "protocol": "Shadowsocks",
+          "server": "2001:db8::30",
+          "port": 8388,
+          "region_tag": "HK"
+        },
+        {
+          "name": "Percent Encoded Password",
+          "protocol": "Trojan",
+          "server": "edge.example.com",
+          "port": 443
+        }
+      ]
+    },
+    {
+      "file": "uri/malformed_mixed.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 2,
+        "groups": 0,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 1,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 3,
+            "code": "InvalidBase64"
+          },
+          {
+            "scope": "Node",
+            "index": 4,
+            "code": "MissingField"
+          },
+          {
+            "scope": "Node",
+            "index": 5,
+            "code": "InvalidAddress"
+          },
+          {
+            "scope": "Node",
+            "index": 6,
+            "code": "InvalidJson"
+          },
+          {
+            "scope": "Node",
+            "index": 8,
+            "code": "DuplicateNode"
+          },
+          {
+            "scope": "Node",
+            "index": 9,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Node",
+            "index": 10,
+            "code": "UnsupportedOption"
+          }
+        ]
+      }
+    },
+    {
+      "file": "clash/valid_full.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 6,
+        "groups": 3,
+        "rules": 12,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "🇯🇵 Tokyo Reality",
+          "protocol": "Vless",
+          "server": "203.0.113.10",
+          "port": 443,
+          "region_tag": "JP"
+        },
+        {
+          "name": "DE WireGuard",
+          "protocol": "WireGuard",
+          "server": "198.51.100.60",
+          "port": 51820
+        },
+        {
+          "name": "Relay via HK",
+          "protocol": "Trojan",
+          "server": "landing.example.org",
+          "port": 443,
+          "detour": "HK SS2022"
+        }
+      ],
+      "group_checks": [
+        {
+          "name": "Proxy",
+          "strategy": "Manual"
+        },
+        {
+          "name": "Auto",
+          "strategy": "SmartAuto"
+        },
+        {
+          "name": "Fallback",
+          "strategy": "Fallback"
+        }
+      ],
+      "compile_expect": {
+        "result": "ok",
+        "environment": "no GEO data, rule-provider content unavailable",
+        "first_resolving_ip_priority": 4,
+        "final_priority": 10,
+        "warnings": [
+          {
+            "rule_index": 5,
+            "code": "EmptyRuleSet"
+          },
+          {
+            "rule_index": 6,
+            "code": "GeoDataUnavailable"
+          },
+          {
+            "rule_index": 7,
+            "code": "GeoDataUnavailable"
+          },
+          {
+            "rule_index": 8,
+            "code": "UnsupportedRuleType"
+          },
+          {
+            "rule_index": 9,
+            "code": "UnsupportedRuleType"
+          },
+          {
+            "rule_index": 11,
+            "code": "DeadRuleAfterMatch"
+          }
+        ]
+      }
+    },
+    {
+      "file": "clash/malformed_entries.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 2,
+        "groups": 1,
+        "rules": 2,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 1,
+            "code": "MissingField"
+          },
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Node",
+            "index": 3,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 4,
+            "code": "InvalidAddress"
+          },
+          {
+            "scope": "Node",
+            "index": 5,
+            "code": "DuplicateNode"
+          },
+          {
+            "scope": "Node",
+            "index": 6,
+            "code": "UnknownDetourTarget"
+          },
+          {
+            "scope": "Group",
+            "index": 0,
+            "code": "UnknownGroupMember"
+          },
+          {
+            "scope": "Group",
+            "index": 1,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Rule",
+            "index": 1,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 2,
+            "code": "MalformedRule"
+          }
+        ]
+      },
+      "node_checks": [
+        {
+          "name": "OK SS With Ghost Detour",
+          "protocol": "Shadowsocks",
+          "server": "198.51.100.24",
+          "port": 8388,
+          "detour": null
+        }
+      ],
+      "group_checks": [
+        {
+          "name": "Proxy",
+          "strategy": "Manual",
+          "member_count": 2
+        }
+      ]
+    },
+    {
+      "file": "clash/detour_cycle.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 4,
+        "groups": 1,
+        "rules": 1,
+        "warnings": []
+      },
+      "compile_expect": {
+        "result": "error",
+        "error_code": "CircularDetour",
+        "message_contains": [
+          "Hop A",
+          "Hop B",
+          "Hop C"
+        ]
+      }
+    },
+    {
+      "file": "clash/invalid_document.yaml",
+      "expect": {
+        "result": "error",
+        "error_code": "ParseFailed"
+      }
+    },
+    {
+      "file": "shadowrocket/valid.conf",
+      "detected_format": "ShadowrocketConf",
+      "expect": {
+        "result": "ok",
+        "nodes": 3,
+        "groups": 2,
+        "rules": 5,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "US SOCKS",
+          "protocol": "Socks5",
+          "server": "192.0.2.72",
+          "port": 1080
+        },
+        {
+          "name": "HK SS",
+          "protocol": "Shadowsocks",
+          "server": "198.51.100.21",
+          "port": 8388,
+          "region_tag": "HK"
+        }
+      ],
+      "group_checks": [
+        {
+          "name": "Proxy",
+          "strategy": "Manual"
+        },
+        {
+          "name": "Auto",
+          "strategy": "SmartAuto"
+        }
+      ],
+      "compile_expect": {
+        "result": "ok",
+        "environment": "no GEO data",
+        "first_resolving_ip_priority": null,
+        "final_priority": 4,
+        "warnings": [
+          {
+            "rule_index": 3,
+            "code": "GeoDataUnavailable"
+          }
+        ]
+      }
+    },
+    {
+      "file": "shadowrocket/malformed.conf",
+      "detected_format": "ShadowrocketConf",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 0,
+        "rules": 2,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 1,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 3,
+            "code": "MissingField"
+          },
+          {
+            "scope": "Rule",
+            "index": 1,
+            "code": "MalformedRule"
+          }
+        ]
+      }
+    },
+    {
+      "file": "sip008/valid.json",
+      "detected_format": "Sip008",
+      "expect": {
+        "result": "ok",
+        "nodes": 3,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "IPv6 SIP008",
+          "protocol": "Shadowsocks",
+          "server": "2001:db8::40",
+          "port": 8389
+        },
+        {
+          "name": "🇺🇸 US SIP008 02",
+          "protocol": "Shadowsocks",
+          "server": "sip.example.com",
+          "port": 443,
+          "region_tag": "US"
+        }
+      ]
+    },
+    {
+      "file": "sip008/malformed.json",
+      "detected_format": "Sip008",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 0,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 1,
+            "code": "MissingField"
+          },
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Node",
+            "index": 3,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Node",
+            "index": 4,
+            "code": "InvalidAddress"
+          }
+        ]
+      }
+    },
+    {
+      "file": "singbox/valid.json",
+      "detected_format": "SingBox",
+      "expect": {
+        "result": "ok",
+        "nodes": 4,
+        "groups": 2,
+        "rules": 0,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "Landing",
+          "protocol": "Trojan",
+          "server": "landing.example.org",
+          "port": 443,
+          "detour": "HK SS"
+        },
+        {
+          "name": "SG HY2",
+          "protocol": "Hysteria2",
+          "server": "203.0.113.30",
+          "port": 8443
+        }
+      ],
+      "group_checks": [
+        {
+          "name": "Proxy",
+          "strategy": "Manual"
+        },
+        {
+          "name": "auto",
+          "strategy": "SmartAuto"
+        }
+      ]
+    },
+    {
+      "file": "singbox/malformed.json",
+      "detected_format": "SingBox",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 1,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Group",
+            "index": 0,
+            "code": "UnknownGroupMember"
+          },
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "MissingField"
+          },
+          {
+            "scope": "Node",
+            "index": 3,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Node",
+            "index": 4,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 5,
+            "code": "DuplicateNode"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+# Rust  (Cargo.lock is committed: this is an app and memory benchmarks need reproducible builds)
+/target/
+**/*.rs.bk
+
+# Compiled runtime & rule artifacts
+*.arule
+runtime.bin
+ipc.sock
+
+# Apple / Xcode
+*.xcframework/
+DerivedData/
+.DS_Store
+*.xcuserdata
+*.xcscmblueprint
+
+# Flutter / Dart
+flutter_app/.dart_tool/
+flutter_app/build/
+flutter_app/.packages
+flutter_app/pubspec.lock
+
+# Secrets & local env
+.env
+.env.*
+*.p12
+*.mobileprovision

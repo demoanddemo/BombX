@@ -1,0 +1,37 @@
+[package]
+name = "aether-facade"
+description = "Single cross-language entrypoint (ControlPlaneFacade / DataPlaneFacade)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["control-plane"]
+# Main App (SwiftUI / Flutter): IR parsing, rule compiling, SQLite, E2EE sync, IPC client
+control-plane = [
+    "dep:aether-ir",
+    "dep:aether-storage",
+    "aether-rules/compiler",
+    "aether-ipc/client",
+]
+# Background tunnel / daemon (iOS PacketTunnel / Android :vpn / Windows & Linux daemon).
+# MUST NOT pull aether-ir, aether-storage, rusqlite or any YAML crate.
+# Enforced by scripts/check_feature_isolation.sh (part of every gate).
+data-plane = [
+    "dep:aether-engine",
+    "aether-rules/mmap-reader",
+    "aether-ipc/server",
+]
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+aether-ir = { workspace = true, optional = true }
+aether-storage = { workspace = true, optional = true }
+aether-engine = { workspace = true, optional = true }
+aether-rules = { workspace = true, optional = true }
+aether-ipc = { workspace = true, optional = true }

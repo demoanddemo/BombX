@@ -1,0 +1,13 @@
+# 架构决策记录（ADR）
+
+- 文件名：`NNNN-短标题.md`，编号递增，**永不复用**。
+- 状态：`Proposed`（agent 或维护者提出）→ `Accepted` / `Rejected`（**只有维护者能改**）→ 将来可能变成 `Superseded by NNNN`。
+- 一份 ADR 只写一个决策。已经 `Accepted` 的 ADR 不改正文，要改就写一份新的去取代它。
+- 规范（SPEC 等）引用 ADR 编号；ADR 记录"为什么"，规范记录"是什么"。
+
+| # | 标题 | 状态 |
+|---|---|---|
+| 0001 | 规则优先级语义与 `.arule` v1 布局 | Proposed |
+| 0002 | 运行产物按代际目录原子发布 | Proposed |
+| 0003 | 按角色分包构建绑定产物，按角色选择 panic 策略 | Proposed |
+| 0004 | 新增 `aether-runtime` crate 存放 `runtime.bin` schema | Proposed |

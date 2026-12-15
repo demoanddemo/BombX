@@ -1,0 +1,89 @@
+# Aether fixture: Clash/mihomo profile covering every Phase 1 protocol, groups, detour, and rule kinds
+mixed-port: 7890
+mode: rule
+proxies:
+  - name: "🇯🇵 Tokyo Reality"
+    type: vless
+    server: 203.0.113.10
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000011
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: www.example.com
+    reality-opts:
+      public-key: Wx58RIOGolSIouwiwTvXEIxCF4lICz-2jcQbp4eVzsA
+      short-id: 0123abcd
+    client-fingerprint: chrome
+  - name: "HK SS2022"
+    type: ss
+    server: 198.51.100.20
+    port: 8388
+    cipher: 2022-blake3-aes-128-gcm
+    password: "AAAAAAAAAAAAAAAAAAAAAA=="
+    udp: true
+  - name: "US Trojan"
+    type: trojan
+    server: trojan.example.net
+    port: 443
+    password: fixture-trojan-pass
+    sni: trojan.example.net
+  - name: "SG Hysteria2"
+    type: hysteria2
+    server: 203.0.113.30
+    port: 8443
+    password: fixture-hy2-auth
+    sni: hy2.example.com
+    obfs: salamander
+    obfs-password: fixture-obfs
+  - name: "DE WireGuard"
+    type: wireguard
+    server: 198.51.100.60
+    port: 51820
+    ip: 10.0.0.2
+    private-key: "act7kP4mclTBSBCGD7L4kjFBtXZjriWT6nFd4hbMa/o="
+    public-key: "jvM8iTikPC9QFG9+fhyoe662+RImq1nxRbIO8UMWfdY="
+    mtu: 1420
+    udp: true
+  - name: "Relay via HK"
+    type: trojan
+    server: landing.example.org
+    port: 443
+    password: fixture-landing-pass
+    sni: landing.example.org
+    dialer-proxy: "HK SS2022"
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [Auto, "🇯🇵 Tokyo Reality", "HK SS2022", "US Trojan", "SG Hysteria2", "DE WireGuard", "Relay via HK", DIRECT]
+  - name: Auto
+    type: url-test
+    proxies: ["🇯🇵 Tokyo Reality", "HK SS2022", "US Trojan", "SG Hysteria2"]
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+  - name: Fallback
+    type: fallback
+    proxies: ["US Trojan", "SG Hysteria2"]
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+rule-providers:
+  custom:
+    type: http
+    behavior: domain
+    url: https://rules.example.com/custom.yaml
+    path: ./custom.yaml
+    interval: 86400
+rules:
+  - DOMAIN,login.example.net,DIRECT
+  - DOMAIN-SUFFIX,example.com,Proxy
+  - DOMAIN-KEYWORD,tracker,REJECT
+  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve
+  - IP-CIDR6,2001:db8::/32,Proxy
+  - RULE-SET,custom,Proxy
+  - GEOSITE,cn,DIRECT
+  - GEOIP,CN,DIRECT
+  - DST-PORT,22,DIRECT
+  - AND,((DOMAIN,a.example.org),(NETWORK,UDP)),REJECT
+  - MATCH,Proxy
+  - DOMAIN,after.match.example,DIRECT

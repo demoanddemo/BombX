@@ -1,0 +1,7 @@
+[bindings.swift]
+module_name = "AetherCoreTunnel"
+cdylib_name = "aether_uniffi_tunnel"
+
+[bindings.kotlin]
+package_name = "io.bombx.aether.tunnel"
+cdylib_name = "aether_uniffi_tunnel"

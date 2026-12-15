@@ -1,0 +1,103 @@
+# XcodeGen project specification for BombX (Project Aether Apple shell).
+# Update BUNDLE_ID_PREFIX / DEVELOPMENT_TEAM once OPEN_QUESTIONS Q2 is resolved.
+name: AetherProxy
+
+options:
+  bundleIdPrefix: com.bombx
+  deploymentTarget:
+    iOS: "16.0"
+    macOS: "13.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    PRODUCT_NAME: "$(TARGET_NAME)"
+    # Placeholder team; owner configures signing for [H] device tests (OPEN_QUESTIONS Q2).
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  AetherKit:
+    type: framework
+    platform: [iOS, macOS]
+    sources:
+      - path: Sources/AetherKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bombx.aether.kit
+
+  AetherProxy-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/App
+      - path: Generated/AetherCoreApp
+        optional: true
+        excludes:
+          - "**/*.h"
+          - "**/*.modulemap"
+    dependencies:
+      - target: AetherKit_iOS
+      - target: PacketTunnel-iOS
+        embed: true
+      - framework: Frameworks/AetherCoreApp.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: BombX
+        PRODUCT_BUNDLE_IDENTIFIER: com.bombx.app
+        INFOPLIST_KEY_CFBundleDisplayName: BombX
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+
+  PacketTunnel-iOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/PacketTunnel
+      - path: Generated/AetherCoreTunnel
+        optional: true
+        excludes:
+          - "**/*.h"
+          - "**/*.modulemap"
+    dependencies:
+      - target: AetherKit_iOS
+      - framework: Frameworks/AetherCoreTunnel.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bombx.app.packet-tunnel
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+        INFOPLIST_KEY_NSExtension_NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"
+
+  AetherProxy-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/App
+      - path: Generated/AetherCoreApp
+        optional: true
+        excludes:
+          - "**/*.h"
+          - "**/*.modulemap"
+    dependencies:
+      - target: AetherKit_macOS
+      - framework: Frameworks/AetherCoreApp.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: BombX
+        PRODUCT_BUNDLE_IDENTIFIER: com.bombx.app
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  AetherProxy-iOS:
+    build:
+      targets:
+        AetherProxy-iOS: all
+  AetherProxy-macOS:
+    build:
+      targets:
+        AetherProxy-macOS: all

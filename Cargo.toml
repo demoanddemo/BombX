@@ -1,0 +1,98 @@
+[workspace]
+resolver = "2"
+# Only list crates that exist on disk. Cargo refuses to load a workspace whose
+# member path (or glob) has no Cargo.toml, so add `bindings/aether-uniffi`,
+# `bindings/aether-frb` and `daemons/aether-daemon` here in the same commit
+# that creates them (Milestone 0 / Milestone 5).
+members = [
+    "crates/aether-runtime",
+    "crates/aether-ir",
+    "crates/aether-rules",
+    "crates/aether-engine",
+    "crates/aether-storage",
+    "crates/aether-ipc",
+    "crates/aether-facade",
+    "bindings/aether-uniffi-app",
+    "bindings/aether-uniffi-tunnel",
+    "bindings/aether-frb",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Internal crates (features are chosen by the dependent, never here)
+aether-runtime = { path = "crates/aether-runtime", default-features = false }
+aether-ir = { path = "crates/aether-ir", default-features = false }
+aether-rules = { path = "crates/aether-rules", default-features = false }
+aether-engine = { path = "crates/aether-engine", default-features = false }
+aether-storage = { path = "crates/aether-storage", default-features = false }
+aether-ipc = { path = "crates/aether-ipc", default-features = false }
+
+# Async & Concurrency
+tokio = { version = "1.44", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+async-trait = "0.1"
+bytes = "1.10"
+
+# Serialization & Framing
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+postcard = { version = "1.1", features = ["alloc"] }
+
+# Rules & Zero-Copy MMAP
+memmap2 = "0.9"
+fst = "0.4"
+blake3 = "1.6"
+
+# Error & Observability
+thiserror = "2.0"
+tracing = "0.1"
+
+# Storage & Crypto (control-plane only — gate: scripts/check_feature_isolation.sh)
+rusqlite = { version = "0.33", features = ["bundled"] }
+aes-gcm = "0.10"
+rand_core = "0.6"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+# ---------------------------------------------------------------------------
+# Lints: prose rules in AGENTS.md are enforced here. Every crate MUST opt in
+# with `[lints] workspace = true` (checked by scripts/gates/baseline.sh).
+# Tests opt out locally with `#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`.
+# ---------------------------------------------------------------------------
+[workspace.lints.rust]
+unsafe_code = "deny"            # allow per-item only with a `// SAFETY:` comment (see clippy below)
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"                   # stubs return AetherError, never todo!()
+unimplemented = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"
+
+# ---------------------------------------------------------------------------
+# Profiles (SPEC §7.2 is the prose description of exactly these values)
+# ---------------------------------------------------------------------------
+
+# Main App (control-plane). `panic = "unwind"` so UniFFI / FRB can turn an
+# unexpected panic into an error instead of killing the UI process.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = true
+opt-level = 3
+
+# iOS NEPacketTunnelProvider / Android :vpn / daemon (data-plane).
+# Size-first; a panic here aborts and the OS restarts the tunnel.
+[profile.release-extension]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

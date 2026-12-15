@@ -1,0 +1,53 @@
+# Aether fixture: per-entry fault tolerance in Clash YAML
+proxies:
+  - name: "OK Trojan"
+    type: trojan
+    server: ok.example.com
+    port: 443
+    password: fixture-ok-pass
+    sni: ok.example.com
+  - name: "VLESS Without UUID"
+    type: vless
+    server: nouuid.example.com
+    port: 443
+  - name: "Zero Port"
+    type: ss
+    server: 198.51.100.23
+    port: 0
+    cipher: aes-256-gcm
+    password: fixture-pass
+  - name: "Snell Is Unsupported"
+    type: snell
+    server: 203.0.113.60
+    port: 443
+    psk: fixture-psk
+  - name: "Empty Server"
+    type: trojan
+    server: ""
+    port: 443
+    password: fixture-pass
+  - name: "Duplicate Of OK"
+    type: trojan
+    server: ok.example.com
+    port: 443
+    password: fixture-ok-pass
+    sni: ok.example.com
+  - name: "OK SS With Ghost Detour"
+    type: ss
+    server: 198.51.100.24
+    port: 8388
+    cipher: aes-256-gcm
+    password: fixture-pass
+    dialer-proxy: "Ghost Node"
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: ["OK Trojan", "OK SS With Ghost Detour", "Missing Member"]
+  - name: Chain
+    type: relay
+    proxies: ["OK Trojan", "OK SS With Ghost Detour"]
+rules:
+  - DOMAIN-SUFFIX,example.com,Proxy
+  - DOMAIN-SUFFIX
+  - IP-CIDR,not-a-cidr,DIRECT
+  - MATCH,Proxy

@@ -1,0 +1,15 @@
+[package]
+name = "aether-storage"
+description = "SQLite persistence, LogRedactor, E2EE sync (control-plane only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]

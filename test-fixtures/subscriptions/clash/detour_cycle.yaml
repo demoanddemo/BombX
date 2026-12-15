@@ -1,0 +1,10 @@
+# Aether fixture: detour cycle Hop A -> Hop B -> Hop C -> Hop A (import succeeds, compile must fail)
+proxies:
+  - {name: "Hop A", type: trojan, server: a.example.com, port: 443, password: fixture-a, dialer-proxy: "Hop B"}
+  - {name: "Hop B", type: trojan, server: b.example.com, port: 443, password: fixture-b, dialer-proxy: "Hop C"}
+  - {name: "Hop C", type: trojan, server: c.example.com, port: 443, password: fixture-c, dialer-proxy: "Hop A"}
+  - {name: "Standalone", type: trojan, server: d.example.com, port: 443, password: fixture-d}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: ["Hop A", "Standalone"]}
+rules:
+  - MATCH,Proxy

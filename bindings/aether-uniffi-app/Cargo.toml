@@ -1,0 +1,27 @@
+[package]
+name = "aether-uniffi-app"
+description = "UniFFI control-plane bindings for main App (AetherCoreApp)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "aether_uniffi_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen-app"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+aether-facade = { path = "../../crates/aether-facade", default-features = false, features = ["control-plane"] }
+thiserror.workspace = true
+uniffi = "0.28"

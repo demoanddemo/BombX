@@ -1,0 +1,7 @@
+[bindings.swift]
+module_name = "AetherCoreApp"
+cdylib_name = "aether_uniffi_app"
+
+[bindings.kotlin]
+package_name = "io.bombx.aether.app"
+cdylib_name = "aether_uniffi_app"

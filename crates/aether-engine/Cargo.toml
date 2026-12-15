@@ -1,0 +1,18 @@
+[package]
+name = "aether-engine"
+description = "tokio data plane: TUN stack, outbounds, DNS/Fake-IP, Smart Router (data-plane only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+aether-rules = { workspace = true, features = ["mmap-reader"] }
+aether-ipc = { workspace = true, features = ["server"] }
+aether-runtime.workspace = true

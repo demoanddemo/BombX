@@ -1,0 +1,4 @@
+trojan://fixture-pass@[2001:db8::10]:443?sni=v6.example.com#IPv6%20Trojan
+vless://00000000-0000-4000-8000-000000000003@[2001:db8::20]:8443?encryption=none&security=tls&sni=v6b.example.com&type=ws&path=%2Fws%3Fed%3D2048&host=v6b.example.com#%E2%9C%A8%20%E6%97%A5%E6%9C%AC%20%7C%20Emoji%20%26%20Symbols
+ss://YWVzLTI1Ni1nY206Zml4dHVyZS1zcy1wYXNz@[2001:db8::30]:8388#%E9%A6%99%E6%B8%AF%20%23%201
+trojan://p%40ss%3Aword@edge.example.com:443?sni=edge.example.com#Percent%20Encoded%20Password

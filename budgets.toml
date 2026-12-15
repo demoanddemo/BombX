@@ -1,0 +1,37 @@
+# budgets.toml — the ONLY place KPI / gate thresholds are written down.
+#
+# - Gate scripts read these values; docs refer to the key names, never repeat the numbers.
+# - Format: flat `key = value` lines (no tables) so shell scripts can read them.
+# - Changing a value requires an ADR and the owner's approval. Agents MUST NOT edit
+#   this file (protected in .claude/settings.json and reviewed in CI).
+
+# --- iOS PacketTunnel memory (phys_footprint, MiB) — measured by the [H] procedure in MILESTONES.md M2a
+ios_tunnel_steady_mib_target = 18
+ios_tunnel_steady_mib_fail = 25
+ios_tunnel_peak_mib_target = 26
+ios_tunnel_peak_mib_fail = 34
+watchdog_warning_mib = 28
+watchdog_critical_mib = 34
+
+# --- rules.arule (M1). Lookup latency is a p99 over the bench workload, on reference hardware only.
+arule_bench_rule_count = 100000
+arule_lookup_p99_ns_max = 2000
+arule_dirty_rss_delta_mib_max = 2
+arule_dirty_rss_delta_mib_fail = 8
+runtime_bin_load_ms_max = 5
+
+# --- Data plane startup and network change (M2a)
+tun_first_packet_ms_target = 300
+tun_first_packet_ms_fail = 800
+network_switch_recovery_ms_max = 1000
+
+# --- Subscription import (M1). Ratio of nodes imported from the reference corpus.
+corpus_node_success_ratio_min = 0.99
+
+# --- M1 quality bar
+m1_line_coverage_min = 90
+m1_fuzz_seconds_per_target = 300
+
+# --- M3 behaviour
+failover_switch_ms_max = 3000
+inspector_rule_apply_ms_max = 500

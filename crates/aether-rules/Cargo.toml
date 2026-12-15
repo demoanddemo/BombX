@@ -1,0 +1,20 @@
+[package]
+name = "aether-rules"
+description = "rules.arule compiler and zero-copy mmap matcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Control plane: builds rules.arule from an ordered rule list. MAY pull heavy deps.
+compiler = []
+# Data plane: read-only mmap loader + matcher. MUST stay allocation-free on the
+# lookup path and MUST NOT depend on aether-ir, YAML or SQLite.
+mmap-reader = []
+
+[dependencies]

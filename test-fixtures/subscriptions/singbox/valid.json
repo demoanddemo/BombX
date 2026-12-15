@@ -1,0 +1,91 @@
+{
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "Proxy",
+      "outbounds": [
+        "JP VLESS",
+        "HK SS",
+        "auto"
+      ]
+    },
+    {
+      "type": "urltest",
+      "tag": "auto",
+      "outbounds": [
+        "JP VLESS",
+        "HK SS"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m"
+    },
+    {
+      "type": "vless",
+      "tag": "JP VLESS",
+      "server": "203.0.113.10",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000041",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "Wx58RIOGolSIouwiwTvXEIxCF4lICz-2jcQbp4eVzsA",
+          "short_id": "0123abcd"
+        }
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "HK SS",
+      "server": "198.51.100.20",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "AAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "type": "hysteria2",
+      "tag": "SG HY2",
+      "server": "203.0.113.30",
+      "server_port": 8443,
+      "password": "fixture-hy2-auth",
+      "tls": {
+        "enabled": true,
+        "server_name": "hy2.example.com"
+      },
+      "obfs": {
+        "type": "salamander",
+        "password": "fixture-obfs"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "Landing",
+      "server": "landing.example.org",
+      "server_port": 443,
+      "password": "fixture-landing-pass",
+      "tls": {
+        "enabled": true,
+        "server_name": "landing.example.org"
+      },
+      "detour": "HK SS"
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "block",
+      "tag": "block"
+    },
+    {
+      "type": "dns",
+      "tag": "dns-out"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+//! Async data plane (data-plane only).
+//!
+//! Crate rules: `crates/aether-engine/AGENTS.md`.
+
+#![deny(unsafe_code)]
+
+/// Resource limits. These constants are the single source of truth for the
+/// design values quoted in `docs/SPEC.md` §5.3; tests and code MUST reference
+/// them instead of repeating literals.
+pub mod limits {
+    /// tokio worker threads on mobile-constrained targets.
+    pub const WORKER_THREADS: usize = 2;
+    /// tokio worker thread stack size on mobile-constrained targets.
+    pub const THREAD_STACK_SIZE: usize = 512 * 1024;
+    /// Connection summaries kept for the Inspector.
+    pub const CONNECTION_RING_CAPACITY: usize = 500;
+    /// UDP NAT LRU capacity.
+    pub const UDP_NAT_CAPACITY: usize = 2048;
+    /// UDP NAT idle timeout.
+    pub const UDP_NAT_IDLE_SECS: u64 = 60;
+    /// Fake-IP bidirectional LRU capacity.
+    pub const FAKE_IP_CAPACITY: usize = 16_384;
+    /// Per-connection TCP buffer, normal.
+    pub const TCP_BUFFER_DEFAULT: usize = 32 * 1024;
+    /// Per-connection TCP buffer under memory pressure.
+    pub const TCP_BUFFER_CONSTRAINED: usize = 16 * 1024;
+}

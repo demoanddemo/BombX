@@ -1,0 +1,5 @@
+# Aether fixture: YAML syntax error (unterminated quote) -> whole import fails with ParseFailed
+proxies:
+  - name: "broken
+    type: trojan
+    server: x.example.com

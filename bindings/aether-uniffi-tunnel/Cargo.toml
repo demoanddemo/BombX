@@ -1,0 +1,27 @@
+[package]
+name = "aether-uniffi-tunnel"
+description = "UniFFI data-plane bindings for PacketTunnel / Android :vpn (AetherCoreTunnel)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "aether_uniffi_tunnel"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen-tunnel"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+aether-facade = { path = "../../crates/aether-facade", default-features = false, features = ["data-plane"] }
+thiserror.workspace = true
+uniffi = "0.28"
