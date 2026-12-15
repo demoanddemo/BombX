@@ -39,6 +39,17 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x86_64-apple-darwin
           brew install xcodegen
 
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-apple-xcfw-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-apple-xcfw-
+
       - name: Build Rust XCFrameworks & UniFFI Swift bindings
         run: |
           chmod +x scripts/build_apple_xcframework.sh scripts/gen_uniffi_bindings.sh
@@ -60,7 +71,7 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
 
-          printf '%s' "$APPLE_CERT_P12_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          python3 -c 'import base64, os, sys; open(sys.argv[2], "wb").write(base64.b64decode(os.environ[sys.argv[1]].strip()))' APPLE_CERT_P12_BASE64 "$RUNNER_TEMP/dist.p12"
           CERT_PASS="$(printf '%s' "$APPLE_CERT_PASSWORD" | tr -d '\r\n')"
           security import "$RUNNER_TEMP/dist.p12" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
@@ -68,9 +79,9 @@ jobs:
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
 
           install_profile() {
-            local b64="$1"
+            local env_var="$1"
             local tmp="$RUNNER_TEMP/$2.mobileprovision"
-            printf '%s' "$b64" | tr -d '\r\n ' | base64 --decode > "$tmp"
+            python3 -c 'import base64, os, sys; open(sys.argv[2], "wb").write(base64.b64decode(os.environ[sys.argv[1]].strip()))' "$env_var" "$tmp"
             local plist="$RUNNER_TEMP/$2.plist"
             security cms -D -i "$tmp" > "$plist"
             local uuid
@@ -82,8 +93,8 @@ jobs:
             echo "$2_NAME=$name" >> "$GITHUB_ENV"
           }
 
-          install_profile "$APP_PROFILE_BASE64" "APP_PROFILE"
-          install_profile "$TUNNEL_PROFILE_BASE64" "TUNNEL_PROFILE"
+          install_profile "APP_PROFILE_BASE64" "APP_PROFILE"
+          install_profile "TUNNEL_PROFILE_BASE64" "TUNNEL_PROFILE"
 
       - name: Generate Xcode project & Archive BombX-iOS
         env:
@@ -146,7 +157,7 @@ jobs:
           mkdir -p "$HOME/.appstoreconnect/private_keys"
           KEY_ID="$(printf '%s' "$ASC_KEY_ID" | tr -d '\r\n ')"
           ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '\r\n ')"
-          printf '%s' "$ASC_PRIVATE_KEY_BASE64" | tr -d '\r\n ' | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8"
+          python3 -c 'import base64, os, sys; open(sys.argv[2], "wb").write(base64.b64decode(os.environ[sys.argv[1]].strip()))' ASC_PRIVATE_KEY_BASE64 "$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8"
 
           IPA_PATH="$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)"
           echo "Uploading $IPA_PATH to TestFlight..."
