@@ -1,0 +1,160 @@
+# Draft GitHub Actions workflow for building BombX iOS and uploading to TestFlight.
+# Protected path note (AGENTS.md §4.4): review and copy this file to
+# `.github/workflows/ios-testflight.yml`, then configure the 7 repository secrets:
+#   - APPLE_CERT_P12_BASE64
+#   - APPLE_CERT_PASSWORD
+#   - APP_PROFILE_BASE64
+#   - TUNNEL_PROFILE_BASE64
+#   - ASC_KEY_ID
+#   - ASC_ISSUER_ID
+#   - ASC_PRIVATE_KEY_BASE64
+
+name: iOS TestFlight Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      marketing_version:
+        description: "Marketing version (CFBundleShortVersionString)"
+        required: true
+        default: "1.0.0"
+      build_number:
+        description: "Build number (CFBundleVersion, must increment per upload)"
+        required: true
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-upload-testflight:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust iOS targets & XcodeGen
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          brew install xcodegen
+
+      - name: Build Rust XCFrameworks & UniFFI Swift bindings
+        run: |
+          chmod +x scripts/build_apple_xcframework.sh scripts/gen_uniffi_bindings.sh
+          ./scripts/build_apple_xcframework.sh
+
+      - name: Import Apple Distribution certificate & Provisioning Profiles
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APP_PROFILE_BASE64: ${{ secrets.APP_PROFILE_BASE64 }}
+          TUNNEL_PROFILE_BASE64: ${{ secrets.TUNNEL_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/bombx-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          echo "$APPLE_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+
+          install_profile() {
+            local b64="$1"
+            local tmp="$RUNNER_TEMP/$2.mobileprovision"
+            echo "$b64" | base64 --decode > "$tmp"
+            local plist="$RUNNER_TEMP/$2.plist"
+            security cms -D -i "$tmp" > "$plist"
+            local uuid
+            uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$plist")"
+            local name
+            name="$(/usr/libexec/PlistBuddy -c 'Print :Name' "$plist")"
+            cp "$tmp" "$HOME/Library/MobileDevice/Provisioning Profiles/${uuid}.mobileprovision"
+            echo "$2_UUID=$uuid" >> "$GITHUB_ENV"
+            echo "$2_NAME=$name" >> "$GITHUB_ENV"
+          }
+
+          install_profile "$APP_PROFILE_BASE64" "APP_PROFILE"
+          install_profile "$TUNNEL_PROFILE_BASE64" "TUNNEL_PROFILE"
+
+      - name: Generate Xcode project & Archive BombX-iOS
+        env:
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          cd apple
+
+          # Inject per-target manual signing specifiers into project.yml (ephemeral on runner)
+          python3 - <<'PY'
+          import os, re
+          app_prof = os.environ["APP_PROFILE_NAME"]
+          tun_prof = os.environ["TUNNEL_PROFILE_NAME"]
+
+          with open("ExportOptions.plist", "r", encoding="utf-8") as f:
+              text = f.read()
+          text = text.replace("__APP_PROFILE_NAME__", app_prof).replace("__TUNNEL_PROFILE_NAME__", tun_prof)
+          with open("ExportOptions.plist", "w", encoding="utf-8") as f:
+              f.write(text)
+
+          with open("project.yml", "r", encoding="utf-8") as f:
+              yml = f.read()
+          yml = yml.replace("CODE_SIGN_STYLE: Automatic", "CODE_SIGN_STYLE: Manual")
+          yml = yml.replace(
+              "PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx\n",
+              f"PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx\n        CODE_SIGN_IDENTITY: \"iPhone Distribution\"\n        PROVISIONING_PROFILE_SPECIFIER: \"{app_prof}\"\n",
+          )
+          yml = yml.replace(
+              "PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx.packet-tunnel\n",
+              f"PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx.packet-tunnel\n        CODE_SIGN_IDENTITY: \"iPhone Distribution\"\n        PROVISIONING_PROFILE_SPECIFIER: \"{tun_prof}\"\n",
+          )
+          with open("project.yml", "w", encoding="utf-8") as f:
+              f.write(yml)
+          PY
+
+          xcodegen generate
+
+          xcodebuild archive \
+            -project AetherProxy.xcodeproj \
+            -scheme AetherProxy-iOS \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/BombX.xcarchive" \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/BombX.xcarchive" \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath "$RUNNER_TEMP/export"
+
+      - name: Upload IPA to TestFlight via App Store Connect API Key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$ASC_PRIVATE_KEY_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+
+          IPA_PATH="$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)"
+          echo "Uploading $IPA_PATH to TestFlight..."
+          xcrun altool --upload-app \
+            --type ios \
+            --file "$IPA_PATH" \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Cleanup signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/bombx-signing.keychain-db" 2>/dev/null || true
+          rm -rf "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/dist.p12" || true

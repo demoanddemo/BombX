@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>method</key>
+  <string>app-store-connect</string>
+  <key>teamID</key>
+  <string>X7C6U5RBVY</string>
+  <key>signingStyle</key>
+  <string>manual</string>
+  <key>signingCertificate</key>
+  <string>iPhone Distribution</string>
+  <key>uploadSymbols</key>
+  <true/>
+  <key>stripSwiftSymbols</key>
+  <true/>
+  <key>provisioningProfiles</key>
+  <dict>
+    <key>com.X7C6U5RBVY.bombx</key>
+    <string>__APP_PROFILE_NAME__</string>
+    <key>com.X7C6U5RBVY.bombx.packet-tunnel</key>
+    <string>__TUNNEL_PROFILE_NAME__</string>
+  </dict>
+</dict>
+</plist>
