@@ -65,9 +65,12 @@ aes = "0.8"
 aes-gcm = "0.10"
 chacha20poly1305 = "0.10"
 getrandom = "0.2"
+hkdf = "0.12"
+hmac = "0.12"
 rand_core = "0.6"
 sha2 = "0.10"
 uuid = { version = "1.15", features = ["v4", "serde"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 
 # ---------------------------------------------------------------------------
 # Lints: prose rules in AGENTS.md are enforced here. Every crate MUST opt in

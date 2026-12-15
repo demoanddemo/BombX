@@ -1,6 +1,8 @@
 //! Shared outbound transport layers: TCP, TLS (`tokio-rustls`), and WebSocket (RFC 6455).
 
+pub mod reality;
 pub mod tls;
+pub mod utls;
 pub mod ws;
 
 use aether_runtime::{TlsConfig, TransportConfig};
@@ -9,6 +11,7 @@ use tokio::net::TcpStream;
 use crate::EngineError;
 use crate::outbound::{BoxedStream, TargetAddr};
 
+pub use reality::{RealityStream, connect_reality};
 pub use tls::{build_tls_client_config, wrap_tls};
 pub use ws::WsStream;
 
@@ -39,7 +42,12 @@ pub async fn dial_transport(
     };
 
     if let Some(tls_cfg) = tls {
-        stream = wrap_tls(stream, &server_host, tls_cfg).await?;
+        if let Some(reality_cfg) = &tls_cfg.reality {
+            let reality = connect_reality(stream, &server_host, tls_cfg, reality_cfg).await?;
+            stream = Box::new(reality);
+        } else {
+            stream = wrap_tls(stream, &server_host, tls_cfg).await?;
+        }
     }
 
     match transport {

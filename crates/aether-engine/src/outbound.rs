@@ -212,7 +212,7 @@ impl OutboundRegistry {
                     );
                     reg.register(Arc::new(ob));
                 }
-                ProtocolConfig::Vless { uuid, .. } => {
+                ProtocolConfig::Vless { uuid, flow, .. } => {
                     if let Ok(ob) = VlessOutbound::new(
                         node.id.clone(),
                         server,
@@ -221,7 +221,7 @@ impl OutboundRegistry {
                         node.tls.clone(),
                         node.detour_node_id.clone(),
                     ) {
-                        reg.register(Arc::new(ob));
+                        reg.register(Arc::new(ob.with_flow(flow.clone())));
                     }
                 }
                 _ => {}

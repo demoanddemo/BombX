@@ -593,6 +593,39 @@
           }
         ]
       }
+    },
+    {
+      "file": "uri/vless_reality_edge.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 2,
+        "groups": 0,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "InvalidPort"
+          }
+        ]
+      },
+      "node_checks": [
+        {
+          "name": "🇯🇵 JP Reality Vision",
+          "protocol": "Vless",
+          "server": "203.0.113.90",
+          "port": 443,
+          "region_tag": "JP"
+        },
+        {
+          "name": "🇸🇬 SG IPv6 Reality ✨",
+          "protocol": "Vless",
+          "server": "2001:db8::99",
+          "port": 8443,
+          "region_tag": "SG"
+        }
+      ]
     }
   ]
 }

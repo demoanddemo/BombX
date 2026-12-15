@@ -5,6 +5,8 @@
 //! - Response: `[0x00][addons_len][addons...]` followed by raw stream (TCP) or
 //!   `[len: u16 BE][payload]` frames (UDP).
 
+pub mod vision;
+
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -14,11 +16,13 @@ use std::task::{Context, Poll};
 use aether_runtime::{TlsConfig, TransportConfig};
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
 use crate::EngineError;
 use crate::outbound::{BoxedStream, Outbound, TargetAddr, UdpOutboundSocket};
-use crate::transport::dial_transport;
+use crate::transport::{connect_reality, dial_transport};
+use vision::VisionStream;
 
 const VLESS_VERSION: u8 = 0x00;
 const CMD_TCP: u8 = 0x01;
@@ -53,16 +57,40 @@ fn hex_nibble(b: u8) -> Result<u8, EngineError> {
     }
 }
 
-/// Encodes VLESS v0 request header: `[ver][uuid][0][cmd][port BE][vless addr]`.
+/// Encodes VLESS v0 request header: `[ver][uuid][addons_len][addons][cmd][port BE][vless addr]`.
 pub fn encode_vless_request_header(
     uuid: &[u8; 16],
     cmd: u8,
     target: &TargetAddr,
 ) -> Result<Vec<u8>, EngineError> {
-    let mut hdr = Vec::with_capacity(64);
+    encode_vless_request_header_with_flow(uuid, cmd, target, None)
+}
+
+/// Encodes VLESS v0 request header with optional protobuf `Addons { Flow = 1 }`.
+pub fn encode_vless_request_header_with_flow(
+    uuid: &[u8; 16],
+    cmd: u8,
+    target: &TargetAddr,
+    flow: Option<&str>,
+) -> Result<Vec<u8>, EngineError> {
+    let mut addons = Vec::new();
+    if let Some(f) = flow.map(str::trim).filter(|s| !s.is_empty()) {
+        let fb = f.as_bytes();
+        let flen = u8::try_from(fb.len())
+            .map_err(|_| EngineError::OutboundFailed("VLESS flow string too long".into()))?;
+        // Protobuf field 1 (string Flow): tag 0x0a, length varint (<= 127), bytes.
+        addons.push(0x0a);
+        addons.push(flen);
+        addons.extend_from_slice(fb);
+    }
+    let addons_len = u8::try_from(addons.len())
+        .map_err(|_| EngineError::OutboundFailed("VLESS addons too long".into()))?;
+
+    let mut hdr = Vec::with_capacity(64 + addons.len());
     hdr.push(VLESS_VERSION);
     hdr.extend_from_slice(uuid);
-    hdr.push(0); // addons_len = 0
+    hdr.push(addons_len);
+    hdr.extend_from_slice(&addons);
     hdr.push(cmd);
     hdr.extend_from_slice(&target.port().to_be_bytes());
     match target {
@@ -233,12 +261,13 @@ impl UdpOutboundSocket for VlessUdpSocket {
     }
 }
 
-/// VLESS (TLS / WebSocket) outbound implementing [`Outbound`].
+/// VLESS (TLS / REALITY / WebSocket / XTLS-Vision) outbound implementing [`Outbound`].
 #[derive(Debug, Clone)]
 pub struct VlessOutbound {
     pub id: String,
     pub server: TargetAddr,
     pub uuid: [u8; 16],
+    pub flow: Option<String>,
     pub transport: TransportConfig,
     pub tls: Option<TlsConfig>,
     pub detour: Option<String>,
@@ -258,10 +287,25 @@ impl VlessOutbound {
             id,
             server,
             uuid,
+            flow: None,
             transport,
             tls,
             detour,
         })
+    }
+
+    /// Attaches an optional VLESS flow (e.g. `"xtls-rprx-vision"`).
+    #[must_use]
+    pub fn with_flow(mut self, flow: Option<String>) -> Self {
+        self.flow = flow;
+        self
+    }
+
+    fn is_vision(&self) -> bool {
+        matches!(
+            self.flow.as_deref().map(str::trim),
+            Some("xtls-rprx-vision" | "xtls-rprx-vision-udp443")
+        )
     }
 }
 
@@ -284,6 +328,45 @@ impl Outbound for VlessOutbound {
         target: &TargetAddr,
         via: Option<BoxedStream>,
     ) -> Result<BoxedStream, EngineError> {
+        if self.is_vision() && matches!(self.transport, TransportConfig::Tcp) {
+            let hdr = encode_vless_request_header_with_flow(
+                &self.uuid,
+                CMD_TCP,
+                target,
+                self.flow.as_deref(),
+            )?;
+            if let Some(tls_cfg) = &self.tls {
+                if let Some(reality_cfg) = &tls_cfg.reality {
+                    let base: BoxedStream = match via {
+                        Some(s) => s,
+                        None => {
+                            let tcp = match &self.server {
+                                TargetAddr::Ip(sa) => TcpStream::connect(sa).await?,
+                                TargetAddr::Domain(h, p) => {
+                                    TcpStream::connect((h.as_str(), *p)).await?
+                                }
+                            };
+                            let _ = tcp.set_nodelay(true);
+                            Box::new(tcp)
+                        }
+                    };
+                    let host = match &self.server {
+                        TargetAddr::Ip(sa) => sa.ip().to_string(),
+                        TargetAddr::Domain(h, _) => h.clone(),
+                    };
+                    let mut reality = connect_reality(base, &host, tls_cfg, reality_cfg).await?;
+                    reality.write_all(&hdr).await?;
+                    reality.flush().await?;
+                    return Ok(Box::new(VisionStream::new(reality, self.uuid)));
+                }
+            }
+            let mut stream =
+                dial_transport(&self.server, via, &self.transport, self.tls.as_ref()).await?;
+            stream.write_all(&hdr).await?;
+            stream.flush().await?;
+            return Ok(Box::new(VisionStream::new(stream, self.uuid)));
+        }
+
         let mut stream =
             dial_transport(&self.server, via, &self.transport, self.tls.as_ref()).await?;
         let hdr = encode_vless_request_header(&self.uuid, CMD_TCP, target)?;
