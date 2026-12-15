@@ -4,6 +4,24 @@
 
 #![deny(unsafe_code)]
 
+pub mod dns;
+pub mod error;
+pub mod generation;
+pub mod outbound;
+pub mod ring;
+pub mod runtime;
+pub mod ss2022;
+pub mod tun;
+
+pub use error::EngineError;
+pub use generation::{GenerationStore, LoadedGeneration, SelectionStore, load_generation_from_dir};
+pub use outbound::{
+    AsyncStream, BoxedStream, DirectOutbound, Outbound, OutboundRegistry, TargetAddr,
+    UdpOutboundSocket,
+};
+pub use ring::ConnectionRing;
+pub use runtime::build_tokio_runtime;
+
 /// Resource limits. These constants are the single source of truth for the
 /// design values quoted in `docs/SPEC.md` §5.3; tests and code MUST reference
 /// them instead of repeating literals.

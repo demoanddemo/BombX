@@ -16,3 +16,18 @@ default = []
 aether-rules = { workspace = true, features = ["mmap-reader"] }
 aether-ipc = { workspace = true, features = ["server"] }
 aether-runtime.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+rustls.workspace = true
+smoltcp.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+aether-rules = { workspace = true, features = ["compiler", "mmap-reader"] }

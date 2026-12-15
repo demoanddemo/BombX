@@ -6,6 +6,24 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
+pub mod codec;
+pub mod protocol;
+
+#[cfg(feature = "client")]
+pub mod client;
+
+#[cfg(feature = "server")]
+pub mod server;
+
+pub use codec::{
+    IpcCodecError, decode_frame_from_slice, encode_frame, encode_frame_with_version, read_frame,
+    write_frame,
+};
+pub use protocol::{
+    ClientFrame, IpcConnectionSummary, IpcErrorCode, IpcEvent, IpcRequest, IpcResponse,
+    NodeHealthSnapshot, PressureLevel, ServerFrame,
+};
+
 /// Wire protocol version carried in byte 4 of every frame.
 pub const PROTOCOL_VERSION: u8 = 1;
 
@@ -22,13 +40,3 @@ pub const TELEMETRY_QUEUE_FRAMES: usize = 16;
 
 /// Upper bound for `SubscribeTelemetry.snapshot_limit`.
 pub const SNAPSHOT_LIMIT_MAX: u16 = 500;
-
-#[cfg(feature = "client")]
-pub mod client {
-    //! IPC client used by the control plane (Milestone 2a).
-}
-
-#[cfg(feature = "server")]
-pub mod server {
-    //! IPC server hosted by the data plane (Milestone 2a).
-}

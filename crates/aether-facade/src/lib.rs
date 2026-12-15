@@ -346,6 +346,9 @@ mod control_plane_impl {
         pub active_profile_id: Option<String>,
         pub next_profile_seq: u64,
         pub next_generation: u64,
+        pub selections: HashMap<String, String>,
+        pub next_sub_token: u64,
+        pub subscriptions: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
     }
 
     pub fn import_subscription(
@@ -521,6 +524,7 @@ mod control_plane_impl {
     pub fn compile_and_activate(
         state: &mut ControlPlaneState,
         shared_dir: &str,
+        ipc_endpoint: &str,
         profile_id: &str,
     ) -> Result<CompileSummary, AetherError> {
         let Some(profile) = state.profiles.get(profile_id).cloned() else {
@@ -560,6 +564,12 @@ mod control_plane_impl {
         state.next_generation = generation;
         state.active_profile_id = Some(profile_id.to_string());
 
+        // Best-effort notify running data plane to hot-reload (SPEC §5.7).
+        let _ = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::ReloadRuntime { generation },
+        );
+
         let compile_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
         let warnings = compiled_rules
             .warnings
@@ -579,6 +589,220 @@ mod control_plane_impl {
             compile_ms,
             warnings,
         })
+    }
+
+    pub fn select_node(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        group_id: String,
+        node_id: String,
+    ) -> Result<(), AetherError> {
+        if group_id.is_empty() || node_id.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "group_id and node_id must not be empty",
+                false,
+            ));
+        }
+        state.selections.insert(group_id.clone(), node_id.clone());
+        let sel = aether_runtime::SelectionState {
+            generation: state.next_generation,
+            selections: state
+                .selections
+                .iter()
+                .map(|(g, n)| (g.clone(), n.clone()))
+                .collect(),
+        };
+        let bytes = aether_runtime::encode_selection_state(&sel)
+            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
+
+        let state_dir = Path::new(shared_dir).join("state");
+        std::fs::create_dir_all(&state_dir).map_err(map_io_err)?;
+        let tmp_path = state_dir.join("selection.bin.tmp");
+        let final_path = state_dir.join("selection.bin");
+        write_and_sync(&tmp_path, &bytes)?;
+        if final_path.exists() {
+            let _ = std::fs::remove_file(&final_path);
+        }
+        std::fs::rename(&tmp_path, &final_path).map_err(map_io_err)?;
+
+        let _ = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::SelectNode { group_id, node_id },
+        );
+        Ok(())
+    }
+
+    pub fn subscribe_telemetry(
+        state: &mut ControlPlaneState,
+        ipc_endpoint: &str,
+        sink: Box<dyn super::TelemetrySink>,
+    ) -> Result<u64, AetherError> {
+        state.next_sub_token = state.next_sub_token.saturating_add(1);
+        let token = state.next_sub_token;
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let ep = ipc_endpoint.to_string();
+
+        std::thread::Builder::new()
+            .name(format!("aether-ipc-sub-{token}"))
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    sink.on_disconnected("failed to build telemetry runtime".to_string());
+                    return;
+                };
+                rt.block_on(async move {
+                    let client = match aether_ipc::client::IpcClient::connect(&ep).await {
+                        Ok(c) => c,
+                        Err(e) => {
+                            sink.on_disconnected(e.to_string());
+                            return;
+                        }
+                    };
+                    if let Err(e) = client
+                        .request(
+                            aether_ipc::IpcRequest::SubscribeTelemetry {
+                                include_connections: true,
+                                snapshot_limit: aether_ipc::SNAPSHOT_LIMIT_MAX,
+                            },
+                            std::time::Duration::from_secs(3),
+                        )
+                        .await
+                    {
+                        sink.on_disconnected(e.to_string());
+                        return;
+                    }
+                    let Some(mut rx) = client.take_event_receiver() else {
+                        return;
+                    };
+                    loop {
+                        tokio::select! {
+                            _ = &mut stop_rx => {
+                                let _ = client
+                                    .request(
+                                        aether_ipc::IpcRequest::UnsubscribeTelemetry,
+                                        std::time::Duration::from_secs(1),
+                                    )
+                                    .await;
+                                break;
+                            }
+                            maybe_ev = rx.recv() => {
+                                match maybe_ev {
+                                    Some(aether_ipc::IpcEvent::TrafficTick {
+                                        timestamp_ms,
+                                        upload_bps,
+                                        download_bps,
+                                        total_upload_bytes,
+                                        total_download_bytes,
+                                        active_connections,
+                                        memory_footprint_bytes,
+                                        active_group_score,
+                                    }) => {
+                                        sink.on_traffic_tick(super::TrafficTick {
+                                            timestamp_ms,
+                                            upload_bps,
+                                            download_bps,
+                                            total_upload_bytes,
+                                            total_download_bytes,
+                                            active_connections,
+                                            memory_footprint_bytes,
+                                            active_group_score,
+                                        });
+                                    }
+                                    Some(aether_ipc::IpcEvent::ConnectionBatch { events, .. }) => {
+                                        let mapped = events
+                                            .into_iter()
+                                            .map(|c| super::ConnectionSummary {
+                                                conn_id: c.conn_id,
+                                                started_at_ms: c.started_at_ms,
+                                                host: c.host,
+                                                dst_ip: c.dst_ip,
+                                                dst_port: c.dst_port,
+                                                network: if c.is_udp {
+                                                    super::TransportKind::Udp
+                                                } else {
+                                                    super::TransportKind::Tcp
+                                                },
+                                                dns_ms: c.dns_ms,
+                                                handshake_ms: c.handshake_ms,
+                                                matched_rule: c
+                                                    .rule_priority
+                                                    .map_or_else(|| "DEFAULT".to_string(), |p| format!("#{p}")),
+                                                outbound_chain: c.outbound_chain,
+                                                upload_bytes: c.upload_bytes,
+                                                download_bytes: c.download_bytes,
+                                                is_active: c.is_active,
+                                                error_reason: c.error_reason,
+                                            })
+                                            .collect();
+                                        sink.on_connections(mapped);
+                                    }
+                                    Some(aether_ipc::IpcEvent::MemoryWarning { level, footprint_bytes }) => {
+                                        let mapped = match level {
+                                            aether_ipc::PressureLevel::Normal => super::MemoryPressureLevel::Normal,
+                                            aether_ipc::PressureLevel::Warning => super::MemoryPressureLevel::Warning,
+                                            aether_ipc::PressureLevel::Critical => super::MemoryPressureLevel::Critical,
+                                        };
+                                        sink.on_memory_warning(mapped, footprint_bytes);
+                                    }
+                                    None => {
+                                        sink.on_disconnected("IPC stream closed".to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            })
+            .map_err(|e| AetherError::new(ErrorCode::InternalError, e.to_string(), true))?;
+
+        state.subscriptions.insert(token, stop_tx);
+        Ok(token)
+    }
+
+    pub fn unsubscribe_telemetry(state: &mut ControlPlaneState, token: u64) {
+        if let Some(stop_tx) = state.subscriptions.remove(&token) {
+            let _ = stop_tx.send(());
+        }
+    }
+
+    fn send_ipc_oneshot(
+        endpoint: &str,
+        req: aether_ipc::IpcRequest,
+    ) -> Result<aether_ipc::IpcResponse, AetherError> {
+        let ep = endpoint.to_string();
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| AetherError::new(ErrorCode::InternalError, e.to_string(), true))?;
+            rt.block_on(async move {
+                let client = aether_ipc::client::IpcClient::connect(&ep)
+                    .await
+                    .map_err(|e| {
+                        AetherError::new(ErrorCode::IpcDisconnected, e.to_string(), true)
+                    })?;
+                client
+                    .request(req, std::time::Duration::from_secs(2))
+                    .await
+                    .map_err(|e| match e {
+                        aether_ipc::client::IpcClientError::ProtocolMismatch { .. } => {
+                            AetherError::new(ErrorCode::IpcProtocolMismatch, e.to_string(), false)
+                        }
+                        aether_ipc::client::IpcClientError::Timeout => {
+                            AetherError::new(ErrorCode::IpcTimeout, e.to_string(), true)
+                        }
+                        _ => AetherError::new(ErrorCode::IpcDisconnected, e.to_string(), true),
+                    })
+            })
+        });
+        handle
+            .join()
+            .map_err(|_| AetherError::new(ErrorCode::InternalError, "IPC thread panicked", true))?
     }
 
     /// Atomic publish per SPEC §5.7: write into `gen-<N>.tmp/`, fsync, rename to
@@ -825,11 +1049,21 @@ impl ControlPlaneFacade {
 
     /// Persist the manual selection (SQLite + `shared/state/selection.bin`)
     /// and notify the data plane over IPC (SPEC §5.8 state ownership).
-    pub fn select_node(&self, _group_id: String, _node_id: String) -> Result<(), AetherError> {
-        Err(AetherError::not_yet(
-            "Milestone 2a",
-            "persist selection and send IPC SelectNode",
-        ))
+    pub fn select_node(&self, group_id: String, node_id: String) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::select_node(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            group_id,
+            node_id,
+        )
     }
 
     /// Set or clear a detour; runs cycle detection before persisting.
@@ -859,7 +1093,12 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
-        control_plane_impl::compile_and_activate(&mut guard, &self.shared_dir, &profile_id)
+        control_plane_impl::compile_and_activate(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &profile_id,
+        )
     }
 
     /// Add a rule to the user override layer from an Inspector connection,
@@ -881,16 +1120,27 @@ impl ControlPlaneFacade {
     }
 
     /// One subscription per IPC connection; returns a token for unsubscribe.
-    pub fn subscribe_telemetry(&self, _sink: Box<dyn TelemetrySink>) -> Result<u64, AetherError> {
-        Err(AetherError::new(
-            ErrorCode::InternalError,
-            "Milestone 2a TODO: wire IPC telemetry stream",
-            true,
-        ))
+    pub fn subscribe_telemetry(&self, sink: Box<dyn TelemetrySink>) -> Result<u64, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::subscribe_telemetry(&mut guard, &self.ipc_endpoint, sink)
     }
 
     /// MUST be called when the app goes to background; closes the socket.
-    pub fn unsubscribe_telemetry(&self, _token: u64) -> Result<(), AetherError> {
+    pub fn unsubscribe_telemetry(&self, token: u64) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::unsubscribe_telemetry(&mut guard, token);
         Ok(())
     }
 
@@ -907,10 +1157,98 @@ impl ControlPlaneFacade {
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "data-plane")]
-#[allow(dead_code)] // fields are wired in Milestone 2a
+mod data_plane_impl {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use aether_engine::tun::{TunTcpStack, UdpNatTable};
+    use aether_engine::{GenerationStore, SelectionStore};
+    use aether_ipc::server::{HandlerFuture, IpcHandler, TelemetryHub};
+    use aether_ipc::{IpcErrorCode, IpcEvent, IpcRequest, IpcResponse, PressureLevel};
+
+    use super::MemoryPressureLevel;
+
+    pub struct EngineIpcHandler {
+        pub shared_dir: PathBuf,
+        pub generations: Arc<GenerationStore>,
+        pub selections: Arc<SelectionStore>,
+    }
+
+    impl IpcHandler for EngineIpcHandler {
+        fn handle(&self, req: IpcRequest) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                match req {
+                    IpcRequest::Ping { seq } => Ok(IpcResponse::Pong { seq }),
+                    IpcRequest::ReloadRuntime { generation } => {
+                        match self.generations.reload(&self.shared_dir, Some(generation)) {
+                            Ok(gen_id) => {
+                                if let Some(loaded) = self.generations.current() {
+                                    self.selections
+                                        .restore_from_shared_dir(&self.shared_dir, &loaded.profile);
+                                }
+                                Ok(IpcResponse::ReloadDone { generation: gen_id })
+                            }
+                            Err(aether_engine::EngineError::GenerationMismatch { .. })
+                            | Err(aether_engine::EngineError::InvalidCurrentPointer(_)) => Err((
+                                IpcErrorCode::GenerationNotFound,
+                                format!("generation {generation} not found in shared/current"),
+                            )),
+                            Err(e) => Err((IpcErrorCode::ValidationFailed, e.to_string())),
+                        }
+                    }
+                    IpcRequest::SelectNode { group_id, node_id } => {
+                        self.selections.select(group_id, node_id);
+                        Ok(IpcResponse::Ack)
+                    }
+                    IpcRequest::TriggerProbe { .. }
+                    | IpcRequest::SubscribeTelemetry { .. }
+                    | IpcRequest::UnsubscribeTelemetry => Ok(IpcResponse::Ack),
+                    IpcRequest::GetHealthSnapshot => {
+                        Ok(IpcResponse::HealthSnapshot { nodes: Vec::new() })
+                    }
+                }
+            })
+        }
+    }
+
+    pub struct DataPlaneRuntimeState {
+        pub generations: Arc<GenerationStore>,
+        pub selections: Arc<SelectionStore>,
+        pub telemetry_hub: Arc<TelemetryHub>,
+        pub tcp_stack: Mutex<TunTcpStack>,
+        pub udp_nat: Mutex<UdpNatTable<u64>>,
+        pub shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        pub _runtime: tokio::runtime::Runtime,
+    }
+
+    pub fn map_pressure(level: MemoryPressureLevel) -> PressureLevel {
+        match level {
+            MemoryPressureLevel::Normal => PressureLevel::Normal,
+            MemoryPressureLevel::Warning => PressureLevel::Warning,
+            MemoryPressureLevel::Critical => PressureLevel::Critical,
+        }
+    }
+
+    pub fn emit_pressure_warning(hub: &TelemetryHub, level: MemoryPressureLevel) {
+        if hub.subscriber_count() == 0 {
+            return;
+        }
+        let mapped = map_pressure(level);
+        if matches!(mapped, PressureLevel::Warning | PressureLevel::Critical) {
+            hub.publish(IpcEvent::MemoryWarning {
+                level: mapped,
+                footprint_bytes: 0,
+            });
+        }
+    }
+}
+
+#[cfg(feature = "data-plane")]
+#[allow(dead_code)]
 pub struct DataPlaneFacade {
     shared_dir: String,
     ipc_endpoint: String,
+    inner: data_plane_impl::DataPlaneRuntimeState,
 }
 
 #[cfg(feature = "data-plane")]
@@ -921,7 +1259,7 @@ impl DataPlaneFacade {
         tun_fd: i32,
         shared_dir: String,
         ipc_endpoint: String,
-        _is_mobile_constrained: bool,
+        is_mobile_constrained: bool,
     ) -> Result<Self, AetherError> {
         if tun_fd < 0 {
             return Err(AetherError::new(
@@ -930,9 +1268,55 @@ impl DataPlaneFacade {
                 false,
             ));
         }
+        if shared_dir.is_empty() || ipc_endpoint.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "shared_dir and ipc_endpoint must not be empty",
+                false,
+            ));
+        }
+
+        let runtime = aether_engine::build_tokio_runtime(is_mobile_constrained)
+            .map_err(|e| AetherError::new(ErrorCode::EngineStartFailed, e.to_string(), false))?;
+
+        let generations = std::sync::Arc::new(aether_engine::GenerationStore::new());
+        let selections = std::sync::Arc::new(aether_engine::SelectionStore::new());
+        let telemetry_hub = std::sync::Arc::new(aether_ipc::server::TelemetryHub::new());
+
+        let shared_path = std::path::PathBuf::from(&shared_dir);
+        if shared_path.join("current").is_file() {
+            generations.reload(&shared_path, None).map_err(|e| {
+                AetherError::new(ErrorCode::EngineStartFailed, e.to_string(), false)
+            })?;
+            if let Some(loaded) = generations.current() {
+                selections.restore_from_shared_dir(&shared_path, &loaded.profile);
+            }
+        }
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let handler = std::sync::Arc::new(data_plane_impl::EngineIpcHandler {
+            shared_dir: shared_path,
+            generations: std::sync::Arc::clone(&generations),
+            selections: std::sync::Arc::clone(&selections),
+        });
+        let ep_clone = ipc_endpoint.clone();
+        let hub_clone = std::sync::Arc::clone(&telemetry_hub);
+        runtime.spawn(async move {
+            let _ = aether_ipc::server::run_server(ep_clone, handler, hub_clone, shutdown_rx).await;
+        });
+
         Ok(Self {
             shared_dir,
             ipc_endpoint,
+            inner: data_plane_impl::DataPlaneRuntimeState {
+                generations,
+                selections,
+                telemetry_hub,
+                tcp_stack: std::sync::Mutex::new(aether_engine::tun::TunTcpStack::new(1500, false)),
+                udp_nat: std::sync::Mutex::new(aether_engine::tun::UdpNatTable::new()),
+                shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
+                _runtime: runtime,
+            },
         })
     }
 
@@ -940,27 +1324,50 @@ impl DataPlaneFacade {
     /// without interrupting existing connections. Returns the generation now
     /// in use.
     pub fn reload_runtime(&self) -> Result<u64, AetherError> {
-        Err(AetherError::new(
-            ErrorCode::InternalError,
-            "Milestone 2a TODO: wire generation switch (SPEC §5.7)",
-            true,
-        ))
+        let shared_path = std::path::Path::new(&self.shared_dir);
+        let gen_id = self
+            .inner
+            .generations
+            .reload(shared_path, None)
+            .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), true))?;
+        if let Some(loaded) = self.inner.generations.current() {
+            self.inner
+                .selections
+                .restore_from_shared_dir(shared_path, &loaded.profile);
+        }
+        Ok(gen_id)
     }
 
     pub fn notify_network_changed(
         &self,
         _interface_name: String,
         _is_cellular: bool,
-        _mtu: u32,
+        mtu: u32,
     ) -> Result<(), AetherError> {
+        if let Ok(mut nat) = self.inner.udp_nat.lock() {
+            nat.clear();
+        }
+        if let Ok(mut stack) = self.inner.tcp_stack.lock() {
+            stack.set_mtu(mtu as usize);
+        }
         Ok(())
     }
 
     pub fn notify_power_state(&self, _is_screen_on: bool, _is_low_power_mode: bool) {}
 
-    pub fn notify_memory_pressure(&self, _level: MemoryPressureLevel) {}
+    pub fn notify_memory_pressure(&self, level: MemoryPressureLevel) {
+        if let Ok(mut stack) = self.inner.tcp_stack.lock() {
+            stack.set_memory_pressure(data_plane_impl::map_pressure(level));
+        }
+        data_plane_impl::emit_pressure_warning(&self.inner.telemetry_hub, level);
+    }
 
     pub fn stop(&self) -> Result<(), AetherError> {
+        if let Ok(mut guard) = self.inner.shutdown_tx.lock()
+            && let Some(tx) = guard.take()
+        {
+            let _ = tx.send(());
+        }
         Ok(())
     }
 }

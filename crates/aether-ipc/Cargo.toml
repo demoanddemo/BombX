@@ -15,3 +15,7 @@ client = []
 server = []
 
 [dependencies]
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
