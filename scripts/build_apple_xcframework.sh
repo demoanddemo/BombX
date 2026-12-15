@@ -35,6 +35,9 @@ build_role() {
   # Generate Swift sources + C headers + modulemap from macOS host dylib
   local host_arch
   host_arch="$(uname -m)"
+  if [ "$host_arch" = "arm64" ]; then
+    host_arch="aarch64"
+  fi
   local host_target="${host_arch}-apple-darwin"
   local host_dylib="$REPO_ROOT/target/$host_target/$profile_dir/lib${libname}.dylib"
   local swift_out="$GEN_DIR/$modname"
