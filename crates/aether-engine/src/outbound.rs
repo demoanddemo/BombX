@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::EngineError;
+use crate::hysteria2::Hysteria2Outbound;
 use crate::ss2022::Ss2022Outbound;
 use crate::trojan::TrojanOutbound;
 use crate::vless::VlessOutbound;
@@ -223,6 +224,33 @@ impl OutboundRegistry {
                     ) {
                         reg.register(Arc::new(ob.with_flow(flow.clone())));
                     }
+                }
+                ProtocolConfig::Hysteria2 {
+                    password,
+                    obfs_type,
+                    obfs_password,
+                    up_mbps,
+                    down_mbps,
+                    hop_ports,
+                    ..
+                } => {
+                    let salamander_pass = match obfs_type.as_deref().map(str::to_ascii_lowercase) {
+                        Some(ref t) if t == "salamander" => obfs_password.clone(),
+                        _ => None,
+                    };
+                    let tls = node.tls.clone().unwrap_or_default();
+                    let ob = Hysteria2Outbound::new(
+                        node.id.clone(),
+                        server,
+                        password.clone(),
+                        salamander_pass,
+                        *up_mbps,
+                        *down_mbps,
+                        hop_ports.as_deref(),
+                        tls,
+                        node.detour_node_id.clone(),
+                    );
+                    reg.register(Arc::new(ob));
                 }
                 _ => {}
             }

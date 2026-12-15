@@ -626,6 +626,39 @@
           "region_tag": "SG"
         }
       ]
+    },
+    {
+      "file": "uri/hysteria2_edge.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 2,
+        "groups": 0,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "InvalidPort"
+          }
+        ]
+      },
+      "node_checks": [
+        {
+          "name": "🇯🇵 JP Hy2 Salamander",
+          "protocol": "Hysteria2",
+          "server": "203.0.113.100",
+          "port": 443,
+          "region_tag": "JP"
+        },
+        {
+          "name": "🇺🇸 US IPv6 Hy2 ⚡",
+          "protocol": "Hysteria2",
+          "server": "2001:db8::100",
+          "port": 8443,
+          "region_tag": "US"
+        }
+      ]
     }
   ]
 }

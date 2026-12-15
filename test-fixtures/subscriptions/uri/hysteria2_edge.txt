@@ -1,0 +1,4 @@
+# Hysteria2 Salamander + IPv6 + hop_ports edge & malformed fixture (M2d T3, SPEC §7.5)
+hysteria2://my-hy2-pass@203.0.113.100:443?sni=hy2.example.com&obfs=salamander&obfs-password=sal-secret&mport=20000-20010#%F0%9F%87%AF%F0%9F%87%B5%20JP%20Hy2%20Salamander
+hy2://ipv6-pass@[2001:db8::100]:8443?sni=hy2v6.example.com&insecure=1#%F0%9F%87%BA%F0%9F%87%B8%20US%20IPv6%20Hy2%20%E2%9A%A1
+hysteria2://bad-port-pass@203.0.113.101:70000?sni=bad.example.com#Bad%20Hy2%20Port

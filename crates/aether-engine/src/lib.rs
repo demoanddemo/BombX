@@ -7,6 +7,7 @@
 pub mod dns;
 pub mod error;
 pub mod generation;
+pub mod hysteria2;
 pub mod outbound;
 pub mod ring;
 pub mod runtime;
