@@ -60,8 +60,9 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
 
-          echo "$APPLE_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
-          security import "$RUNNER_TEMP/dist.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          printf '%s' "$APPLE_CERT_P12_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          CERT_PASS="$(printf '%s' "$APPLE_CERT_PASSWORD" | tr -d '\r\n')"
+          security import "$RUNNER_TEMP/dist.p12" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
 
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -69,7 +70,7 @@ jobs:
           install_profile() {
             local b64="$1"
             local tmp="$RUNNER_TEMP/$2.mobileprovision"
-            echo "$b64" | base64 --decode > "$tmp"
+            printf '%s' "$b64" | tr -d '\r\n ' | base64 --decode > "$tmp"
             local plist="$RUNNER_TEMP/$2.plist"
             security cms -D -i "$tmp" > "$plist"
             local uuid
@@ -143,15 +144,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.appstoreconnect/private_keys"
-          echo "$ASC_PRIVATE_KEY_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          KEY_ID="$(printf '%s' "$ASC_KEY_ID" | tr -d '\r\n ')"
+          ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '\r\n ')"
+          printf '%s' "$ASC_PRIVATE_KEY_BASE64" | tr -d '\r\n ' | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8"
 
           IPA_PATH="$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)"
           echo "Uploading $IPA_PATH to TestFlight..."
           xcrun altool --upload-app \
             --type ios \
             --file "$IPA_PATH" \
-            --apiKey "$ASC_KEY_ID" \
-            --apiIssuer "$ASC_ISSUER_ID"
+            --apiKey "$KEY_ID" \
+            --apiIssuer "$ISSUER_ID"
 
       - name: Cleanup signing material
         if: always()
