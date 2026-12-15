@@ -175,7 +175,11 @@ jobs:
             --type ios \
             --file "$IPA_PATH" \
             --apiKey "$KEY_ID" \
-            --apiIssuer "$ISSUER_ID"
+            --apiIssuer "$ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/altool.log"
+          if grep -Eq "UPLOAD FAILED|Failed to upload" "$RUNNER_TEMP/altool.log"; then
+            echo "::error::altool reported upload failure"
+            exit 1
+          fi
 
       - name: Cleanup signing material
         if: always()
