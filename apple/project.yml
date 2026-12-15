@@ -42,6 +42,8 @@ targets:
       path: Info-App-iOS.plist
       properties:
         CFBundleDisplayName: BombX
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleIconName: AppIcon
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: "Scan QR codes to import network configurations."
@@ -85,6 +87,8 @@ targets:
       path: Info-PacketTunnel-iOS.plist
       properties:
         CFBundleDisplayName: BombX Tunnel
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"
