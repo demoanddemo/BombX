@@ -659,6 +659,39 @@
           "region_tag": "US"
         }
       ]
+    },
+    {
+      "file": "uri/wireguard_edge.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 2,
+        "groups": 0,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "InvalidPort"
+          }
+        ]
+      },
+      "node_checks": [
+        {
+          "name": "🇩🇪 DE WG WARP",
+          "protocol": "WireGuard",
+          "server": "198.51.100.60",
+          "port": 51820,
+          "region_tag": "DE"
+        },
+        {
+          "name": "🇺🇸 US IPv6 WG 🛡",
+          "protocol": "WireGuard",
+          "server": "2001:db8::60",
+          "port": 51820,
+          "region_tag": "US"
+        }
+      ]
     }
   ]
 }

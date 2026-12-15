@@ -16,6 +16,7 @@ pub mod transport;
 pub mod trojan;
 pub mod tun;
 pub mod vless;
+pub mod wireguard;
 
 pub use error::EngineError;
 pub use generation::{GenerationStore, LoadedGeneration, SelectionStore, load_generation_from_dir};

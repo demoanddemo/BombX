@@ -14,6 +14,7 @@ use crate::hysteria2::Hysteria2Outbound;
 use crate::ss2022::Ss2022Outbound;
 use crate::trojan::TrojanOutbound;
 use crate::vless::VlessOutbound;
+use crate::wireguard::{WireGuardConfig, WireGuardOutbound};
 
 /// Destination address for an outbound connection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -251,6 +252,31 @@ impl OutboundRegistry {
                         node.detour_node_id.clone(),
                     );
                     reg.register(Arc::new(ob));
+                }
+                ProtocolConfig::WireGuard {
+                    private_key,
+                    peer_public_key,
+                    pre_shared_key,
+                    local_addresses,
+                    mtu,
+                    reserved,
+                } => {
+                    if let Ok(cfg) = WireGuardConfig::from_strings(
+                        private_key,
+                        peer_public_key,
+                        pre_shared_key.as_deref(),
+                        local_addresses,
+                        *mtu,
+                        *reserved,
+                    ) {
+                        let ob = WireGuardOutbound::new(
+                            node.id.clone(),
+                            server,
+                            cfg,
+                            node.detour_node_id.clone(),
+                        );
+                        reg.register(Arc::new(ob));
+                    }
                 }
                 _ => {}
             }
