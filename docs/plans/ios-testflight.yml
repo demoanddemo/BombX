@@ -28,9 +28,19 @@ permissions:
 
 jobs:
   build-and-upload-testflight:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
+      - name: Select Xcode 26 (iOS 26 SDK)
+        run: |
+          ls -ld /Applications/Xcode*.app
+          XCODE26="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE26" ]; then
+            sudo xcode-select -s "$XCODE26/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos || true
+
       - name: Checkout
         uses: actions/checkout@v4
 
