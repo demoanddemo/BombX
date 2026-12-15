@@ -18,17 +18,30 @@ fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
   TMP_DIR="$(mktemp -d)"
-  trap 'rm -rf "$TMP_DIR"' EXIT
-  DART_OUT="$TMP_DIR/dart"
-  RUST_OUT="$TMP_DIR/frb_generated.rs"
+  RUST_GEN="bindings/aether-frb/src/frb_generated.rs"
+  trap 'rm -rf "$TMP_DIR" "$RUST_GEN" "${RUST_GEN%.rs}.io.rs" "${RUST_GEN%.rs}.web.rs"' EXIT
+  cat > "$TMP_DIR/pubspec.yaml" <<'EOF'
+name: aether_frb_check
+version: 0.1.0
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+dependencies:
+  flutter_rust_bridge: ^2.0.0
+EOF
+  DART_OUT="$TMP_DIR/lib/src/rust"
   mkdir -p "$DART_OUT"
   flutter_rust_bridge_codegen generate \
     --rust-input "crate::api" \
-    --rust-root "$REPO_ROOT/bindings/aether-frb" \
+    --rust-root "bindings/aether-frb" \
     --dart-output "$DART_OUT" \
-    --rust-output "$RUST_OUT" \
+    --no-deps-check \
+    --no-auto-upgrade-dependency \
+    --no-add-mod-to-lib \
     --no-dart-format \
-    --no-build-runner
+    --no-dart-fix \
+    --no-build-runner \
+    --no-web \
+    --stop-on-error
   echo "OK: FRB v2 codegen accepted bindings/aether-frb"
 else
   DART_OUT="$REPO_ROOT/target/bindings/dart"
