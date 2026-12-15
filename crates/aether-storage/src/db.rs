@@ -29,9 +29,16 @@ pub enum StorageError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSubscription {
     pub profile_id: String,
+    pub name: String,
     pub source_url: Option<String>,
+    pub user_agent: Option<String>,
     pub updated_at_ms: i64,
     pub ir_json: String,
+    pub raw_content: String,
+    pub upload_bytes: Option<u64>,
+    pub download_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub expire_unix: Option<i64>,
 }
 
 /// Persisted user override rule (evaluated before subscription rules on compile).
@@ -115,9 +122,45 @@ impl Storage {
                 upload_bytes INTEGER NOT NULL,
                 download_bytes INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             "#,
         )?;
+        // Additive migrations for existing M3 databases (ignore duplicate column errors).
+        for ddl in [
+            "ALTER TABLE subscriptions ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE subscriptions ADD COLUMN user_agent TEXT",
+            "ALTER TABLE subscriptions ADD COLUMN raw_content TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE subscriptions ADD COLUMN upload_bytes INTEGER",
+            "ALTER TABLE subscriptions ADD COLUMN download_bytes INTEGER",
+            "ALTER TABLE subscriptions ADD COLUMN total_bytes INTEGER",
+            "ALTER TABLE subscriptions ADD COLUMN expire_unix INTEGER",
+        ] {
+            let _ = self.conn.execute(ddl, []);
+        }
         Ok(())
+    }
+
+    fn row_to_subscription(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredSubscription> {
+        let upload: Option<i64> = row.get(7)?;
+        let download: Option<i64> = row.get(8)?;
+        let total: Option<i64> = row.get(9)?;
+        Ok(StoredSubscription {
+            profile_id: row.get(0)?,
+            name: row.get(1)?,
+            source_url: row.get(2)?,
+            user_agent: row.get(3)?,
+            updated_at_ms: row.get(4)?,
+            ir_json: row.get(5)?,
+            raw_content: row.get(6)?,
+            upload_bytes: upload.map(|v| v.max(0) as u64),
+            download_bytes: download.map(|v| v.max(0) as u64),
+            total_bytes: total.map(|v| v.max(0) as u64),
+            expire_unix: row.get(10)?,
+        })
     }
 
     /// Inserts or updates a subscription IR snapshot without touching `user_override_rules`.
@@ -128,16 +171,56 @@ impl Storage {
         updated_at_ms: i64,
         ir_json: &str,
     ) -> Result<(), StorageError> {
+        let sub = StoredSubscription {
+            profile_id: profile_id.to_owned(),
+            name: profile_id.to_owned(),
+            source_url: source_url.map(ToOwned::to_owned),
+            user_agent: None,
+            updated_at_ms,
+            ir_json: ir_json.to_owned(),
+            raw_content: String::new(),
+            upload_bytes: None,
+            download_bytes: None,
+            total_bytes: None,
+            expire_unix: None,
+        };
+        self.save_subscription_full(&sub)
+    }
+
+    /// Inserts or updates a full subscription record including metadata and `Subscription-Userinfo`.
+    pub fn save_subscription_full(&self, sub: &StoredSubscription) -> Result<(), StorageError> {
         self.conn.execute(
             r#"
-            INSERT INTO subscriptions (profile_id, source_url, updated_at_ms, ir_json)
-            VALUES (?1, ?2, ?3, ?4)
+            INSERT INTO subscriptions (
+                profile_id, name, source_url, user_agent, updated_at_ms,
+                ir_json, raw_content, upload_bytes, download_bytes, total_bytes, expire_unix
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT(profile_id) DO UPDATE SET
+                name = excluded.name,
                 source_url = excluded.source_url,
+                user_agent = excluded.user_agent,
                 updated_at_ms = excluded.updated_at_ms,
-                ir_json = excluded.ir_json
+                ir_json = excluded.ir_json,
+                raw_content = excluded.raw_content,
+                upload_bytes = excluded.upload_bytes,
+                download_bytes = excluded.download_bytes,
+                total_bytes = excluded.total_bytes,
+                expire_unix = excluded.expire_unix
             "#,
-            params![profile_id, source_url, updated_at_ms, ir_json],
+            params![
+                sub.profile_id,
+                sub.name,
+                sub.source_url,
+                sub.user_agent,
+                sub.updated_at_ms,
+                sub.ir_json,
+                sub.raw_content,
+                sub.upload_bytes.map(|v| v as i64),
+                sub.download_bytes.map(|v| v as i64),
+                sub.total_bytes.map(|v| v as i64),
+                sub.expire_unix,
+            ],
         )?;
         Ok(())
     }
@@ -149,16 +232,9 @@ impl Storage {
     ) -> Result<Option<StoredSubscription>, StorageError> {
         self.conn
             .query_row(
-                "SELECT profile_id, source_url, updated_at_ms, ir_json FROM subscriptions WHERE profile_id = ?1",
+                "SELECT profile_id, name, source_url, user_agent, updated_at_ms, ir_json, raw_content, upload_bytes, download_bytes, total_bytes, expire_unix FROM subscriptions WHERE profile_id = ?1",
                 params![profile_id],
-                |row| {
-                    Ok(StoredSubscription {
-                        profile_id: row.get(0)?,
-                        source_url: row.get(1)?,
-                        updated_at_ms: row.get(2)?,
-                        ir_json: row.get(3)?,
-                    })
-                },
+                Self::row_to_subscription,
             )
             .optional()
             .map_err(StorageError::from)
@@ -168,19 +244,59 @@ impl Storage {
     pub fn load_latest_subscription(&self) -> Result<Option<StoredSubscription>, StorageError> {
         self.conn
             .query_row(
-                "SELECT profile_id, source_url, updated_at_ms, ir_json FROM subscriptions ORDER BY updated_at_ms DESC LIMIT 1",
+                "SELECT profile_id, name, source_url, user_agent, updated_at_ms, ir_json, raw_content, upload_bytes, download_bytes, total_bytes, expire_unix FROM subscriptions ORDER BY updated_at_ms DESC LIMIT 1",
                 [],
-                |row| {
-                    Ok(StoredSubscription {
-                        profile_id: row.get(0)?,
-                        source_url: row.get(1)?,
-                        updated_at_ms: row.get(2)?,
-                        ir_json: row.get(3)?,
-                    })
-                },
+                Self::row_to_subscription,
             )
             .optional()
             .map_err(StorageError::from)
+    }
+
+    /// Lists all saved subscriptions ordered by most recently updated first.
+    pub fn list_subscriptions(&self) -> Result<Vec<StoredSubscription>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT profile_id, name, source_url, user_agent, updated_at_ms, ir_json, raw_content, upload_bytes, download_bytes, total_bytes, expire_unix FROM subscriptions ORDER BY updated_at_ms DESC, profile_id ASC",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_subscription)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Deletes a subscription by `profile_id`. Returns true if a row was removed.
+    pub fn delete_subscription(&self, profile_id: &str) -> Result<bool, StorageError> {
+        let n = self.conn.execute(
+            "DELETE FROM subscriptions WHERE profile_id = ?1",
+            params![profile_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Reads a key-value control-plane setting (e.g. `routing_mode`, `active_profile_id`).
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        self.conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Persists a key-value control-plane setting.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO settings (key, value)
+            VALUES (?1, ?2)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            "#,
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     /// Inserts a user override rule into the independent `user_override_rules` table.

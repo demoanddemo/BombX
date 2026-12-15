@@ -92,9 +92,12 @@ dependencies = [
  "aether-rules",
  "aether-runtime",
  "aether-storage",
+ "rustls",
  "serde",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

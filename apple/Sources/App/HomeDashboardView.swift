@@ -1,17 +1,43 @@
 import SwiftUI
 import AetherKit
+#if os(iOS)
+import UIKit
+#endif
 
-/// Track 1: Daily experience — connect toggle, health badge, scenario switcher,
-/// real-time speed sparkline, and compliant empty-state profile import.
+/// Track 1: Daily experience — connect toggle, Rule/Global/Direct switcher,
+/// subscription URL manager with traffic/expiry, batch latency probe, QR scan,
+/// manual single-node URI import, and compliant empty-state onboarding.
 struct HomeDashboardView: View {
     @ObservedObject var vm: AetherViewModel
+
     @State private var showImportSheet = false
+    @State private var showQRScanner = false
+    @State private var showManualNodeSheet = false
+    @State private var sortNodesByRtt = false
+
+    @State private var importTab = 0 // 0 = URL, 1 = Paste Text
+    @State private var subUrlText = ""
+    @State private var subNameText = ""
+    @State private var subUaText = ""
     @State private var rawProfileText = ""
+    @State private var manualNodeUri = ""
+
+    private var displayedNodes: [NodeView] {
+        if sortNodesByRtt {
+            return vm.nodes.sorted { a, b in
+                let ra = a.rttMs ?? UInt32.max
+                let rb = b.rttMs ?? UInt32.max
+                if ra != rb { return ra < rb }
+                return a.name < b.name
+            }
+        }
+        return vm.nodes
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                // Hero Connection & Health Badge
+                // Hero Connection, Routing Mode & Health Badge
                 Section {
                     HStack(spacing: 16) {
                         Button(action: { vm.toggleTunnel() }) {
@@ -41,6 +67,20 @@ struct HomeDashboardView: View {
                     }
                     .padding(.vertical, 4)
 
+                    // Rule / Global / Direct segmented switcher
+                    Picker(
+                        "Routing Mode",
+                        selection: Binding(
+                            get: { vm.routingMode },
+                            set: { vm.setRoutingMode($0) }
+                        )
+                    ) {
+                        Text("Rule").tag(RoutingMode.rule)
+                        Text("Global").tag(RoutingMode.global)
+                        Text("Direct").tag(RoutingMode.direct)
+                    }
+                    .pickerStyle(.segmented)
+
                     if !vm.downloadHistory.isEmpty {
                         SpeedSparkline(samples: vm.downloadHistory)
                             .frame(height: 44)
@@ -48,18 +88,60 @@ struct HomeDashboardView: View {
                 }
 
                 // Empty-state compliant onboarding (SPEC §6.1: zero bundled nodes)
-                if vm.nodes.isEmpty {
+                if vm.nodes.isEmpty && vm.subscriptions.isEmpty {
                     Section("Get Started") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Import your own private network configuration (URI list, Clash YAML, sing-box JSON, SIP008, or Shadowrocket .conf).")
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Import your own private network configuration via Subscription URL, QR code, or raw text (URI list, Clash YAML, sing-box JSON, SIP008, Shadowrocket .conf).")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
-                            Button("Import Configuration") {
-                                showImportSheet = true
+                            HStack(spacing: 10) {
+                                Button {
+                                    importTab = 0
+                                    showImportSheet = true
+                                } label: {
+                                    Label("Add Subscription", systemImage: "link.badge.plus")
+                                }
+                                .buttonStyle(.borderedProminent)
+
+                                #if os(iOS)
+                                Button {
+                                    showQRScanner = true
+                                } label: {
+                                    Label("Scan QR", systemImage: "qrcode.viewfinder")
+                                }
+                                .buttonStyle(.bordered)
+                                #endif
                             }
-                            .buttonStyle(.borderedProminent)
                         }
                         .padding(.vertical, 4)
+                    }
+                }
+
+                // Subscriptions section (URL refresh, traffic quota & expiry)
+                if !vm.subscriptions.isEmpty {
+                    Section {
+                        ForEach(vm.subscriptions, id: \.profileId) { sub in
+                            SubscriptionRow(
+                                sub: sub,
+                                isBusy: vm.isBusy,
+                                onRefresh: { vm.refreshSubscription(profileId: sub.profileId) }
+                            )
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    vm.deleteSubscription(profileId: sub.profileId)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Subscriptions")
+                            Spacer()
+                            if vm.isBusy {
+                                ProgressView().controlSize(.mini)
+                            }
+                        }
                     }
                 }
 
@@ -96,6 +178,53 @@ struct HomeDashboardView: View {
                     }
                 }
 
+                // Nodes list with batch latency probe & sort
+                if !vm.nodes.isEmpty {
+                    Section {
+                        ForEach(displayedNodes, id: \.id) { node in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(node.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Text("\(node.`protocol`) • \(node.server):\(node.port)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                RttBadge(rttMs: node.rttMs)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } header: {
+                        HStack(spacing: 12) {
+                            Text("Nodes (\(vm.nodes.count))")
+                            Spacer()
+                            Button {
+                                sortNodesByRtt.toggle()
+                            } label: {
+                                Label(
+                                    sortNodesByRtt ? "Sorted" : "Sort",
+                                    systemImage: "arrow.up.arrow.down"
+                                )
+                                .font(.caption)
+                            }
+                            Button {
+                                vm.probeAllNodes()
+                            } label: {
+                                if vm.isProbing {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Label("Test Latency", systemImage: "bolt.horizontal")
+                                        .font(.caption)
+                                }
+                            }
+                            .disabled(vm.isProbing)
+                        }
+                    }
+                }
+
                 if let warning = vm.memoryWarning {
                     Section {
                         Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -112,43 +241,187 @@ struct HomeDashboardView: View {
             }
             .navigationTitle(AetherSharedConstants.appName)
             .toolbar {
+                #if os(iOS)
                 ToolbarItem(placement: .automatic) {
                     Button {
-                        vm.triggerHealthProbe()
+                        showQRScanner = true
                     } label: {
-                        Image(systemName: "waveform.path.ecg")
+                        Image(systemName: "qrcode.viewfinder")
                     }
                 }
+                #endif
                 ToolbarItem(placement: .automatic) {
-                    Button {
-                        showImportSheet = true
+                    Menu {
+                        Button {
+                            importTab = 0
+                            showImportSheet = true
+                        } label: {
+                            Label("Add Subscription URL", systemImage: "link.badge.plus")
+                        }
+                        Button {
+                            importTab = 1
+                            showImportSheet = true
+                        } label: {
+                            Label("Paste Config / URI List", systemImage: "doc.on.clipboard")
+                        }
+                        Button {
+                            showManualNodeSheet = true
+                        } label: {
+                            Label("Add Single Node URI", systemImage: "plus.circle")
+                        }
+                        #if os(iOS)
+                        Button {
+                            showQRScanner = true
+                        } label: {
+                            Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                        }
+                        #endif
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
             .sheet(isPresented: $showImportSheet) {
-                NavigationStack {
-                    VStack(spacing: 12) {
+                importSheetView
+            }
+            .sheet(isPresented: $showManualNodeSheet) {
+                manualNodeSheetView
+            }
+            .sheet(isPresented: $showQRScanner) {
+                QRCodeScannerView { payload in
+                    vm.handleScannedPayload(payload)
+                }
+            }
+        }
+    }
+
+    private var importSheetView: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                Picker("Import Mode", selection: $importTab) {
+                    Text("Subscription URL").tag(0)
+                    Text("Paste Text").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+
+                if importTab == 0 {
+                    Form {
+                        Section("Remote Subscription") {
+                            TextField("https://example.com/sub", text: $subUrlText)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                .keyboardType(.URL)
+                                #endif
+                                .autocorrectionDisabled()
+                            TextField("Display Name (optional)", text: $subNameText)
+                            TextField("User-Agent (default: BombX/1.0 ClashMeta/1.18)", text: $subUaText)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .autocorrectionDisabled()
+                        }
+                        #if os(iOS)
+                        Section {
+                            Button {
+                                if let clip = UIPasteboard.general.string {
+                                    subUrlText = clip
+                                }
+                            } label: {
+                                Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+                            }
+                        }
+                        #endif
+                    }
+                } else {
+                    VStack(spacing: 8) {
+                        #if os(iOS)
+                        HStack {
+                            Spacer()
+                            Button {
+                                if let clip = UIPasteboard.general.string {
+                                    rawProfileText = clip
+                                }
+                            } label: {
+                                Label("Paste Clipboard", systemImage: "doc.on.clipboard")
+                                    .font(.caption)
+                            }
+                        }
+                        .padding(.horizontal)
+                        #endif
                         TextEditor(text: $rawProfileText)
                             .font(.system(.footnote, design: .monospaced))
                             .border(.secondary.opacity(0.3))
-                            .padding()
+                            .padding(.horizontal)
                     }
-                    .navigationTitle("Import Configuration")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { showImportSheet = false }
+                }
+            }
+            .navigationTitle("Import Configuration")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showImportSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if importTab == 0 {
+                        Button("Fetch") {
+                            vm.addSubscriptionUrl(
+                                url: subUrlText,
+                                name: subNameText.isEmpty ? nil : subNameText,
+                                userAgent: subUaText.isEmpty ? nil : subUaText
+                            )
+                            subUrlText = ""
+                            subNameText = ""
+                            subUaText = ""
+                            showImportSheet = false
                         }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Import") {
-                                vm.importSubscription(rawContent: rawProfileText, sourceUrl: nil)
-                                rawProfileText = ""
-                                showImportSheet = false
-                            }
-                            .disabled(rawProfileText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(subUrlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else {
+                        Button("Import") {
+                            vm.importSubscription(rawContent: rawProfileText, sourceUrl: nil)
+                            rawProfileText = ""
+                            showImportSheet = false
                         }
+                        .disabled(rawProfileText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                }
+            }
+        }
+    }
+
+    private var manualNodeSheetView: some View {
+        NavigationStack {
+            Form {
+                Section("Single Node URI") {
+                    TextField("vless:// or trojan:// or ss:// or hysteria2://", text: $manualNodeUri)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
+                #if os(iOS)
+                Section {
+                    Button {
+                        if let clip = UIPasteboard.general.string {
+                            manualNodeUri = clip
+                        }
+                    } label: {
+                        Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+                    }
+                }
+                #endif
+            }
+            .navigationTitle("Add Node")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showManualNodeSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        vm.addManualNode(uri: manualNodeUri)
+                        manualNodeUri = ""
+                        showManualNodeSheet = false
+                    }
+                    .disabled(manualNodeUri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -161,6 +434,89 @@ struct HomeDashboardView: View {
             return String(format: "%.1f KB/s", Double(bps) / 1_000.0)
         }
         return "\(bps) B/s"
+    }
+}
+
+private struct SubscriptionRow: View {
+    let sub: SubscriptionView
+    let isBusy: Bool
+    let onRefresh: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sub.name)
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(sub.nodeCount) nodes")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if sub.sourceUrl != nil {
+                    Button(action: onRefresh) {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isBusy)
+                }
+            }
+
+            if let total = sub.totalBytes, total > 0 {
+                let used = (sub.uploadBytes ?? 0) + (sub.downloadBytes ?? 0)
+                let fraction = min(Double(used) / Double(total), 1.0)
+                ProgressView(value: fraction)
+                    .tint(fraction > 0.9 ? .red : .accentColor)
+                HStack {
+                    Text("\(formatBytes(used)) / \(formatBytes(total))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let exp = sub.expireUnix, exp > 0 {
+                        let date = Date(timeIntervalSince1970: TimeInterval(exp))
+                        Text("Exp \(date, style: .date)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func formatBytes(_ bytes: UInt64) -> String {
+        let gb = Double(bytes) / 1_073_741_824.0
+        if gb >= 1.0 {
+            return String(format: "%.2f GB", gb)
+        }
+        let mb = Double(bytes) / 1_048_576.0
+        return String(format: "%.1f MB", mb)
+    }
+}
+
+private struct RttBadge: View {
+    let rttMs: UInt32?
+
+    var body: some View {
+        if let ms = rttMs {
+            let color: Color = ms < 150 ? .green : (ms < 400 ? .orange : .red)
+            Text("\(ms) ms")
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(color.opacity(0.14))
+                .clipShape(Capsule())
+        } else {
+            Text("--")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.secondary.opacity(0.1))
+                .clipShape(Capsule())
+        }
     }
 }
 

@@ -32,6 +32,14 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `subscribe_telemetry(&self, sink: Box<dyn TelemetrySink>) -> Result<u64, AetherError>`
 - `unsubscribe_telemetry(&self, token: u64) -> Result<(), AetherError>`
 - `export_redacted_diagnostics(&self) -> Result<String, AetherError>`
+- `add_subscription_url(&self, url: String, name: Option<String>, user_agent: Option<String>) -> Result<SubscriptionView, AetherError>`
+- `refresh_subscription(&self, profile_id: String) -> Result<SubscriptionView, AetherError>`
+- `list_subscriptions(&self) -> Result<Vec<SubscriptionView>, AetherError>`
+- `delete_subscription(&self, profile_id: String) -> Result<(), AetherError>`
+- `set_routing_mode(&self, mode: RoutingMode) -> Result<(), AetherError>`
+- `get_routing_mode(&self) -> Result<RoutingMode, AetherError>`
+- `probe_all_nodes(&self) -> Result<Vec<NodeView>, AetherError>`
+- `add_manual_node(&self, uri: String) -> Result<NodeView, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -54,6 +62,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `RuleAction` | `ProxyGroup { … }`, `Direct`, `Reject`, `RejectDrop` |
 | enum | `MemoryPressureLevel` | `Normal`, `Warning`, `Critical` |
 | enum | `TransportKind` | `Tcp`, `Udp` |
+| enum | `RoutingMode` | `Rule`, `Global`, `Direct` |
+| struct | `SubscriptionView` | `profile_id: String`, `name: String`, `source_url: Option<String>`, `node_count: u32`, `updated_at_ms: u64`, `upload_bytes: Option<u64>`, `download_bytes: Option<u64>`, `total_bytes: Option<u64>`, `expire_unix: Option<u64>` |
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |

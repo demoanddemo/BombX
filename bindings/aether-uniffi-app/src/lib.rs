@@ -197,6 +197,62 @@ impl From<aether_facade::TransportKind> for TransportKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RoutingMode {
+    Rule,
+    Global,
+    Direct,
+}
+
+impl From<aether_facade::RoutingMode> for RoutingMode {
+    fn from(v: aether_facade::RoutingMode) -> Self {
+        match v {
+            aether_facade::RoutingMode::Rule => Self::Rule,
+            aether_facade::RoutingMode::Global => Self::Global,
+            aether_facade::RoutingMode::Direct => Self::Direct,
+        }
+    }
+}
+
+impl From<RoutingMode> for aether_facade::RoutingMode {
+    fn from(v: RoutingMode) -> Self {
+        match v {
+            RoutingMode::Rule => Self::Rule,
+            RoutingMode::Global => Self::Global,
+            RoutingMode::Direct => Self::Direct,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SubscriptionView {
+    pub profile_id: String,
+    pub name: String,
+    pub source_url: Option<String>,
+    pub node_count: u32,
+    pub updated_at_ms: u64,
+    pub upload_bytes: Option<u64>,
+    pub download_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub expire_unix: Option<u64>,
+}
+
+impl From<aether_facade::SubscriptionView> for SubscriptionView {
+    fn from(v: aether_facade::SubscriptionView) -> Self {
+        Self {
+            profile_id: v.profile_id,
+            name: v.name,
+            source_url: v.source_url,
+            node_count: v.node_count,
+            updated_at_ms: v.updated_at_ms,
+            upload_bytes: v.upload_bytes,
+            download_bytes: v.download_bytes,
+            total_bytes: v.total_bytes,
+            expire_unix: v.expire_unix,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum WarningScope {
     Node,
     Group,
@@ -607,6 +663,66 @@ impl ControlPlaneFacade {
 
     pub fn export_redacted_diagnostics(&self) -> Result<String, AetherError> {
         self.inner.export_redacted_diagnostics().map_err(Into::into)
+    }
+
+    pub fn add_subscription_url(
+        &self,
+        url: String,
+        name: Option<String>,
+        user_agent: Option<String>,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner
+            .add_subscription_url(url, name, user_agent)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn refresh_subscription(
+        &self,
+        profile_id: String,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner
+            .refresh_subscription(profile_id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_subscriptions(&self) -> Result<Vec<SubscriptionView>, AetherError> {
+        self.inner
+            .list_subscriptions()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn delete_subscription(&self, profile_id: String) -> Result<(), AetherError> {
+        self.inner
+            .delete_subscription(profile_id)
+            .map_err(Into::into)
+    }
+
+    pub fn set_routing_mode(&self, mode: RoutingMode) -> Result<(), AetherError> {
+        self.inner.set_routing_mode(mode.into()).map_err(Into::into)
+    }
+
+    pub fn get_routing_mode(&self) -> Result<RoutingMode, AetherError> {
+        self.inner
+            .get_routing_mode()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn probe_all_nodes(&self) -> Result<Vec<NodeView>, AetherError> {
+        self.inner
+            .probe_all_nodes()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn add_manual_node(&self, uri: String) -> Result<NodeView, AetherError> {
+        self.inner
+            .add_manual_node(uri)
+            .map(Into::into)
+            .map_err(Into::into)
     }
 }
 

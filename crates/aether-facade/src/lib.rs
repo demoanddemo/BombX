@@ -21,6 +21,9 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[cfg(feature = "control-plane")]
+mod sub_fetch;
+
 // ---------------------------------------------------------------------------
 // Shared Error Model
 // ---------------------------------------------------------------------------
@@ -116,6 +119,32 @@ pub enum MemoryPressureLevel {
 pub enum TransportKind {
     Tcp,
     Udp,
+}
+
+/// Global traffic routing mode (Shadowrocket / Surge / Stash style).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RoutingMode {
+    /// Evaluate user override rules + subscription rules (`rules.arule`).
+    #[default]
+    Rule,
+    /// Route all traffic through the active proxy group (`MATCH,<group>`).
+    Global,
+    /// Route all traffic directly without proxy (`MATCH,DIRECT`).
+    Direct,
+}
+
+/// Summary of a persisted subscription profile including optional `Subscription-Userinfo`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubscriptionView {
+    pub profile_id: String,
+    pub name: String,
+    pub source_url: Option<String>,
+    pub node_count: u32,
+    pub updated_at_ms: u64,
+    pub upload_bytes: Option<u64>,
+    pub download_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub expire_unix: Option<u64>,
 }
 
 /// Which list inside the source document a warning refers to.
@@ -324,19 +353,25 @@ mod control_plane_impl {
     use aether_runtime::{
         BuiltInTarget, GroupMember, GroupStrategy as RtGroupStrategy, ProtocolKind,
     };
-    use aether_storage::{LogRedactor, Storage, StorageError, UserOverrideRule};
+    use aether_storage::{
+        LogRedactor, Storage, StorageError, StoredSubscription, UserOverrideRule,
+    };
 
     use super::{
         AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConnectionSummary,
         ErrorCode, GroupStrategy, GroupView, ImportReport, NodeView, ParseWarning,
-        ParseWarningCode, ProxyProtocol, RuleAction, RuleMatchKind, WarningScope,
+        ParseWarningCode, ProxyProtocol, RoutingMode, RuleAction, RuleMatchKind, SubscriptionView,
+        WarningScope,
     };
 
     #[derive(Default)]
     pub struct ControlPlaneState {
         pub storage: Option<Storage>,
         pub profiles: HashMap<String, ProfileIR>,
+        pub subscription_views: HashMap<String, SubscriptionView>,
         pub active_profile_id: Option<String>,
+        pub routing_mode: RoutingMode,
+        pub node_rtts: HashMap<String, u32>,
         pub next_profile_seq: u64,
         pub next_generation: u64,
         pub next_rule_seq: u64,
@@ -344,6 +379,91 @@ mod control_plane_impl {
         pub next_sub_token: u64,
         pub subscriptions: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
         pub recent_connections: Arc<StdMutex<HashMap<u64, ConnectionSummary>>>,
+    }
+
+    pub fn parse_routing_mode(raw: &str) -> RoutingMode {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "global" => RoutingMode::Global,
+            "direct" => RoutingMode::Direct,
+            _ => RoutingMode::Rule,
+        }
+    }
+
+    pub fn routing_mode_to_str(mode: RoutingMode) -> &'static str {
+        match mode {
+            RoutingMode::Rule => "rule",
+            RoutingMode::Global => "global",
+            RoutingMode::Direct => "direct",
+        }
+    }
+
+    fn rtt_to_health_score(rtt_ms: Option<u32>) -> u8 {
+        match rtt_ms {
+            None => 0,
+            Some(ms) if ms < 100 => 100,
+            Some(ms) if ms < 250 => 85,
+            Some(ms) if ms < 500 => 65,
+            Some(ms) if ms < 1000 => 40,
+            Some(_) => 20,
+        }
+    }
+
+    pub fn hydrate_from_storage(state: &mut ControlPlaneState) -> Result<(), AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(());
+        };
+        if let Some(mode_str) = store.get_setting("routing_mode").map_err(map_storage_err)? {
+            state.routing_mode = parse_routing_mode(&mode_str);
+        }
+        let saved_active = store
+            .get_setting("active_profile_id")
+            .map_err(map_storage_err)?;
+        let subs = store.list_subscriptions().map_err(map_storage_err)?;
+        for sub in subs {
+            if let Some(num) = sub
+                .profile_id
+                .strip_prefix("profile-")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                state.next_profile_seq = state.next_profile_seq.max(num);
+            }
+            let mut node_count = 0u32;
+            if !sub.raw_content.trim().is_empty()
+                && let Ok(mut outcome) = parse_subscription(&sub.raw_content)
+            {
+                outcome.profile.profile_id = sub.profile_id.clone();
+                node_count = outcome.profile.nodes.len() as u32;
+                state
+                    .profiles
+                    .insert(sub.profile_id.clone(), outcome.profile);
+            }
+            let view = SubscriptionView {
+                profile_id: sub.profile_id.clone(),
+                name: if sub.name.is_empty() {
+                    sub.profile_id.clone()
+                } else {
+                    sub.name
+                },
+                source_url: sub.source_url,
+                node_count,
+                updated_at_ms: sub.updated_at_ms.max(0) as u64,
+                upload_bytes: sub.upload_bytes,
+                download_bytes: sub.download_bytes,
+                total_bytes: sub.total_bytes,
+                expire_unix: sub.expire_unix.map(|v| v.max(0) as u64),
+            };
+            state
+                .subscription_views
+                .insert(sub.profile_id.clone(), view);
+        }
+        if let Some(active) = saved_active
+            && state.profiles.contains_key(&active)
+        {
+            state.active_profile_id = Some(active);
+        } else {
+            state.active_profile_id = state.profiles.keys().next().cloned();
+        }
+        Ok(())
     }
 
     pub fn map_storage_err(e: StorageError) -> AetherError {
@@ -367,6 +487,12 @@ mod control_plane_impl {
         let profile_id = format!("profile-{}", state.next_profile_seq);
         outcome.profile.profile_id = profile_id.clone();
 
+        let updated_at_ms = now_ms();
+        let name = source_url
+            .and_then(|u| u.split('/').rfind(|s| !s.is_empty()))
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| profile_id.clone());
         if let Some(store) = &state.storage {
             let meta_json = format!(
                 r#"{{"profile_id":"{}","nodes":{},"groups":{},"rules":{}}}"#,
@@ -375,8 +501,24 @@ mod control_plane_impl {
                 outcome.profile.groups.len(),
                 outcome.profile.rules.len()
             );
+            let stored = StoredSubscription {
+                profile_id: profile_id.clone(),
+                name: name.clone(),
+                source_url: source_url.map(ToOwned::to_owned),
+                user_agent: None,
+                updated_at_ms,
+                ir_json: meta_json,
+                raw_content: raw_content.to_owned(),
+                upload_bytes: None,
+                download_bytes: None,
+                total_bytes: None,
+                expire_unix: None,
+            };
             store
-                .save_subscription(&profile_id, source_url, now_ms(), &meta_json)
+                .save_subscription_full(&stored)
+                .map_err(map_storage_err)?;
+            store
+                .set_setting("active_profile_id", &profile_id)
                 .map_err(map_storage_err)?;
         }
 
@@ -400,6 +542,20 @@ mod control_plane_impl {
             .collect();
 
         state.profiles.insert(profile_id.clone(), outcome.profile);
+        state.subscription_views.insert(
+            profile_id.clone(),
+            SubscriptionView {
+                profile_id: profile_id.clone(),
+                name,
+                source_url: source_url.map(ToOwned::to_owned),
+                node_count: imported_nodes,
+                updated_at_ms: updated_at_ms.max(0) as u64,
+                upload_bytes: None,
+                download_bytes: None,
+                total_bytes: None,
+                expire_unix: None,
+            },
+        );
         state.active_profile_id = Some(profile_id.clone());
 
         Ok(ImportReport {
@@ -444,16 +600,19 @@ mod control_plane_impl {
                     .as_ref()
                     .is_none_or(|set| set.contains(n.id.as_str()))
             })
-            .map(|n| NodeView {
-                id: n.id.clone(),
-                name: n.name.clone(),
-                protocol: map_protocol(n.protocol_kind()),
-                server: n.server.clone(),
-                port: n.port,
-                region_tag: n.region_tag.clone(),
-                detour_node_id: n.detour.clone(),
-                health_score: 0,
-                rtt_ms: None,
+            .map(|n| {
+                let rtt_ms = state.node_rtts.get(&n.id).copied();
+                NodeView {
+                    id: n.id.clone(),
+                    name: n.name.clone(),
+                    protocol: map_protocol(n.protocol_kind()),
+                    server: n.server.clone(),
+                    port: n.port,
+                    region_tag: n.region_tag.clone(),
+                    detour_node_id: n.detour.clone(),
+                    health_score: rtt_to_health_score(rtt_ms),
+                    rtt_ms,
+                }
             })
             .collect()
     }
@@ -566,17 +725,34 @@ mod control_plane_impl {
         let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
 
         let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
-        // Prepend user override rules from SQLite ahead of subscription rules (SPEC §5.2 & §5.8).
-        let mut source_rules: Vec<SourceRule> = Vec::new();
-        if let Some(store) = &state.storage {
-            let overrides = store.list_user_override_rules().map_err(map_storage_err)?;
-            for ov in overrides {
-                if let Some(sr) = user_override_to_source_rule(&ov) {
-                    source_rules.push(sr);
-                }
+        let source_rules: Vec<SourceRule> = match state.routing_mode {
+            RoutingMode::Direct => vec![SourceRule::Final {
+                target: "DIRECT".to_string(),
+            }],
+            RoutingMode::Global => {
+                let global_target = groups
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "DIRECT".to_string());
+                vec![SourceRule::Final {
+                    target: global_target,
+                }]
             }
-        }
-        source_rules.extend(profile.rules.iter().map(ir_rule_to_source));
+            RoutingMode::Rule => {
+                // Prepend user override rules from SQLite ahead of subscription rules (SPEC §5.2 & §5.8).
+                let mut rules = Vec::new();
+                if let Some(store) = &state.storage {
+                    let overrides = store.list_user_override_rules().map_err(map_storage_err)?;
+                    for ov in overrides {
+                        if let Some(sr) = user_override_to_source_rule(&ov) {
+                            rules.push(sr);
+                        }
+                    }
+                }
+                rules.extend(profile.rules.iter().map(ir_rule_to_source));
+                rules
+            }
+        };
         let rule_count = source_rules.len() as u32;
 
         let compiled_rules = compile_rules(
@@ -1182,6 +1358,334 @@ mod control_plane_impl {
         Ok(LogRedactor::redact(&raw))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_fetched_subscription(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        existing_profile_id: Option<&str>,
+        url: &str,
+        name_override: Option<&str>,
+        user_agent: Option<&str>,
+        fetched: crate::sub_fetch::FetchedSubscription,
+    ) -> Result<SubscriptionView, AetherError> {
+        let mut outcome = parse_subscription(&fetched.body).map_err(map_ir_err)?;
+        let profile_id = match existing_profile_id {
+            Some(id) => id.to_string(),
+            None => {
+                state.next_profile_seq = state.next_profile_seq.saturating_add(1);
+                format!("profile-{}", state.next_profile_seq)
+            }
+        };
+        outcome.profile.profile_id = profile_id.clone();
+
+        let resolved_name = name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or(fetched.suggested_name)
+            .unwrap_or_else(|| {
+                url.split("://")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or(&profile_id)
+                    .to_string()
+            });
+
+        let updated_at_ms = now_ms();
+        let node_count = outcome.profile.nodes.len() as u32;
+        if let Some(store) = &state.storage {
+            let meta_json = format!(
+                r#"{{"profile_id":"{}","nodes":{},"groups":{},"rules":{}}}"#,
+                profile_id,
+                outcome.profile.nodes.len(),
+                outcome.profile.groups.len(),
+                outcome.profile.rules.len()
+            );
+            let stored = StoredSubscription {
+                profile_id: profile_id.clone(),
+                name: resolved_name.clone(),
+                source_url: Some(url.to_string()),
+                user_agent: user_agent.map(ToOwned::to_owned),
+                updated_at_ms,
+                ir_json: meta_json,
+                raw_content: fetched.body,
+                upload_bytes: fetched.user_info.upload_bytes,
+                download_bytes: fetched.user_info.download_bytes,
+                total_bytes: fetched.user_info.total_bytes,
+                expire_unix: fetched.user_info.expire_unix.map(|v| v as i64),
+            };
+            store
+                .save_subscription_full(&stored)
+                .map_err(map_storage_err)?;
+            store
+                .set_setting("active_profile_id", &profile_id)
+                .map_err(map_storage_err)?;
+        }
+
+        let view = SubscriptionView {
+            profile_id: profile_id.clone(),
+            name: resolved_name,
+            source_url: Some(url.to_string()),
+            node_count,
+            updated_at_ms: updated_at_ms.max(0) as u64,
+            upload_bytes: fetched.user_info.upload_bytes,
+            download_bytes: fetched.user_info.download_bytes,
+            total_bytes: fetched.user_info.total_bytes,
+            expire_unix: fetched.user_info.expire_unix,
+        };
+
+        state.profiles.insert(profile_id.clone(), outcome.profile);
+        state
+            .subscription_views
+            .insert(profile_id.clone(), view.clone());
+        state.active_profile_id = Some(profile_id.clone());
+
+        // Automatically compile & activate so newly fetched / refreshed subscriptions take effect.
+        let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
+        Ok(view)
+    }
+
+    pub fn list_subscriptions(state: &ControlPlaneState) -> Vec<SubscriptionView> {
+        let mut out: Vec<SubscriptionView> = state.subscription_views.values().cloned().collect();
+        out.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| a.profile_id.cmp(&b.profile_id))
+        });
+        out
+    }
+
+    pub fn delete_subscription(
+        state: &mut ControlPlaneState,
+        profile_id: &str,
+    ) -> Result<(), AetherError> {
+        let removed_profile = state.profiles.remove(profile_id).is_some();
+        let removed_view = state.subscription_views.remove(profile_id).is_some();
+        let removed_mem = removed_profile || removed_view;
+        let removed_db = if let Some(store) = &state.storage {
+            store
+                .delete_subscription(profile_id)
+                .map_err(map_storage_err)?
+        } else {
+            false
+        };
+        if !removed_mem && !removed_db {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("subscription '{profile_id}' not found"),
+                false,
+            ));
+        }
+        if state.active_profile_id.as_deref() == Some(profile_id) {
+            state.active_profile_id = state.profiles.keys().next().cloned();
+            if let Some(store) = &state.storage
+                && let Some(next_id) = &state.active_profile_id
+            {
+                let _ = store.set_setting("active_profile_id", next_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_routing_mode(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        mode: RoutingMode,
+    ) -> Result<(), AetherError> {
+        state.routing_mode = mode;
+        if let Some(store) = &state.storage {
+            store
+                .set_setting("routing_mode", routing_mode_to_str(mode))
+                .map_err(map_storage_err)?;
+        }
+        if let Some(active_id) = state.active_profile_id.clone() {
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &active_id)?;
+        }
+        Ok(())
+    }
+
+    pub fn add_manual_node(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        uri: &str,
+    ) -> Result<NodeView, AetherError> {
+        let trimmed = uri.trim();
+        if trimmed.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "node URI must not be empty",
+                false,
+            ));
+        }
+        let parsed = parse_subscription(trimmed).map_err(map_ir_err)?;
+        let Some(new_node) = parsed.profile.nodes.into_iter().next() else {
+            return Err(AetherError::new(
+                ErrorCode::ParseFailed,
+                "no valid proxy node found in URI",
+                false,
+            ));
+        };
+
+        let profile_id = if let Some(active) = state.active_profile_id.clone()
+            && state.profiles.contains_key(&active)
+        {
+            active
+        } else {
+            state.next_profile_seq = state.next_profile_seq.saturating_add(1);
+            let pid = format!("profile-{}", state.next_profile_seq);
+            let mut profile = ProfileIR {
+                profile_id: pid.clone(),
+                ..Default::default()
+            };
+            profile.groups.push(aether_ir::IrGroup {
+                id: "Proxy".to_string(),
+                name: "Proxy".to_string(),
+                strategy: RtGroupStrategy::Manual,
+                members: Vec::new(),
+                test_url: None,
+                interval_secs: None,
+            });
+            state.profiles.insert(pid.clone(), profile);
+            state.subscription_views.insert(
+                pid.clone(),
+                SubscriptionView {
+                    profile_id: pid.clone(),
+                    name: "Manual Nodes".to_string(),
+                    source_url: None,
+                    node_count: 0,
+                    updated_at_ms: now_ms().max(0) as u64,
+                    upload_bytes: None,
+                    download_bytes: None,
+                    total_bytes: None,
+                    expire_unix: None,
+                },
+            );
+            state.active_profile_id = Some(pid.clone());
+            pid
+        };
+
+        let mut node_to_add = new_node;
+        if let Some(profile) = state.profiles.get_mut(&profile_id) {
+            if profile.nodes.iter().any(|n| n.id == node_to_add.id) {
+                node_to_add.id = format!("{}-{}", node_to_add.id, profile.nodes.len() + 1);
+            }
+            let added_id = node_to_add.id.clone();
+            profile.nodes.push(node_to_add.clone());
+            if let Some(first_group) = profile.groups.first_mut() {
+                first_group.members.push(GroupMember::Node(added_id));
+            }
+            if let Some(view) = state.subscription_views.get_mut(&profile_id) {
+                view.node_count = profile.nodes.len() as u32;
+                view.updated_at_ms = now_ms().max(0) as u64;
+            }
+        }
+
+        // Persist updated raw_content if this profile exists in SQLite.
+        if let Some(store) = &state.storage {
+            let existing = store
+                .load_subscription(&profile_id)
+                .map_err(map_storage_err)?;
+            let updated_raw = match existing {
+                Some(mut sub) => {
+                    if !sub.raw_content.is_empty() && !sub.raw_content.ends_with('\n') {
+                        sub.raw_content.push('\n');
+                    }
+                    sub.raw_content.push_str(trimmed);
+                    sub.updated_at_ms = now_ms();
+                    store
+                        .save_subscription_full(&sub)
+                        .map_err(map_storage_err)?;
+                    sub.raw_content
+                }
+                None => {
+                    let stored = StoredSubscription {
+                        profile_id: profile_id.clone(),
+                        name: "Manual Nodes".to_string(),
+                        source_url: None,
+                        user_agent: None,
+                        updated_at_ms: now_ms(),
+                        ir_json: "{}".to_string(),
+                        raw_content: trimmed.to_string(),
+                        upload_bytes: None,
+                        download_bytes: None,
+                        total_bytes: None,
+                        expire_unix: None,
+                    };
+                    store
+                        .save_subscription_full(&stored)
+                        .map_err(map_storage_err)?;
+                    trimmed.to_string()
+                }
+            };
+            let _ = updated_raw;
+            let _ = store.set_setting("active_profile_id", &profile_id);
+        }
+
+        let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
+
+        let protocol = map_protocol(node_to_add.protocol_kind());
+        Ok(NodeView {
+            id: node_to_add.id,
+            name: node_to_add.name,
+            protocol,
+            server: node_to_add.server,
+            port: node_to_add.port,
+            region_tag: node_to_add.region_tag,
+            detour_node_id: node_to_add.detour,
+            health_score: 0,
+            rtt_ms: None,
+        })
+    }
+
+    pub fn probe_nodes_tcp(targets: Vec<(String, String, u16)>) -> HashMap<String, u32> {
+        if targets.is_empty() {
+            return HashMap::new();
+        }
+        let handle = std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return HashMap::new();
+            };
+            rt.block_on(async move {
+                let mut join_set = tokio::task::JoinSet::new();
+                for (id, server, port) in targets {
+                    join_set.spawn(async move {
+                        let start = Instant::now();
+                        let addr = format!("{server}:{port}");
+                        let res = tokio::time::timeout(
+                            std::time::Duration::from_millis(1500),
+                            tokio::net::TcpStream::connect(&addr),
+                        )
+                        .await;
+                        match res {
+                            Ok(Ok(_stream)) => {
+                                let ms = u32::try_from(start.elapsed().as_millis())
+                                    .unwrap_or(u32::MAX)
+                                    .max(1);
+                                (id, Some(ms))
+                            }
+                            _ => (id, None),
+                        }
+                    });
+                }
+                let mut rtts = HashMap::new();
+                while let Some(joined) = join_set.join_next().await {
+                    if let Ok((id, Some(ms))) = joined {
+                        rtts.insert(id, ms);
+                    }
+                }
+                rtts
+            })
+        });
+        handle.join().unwrap_or_default()
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -1215,11 +1719,12 @@ impl ControlPlaneFacade {
         let selections = storage
             .list_selections()
             .map_err(control_plane_impl::map_storage_err)?;
-        let state = control_plane_impl::ControlPlaneState {
+        let mut state = control_plane_impl::ControlPlaneState {
             storage: Some(storage),
             selections,
             ..Default::default()
         };
+        control_plane_impl::hydrate_from_storage(&mut state)?;
         Ok(Self {
             data_dir,
             shared_dir,
@@ -1383,6 +1888,183 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::export_redacted_diagnostics(&guard, &self.shared_dir)
+    }
+
+    /// Fetch a remote subscription URL (HTTP/HTTPS), parse `Subscription-Userinfo`,
+    /// persist to SQLite, and compile + activate the profile.
+    pub fn add_subscription_url(
+        &self,
+        url: String,
+        name: Option<String>,
+        user_agent: Option<String>,
+    ) -> Result<SubscriptionView, AetherError> {
+        let fetched = sub_fetch::fetch_subscription_url(&url, user_agent.as_deref())?;
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::save_fetched_subscription(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            None,
+            &url,
+            name.as_deref(),
+            user_agent.as_deref(),
+            fetched,
+        )
+    }
+
+    /// Re-fetch a previously saved subscription URL without overwriting user override rules.
+    pub fn refresh_subscription(
+        &self,
+        profile_id: String,
+    ) -> Result<SubscriptionView, AetherError> {
+        let (url, name, ua) = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let stored = guard
+                .storage
+                .as_ref()
+                .and_then(|s| s.load_subscription(&profile_id).ok().flatten());
+            let Some(sub) = stored else {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("subscription '{profile_id}' not found"),
+                    false,
+                ));
+            };
+            let Some(src_url) = sub.source_url else {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    "subscription has no source URL to refresh",
+                    false,
+                ));
+            };
+            (src_url, Some(sub.name), sub.user_agent)
+        };
+
+        let fetched = sub_fetch::fetch_subscription_url(&url, ua.as_deref())?;
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::save_fetched_subscription(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            Some(&profile_id),
+            &url,
+            name.as_deref(),
+            ua.as_deref(),
+            fetched,
+        )
+    }
+
+    /// Lists all persisted subscriptions (most recently updated first).
+    pub fn list_subscriptions(&self) -> Result<Vec<SubscriptionView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        Ok(control_plane_impl::list_subscriptions(&guard))
+    }
+
+    /// Deletes a persisted subscription by `profile_id`.
+    pub fn delete_subscription(&self, profile_id: String) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::delete_subscription(&mut guard, &profile_id)
+    }
+
+    /// Switches global routing mode (`Rule` / `Global` / `Direct`), persists to SQLite,
+    /// and recompiles + hot-reloads the active profile.
+    pub fn set_routing_mode(&self, mode: RoutingMode) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_routing_mode(&mut guard, &self.shared_dir, &self.ipc_endpoint, mode)
+    }
+
+    /// Returns the currently active routing mode.
+    pub fn get_routing_mode(&self) -> Result<RoutingMode, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        Ok(guard.routing_mode)
+    }
+
+    /// Concurrently TCP-probes all nodes in the active profile (1500 ms timeout)
+    /// and returns updated `NodeView`s with measured `rtt_ms` and `health_score`.
+    pub fn probe_all_nodes(&self) -> Result<Vec<NodeView>, AetherError> {
+        let targets: Vec<(String, String, u16)> = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            control_plane_impl::list_nodes(&guard, None)
+                .into_iter()
+                .map(|n| (n.id, n.server, n.port))
+                .collect()
+        };
+
+        let rtts = control_plane_impl::probe_nodes_tcp(targets);
+
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        guard.node_rtts.clear();
+        for (id, ms) in rtts {
+            guard.node_rtts.insert(id, ms);
+        }
+        Ok(control_plane_impl::list_nodes(&guard, None))
+    }
+
+    /// Parses a single proxy URI (`vless://`, `trojan://`, `ss://`, `hysteria2://`, `wg://`, etc.),
+    /// appends it to the active profile, persists, and recompiles.
+    pub fn add_manual_node(&self, uri: String) -> Result<NodeView, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::add_manual_node(&mut guard, &self.shared_dir, &self.ipc_endpoint, &uri)
     }
 }
 

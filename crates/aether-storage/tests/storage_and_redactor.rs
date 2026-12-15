@@ -107,3 +107,65 @@ uri2: vless://{1}@203.0.113.10:443?security=reality&pbk={3}#US
     assert!(redacted.contains("example.com:443"));
     assert!(redacted.contains("203.0.113.10:443"));
 }
+
+#[test]
+fn sqlite_m35_subscription_metadata_list_delete_and_settings() {
+    use aether_storage::StoredSubscription;
+
+    let store = Storage::open_in_memory().unwrap();
+    let sub1 = StoredSubscription {
+        profile_id: "sub-1".into(),
+        name: "Provider A".into(),
+        source_url: Some("https://provider-a.example/sub".into()),
+        user_agent: Some("BombX/1.0".into()),
+        updated_at_ms: 1000,
+        ir_json: r#"{"nodes":1}"#.into(),
+        raw_content: "trojan://pw@a.example:443#A".into(),
+        upload_bytes: Some(100),
+        download_bytes: Some(200),
+        total_bytes: Some(1000),
+        expire_unix: Some(1800000000),
+    };
+    let sub2 = StoredSubscription {
+        profile_id: "sub-2".into(),
+        name: "Provider B".into(),
+        source_url: Some("https://provider-b.example/sub".into()),
+        user_agent: None,
+        updated_at_ms: 2000,
+        ir_json: r#"{"nodes":2}"#.into(),
+        raw_content: "trojan://pw@b.example:443#B".into(),
+        upload_bytes: None,
+        download_bytes: None,
+        total_bytes: None,
+        expire_unix: None,
+    };
+
+    store.save_subscription_full(&sub1).unwrap();
+    store.save_subscription_full(&sub2).unwrap();
+
+    let list = store.list_subscriptions().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].profile_id, "sub-2");
+    assert_eq!(list[1].profile_id, "sub-1");
+    assert_eq!(list[1].name, "Provider A");
+    assert_eq!(list[1].upload_bytes, Some(100));
+    assert_eq!(list[1].download_bytes, Some(200));
+    assert_eq!(list[1].total_bytes, Some(1000));
+    assert_eq!(list[1].expire_unix, Some(1800000000));
+
+    assert!(store.delete_subscription("sub-1").unwrap());
+    assert!(!store.delete_subscription("sub-1").unwrap());
+    assert_eq!(store.list_subscriptions().unwrap().len(), 1);
+
+    assert_eq!(store.get_setting("routing_mode").unwrap(), None);
+    store.set_setting("routing_mode", "global").unwrap();
+    assert_eq!(
+        store.get_setting("routing_mode").unwrap().as_deref(),
+        Some("global")
+    );
+    store.set_setting("routing_mode", "direct").unwrap();
+    assert_eq!(
+        store.get_setting("routing_mode").unwrap().as_deref(),
+        Some("direct")
+    );
+}

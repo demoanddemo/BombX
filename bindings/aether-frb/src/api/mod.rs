@@ -2,8 +2,8 @@
 
 use aether_facade::{
     AetherError, CompileSummary, ConnectionSummary, ControlPlaneFacade, GroupView, ImportReport,
-    MemoryPressureLevel, NodeView, RuleAction, RuleMatchKind, TelemetryEvent, TelemetrySink,
-    TrafficTick,
+    MemoryPressureLevel, NodeView, RoutingMode, RuleAction, RuleMatchKind, SubscriptionView,
+    TelemetryEvent, TelemetrySink, TrafficTick,
 };
 use flutter_rust_bridge::frb;
 
@@ -80,6 +80,46 @@ impl FrbControlPlane {
 
     pub fn export_redacted_diagnostics(&self) -> Result<String, AetherError> {
         self.inner.export_redacted_diagnostics()
+    }
+
+    pub fn add_subscription_url(
+        &self,
+        url: String,
+        name: Option<String>,
+        user_agent: Option<String>,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner.add_subscription_url(url, name, user_agent)
+    }
+
+    pub fn refresh_subscription(
+        &self,
+        profile_id: String,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner.refresh_subscription(profile_id)
+    }
+
+    pub fn list_subscriptions(&self) -> Result<Vec<SubscriptionView>, AetherError> {
+        self.inner.list_subscriptions()
+    }
+
+    pub fn delete_subscription(&self, profile_id: String) -> Result<(), AetherError> {
+        self.inner.delete_subscription(profile_id)
+    }
+
+    pub fn set_routing_mode(&self, mode: RoutingMode) -> Result<(), AetherError> {
+        self.inner.set_routing_mode(mode)
+    }
+
+    pub fn get_routing_mode(&self) -> Result<RoutingMode, AetherError> {
+        self.inner.get_routing_mode()
+    }
+
+    pub fn probe_all_nodes(&self) -> Result<Vec<NodeView>, AetherError> {
+        self.inner.probe_all_nodes()
+    }
+
+    pub fn add_manual_node(&self, uri: String) -> Result<NodeView, AetherError> {
+        self.inner.add_manual_node(uri)
     }
 }
 

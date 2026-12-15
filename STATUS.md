@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **M3 implementation complete** (T1–T5, entire Apple v1.0 codebase M0–M3 complete; uncommitted locally; awaiting commit/push & Mac/iOS build + `[H]` real-device verification)
-- **Task**: Completed M3 T1–T5 (`SmartRouter` SPEC §5.3.4 + deterministic failover test, `aether-storage` bundled SQLite + `LogRedactor`, `ControlPlaneFacade` full wiring + `m3_inspector_e2e`, SwiftUI Track 1 & Track 2 thin shell + Live Activity / iOS 18 Control Center intent)
-- **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; no macOS/Xcode
+- **Milestone**: **M3.5 (Phase A) complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 2)** to TestFlight
+- **Task**: Completed M3.5 T1–T4: extended `aether-storage` schema (`subscriptions` metadata/`Subscription-Userinfo` + `settings`), added pure-Rust `tokio-rustls` URL subscription fetcher (`crates/aether-facade/src/sub_fetch.rs`), wired `add_subscription_url` / `refresh_subscription` / `list_subscriptions` / `delete_subscription` / `set_routing_mode` / `get_routing_mode` / `probe_all_nodes` / `add_manual_node` across `aether-facade`, `aether-uniffi-app`, `aether-frb`, and `docs/generated/FACADE_INDEX.md`, and upgraded SwiftUI Track 1 (`HomeDashboardView`, `AetherViewModel`, `QRCodeScannerView`, `apple/project.yml` camera permission)
+- **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M3.5 T1–T4; `aether-storage` 3/3 PASS; `aether-facade` `m35_subscription_mode` PASS; `aether-uniffi-app` + `aether-frb` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M3 T1–T5; `aether-engine` 31/31 runnable PASS incl. `smart_router_failover`; `aether-storage` 2/2 PASS; `aether-facade` `m3_inspector_e2e` PASS < 500ms budget; `feature isolation` PASS) |
 | 2026-12-16 | `scripts/gates/m1.sh` | 2 | `RESULT: INCOMPLETE (2 skipped) — not a pass` (17/17 runnable `[A]` PASS incl. `aether-ir + aether-rules` line coverage >= 90% & 100k `arule_bench`; 2 SKIP: `fuzzing` needs nightly+cargo-fuzz, `bench within budgets` needs `AETHER_REFERENCE_HW=1`) |
 | 2026-12-16 | `scripts/gates/m0.sh` | 2 | `RESULT: INCOMPLETE (4 skipped) — not a pass` (14/14 `[A]` PASS on `P:\tools` MSVC toolchain; 4 `[A-mac]` SKIP on Windows) |
@@ -21,9 +22,8 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Commit & push M3 to `origin/main` (including `chmod +x` on `docs/plans/M3/gate_proposal.sh`).
-- On macOS: build `AetherCoreApp.xcframework` & `AetherCoreTunnel.xcframework` (`./scripts/build_apple_xcframework.sh`), generate Xcode project (`cd apple && xcodegen generate`), archive/run on real iOS device to execute `[H]` sign-offs and submit to TestFlight / App Store (Apple v1.0).
-- Optional next dev phase: **M4 (v1.1 E2EE sync + macOS enhancements + Phase 2 protocols)** or **M5 (Flutter cross-platform)**.
+- Trigger and verify TestFlight **BombX 1.0.0 (Build 2)** via GitHub Actions (`ios-testflight.yml`).
+- Draft **Phase B (`docs/plans/M3.6.md` — Build 3)**: rule manager & live domain rule-match tester, remote `RULE-SET` & `GEOIP/GEOSITE` control-plane fetch/compile, custom `[Host]` & DNS toolbox, daily/weekly traffic charts; followed by Phase C (`M4` Build 4: VMess/TUIC v5/AnyTLS/SOCKS5/HTTP + E2EE sync) and Phase D (`M4.5` Build 5: local HTTP/SOCKS5 inbound + opt-in MITM/Rewrite/Script per ADR-0010).
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
@@ -37,6 +37,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Owner approved M3.5 & ADR-0010 (Q5 resolved); completed M3.5 T1–T4 (SQLite subscription metadata/`Subscription-Userinfo`/`settings`, pure-Rust `tokio-rustls` URL fetcher, `RoutingMode` Rule/Global/Direct, concurrent TCP `probe_all_nodes`, `add_manual_node`, UniFFI+FRB bindings, SwiftUI URL/QR/Node/Mode dashboard); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Owner approved M3 & resolved Q4/Q11; completed M3 T1–T5 (`SmartRouter` SPEC §5.3.4 + deterministic failover test, `aether-storage` bundled SQLite + `LogRedactor`, full `ControlPlaneFacade` wiring + `m3_inspector_e2e` < 500ms budget, SwiftUI Track 1 & Track 2 thin shell + Live Activity / iOS 18 Control Center intent); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Committed & pushed M2e (`03b994a`); drafted `docs/plans/M3.md` and `docs/plans/M3/gate_proposal.sh` (Smart Router + `aether-storage` + SwiftUI Track 1 & Track 2); stopped for owner review & Q4 confirmation per AGENTS.md §4.2.
 - 2026-12-16 — Owner approved M2e; completed M2e T1–T3 (`boringtun 0.7` Noise_IK tunnel with PSK + WARP `reserved`, `WireGuardOutbound` over `smoltcp` TCP/UDP, `OutboundRegistry` wiring, Linux `netns` `wireguard-go` interop test `interop_m2e`, WireGuard edge/malformed fixtures); all Phase 1 data-plane protocols M2a–M2e complete; `aether-engine` 29/29 runnable PASS; `baseline.sh` 11/11 PASS (exit 0).

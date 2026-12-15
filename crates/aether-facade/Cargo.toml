@@ -16,6 +16,9 @@ control-plane = [
     "dep:aether-runtime",
     "dep:aether-ir",
     "dep:aether-storage",
+    "dep:rustls",
+    "dep:tokio-rustls",
+    "dep:webpki-roots",
     "aether-rules/compiler",
     "aether-ipc/client",
 ]
@@ -38,6 +41,9 @@ aether-storage = { workspace = true, optional = true }
 aether-engine = { workspace = true, optional = true }
 aether-rules = { workspace = true, optional = true }
 aether-ipc = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
 aether-ipc = { workspace = true, features = ["client", "server"] }

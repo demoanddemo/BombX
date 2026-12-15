@@ -44,6 +44,7 @@ targets:
         CFBundleDisplayName: BombX
         CFBundleIconName: AppIcon
         ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: "Scan QR codes to import network configurations."
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

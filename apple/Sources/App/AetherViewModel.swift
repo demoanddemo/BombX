@@ -10,8 +10,12 @@ final class AetherViewModel: ObservableObject {
     @Published var isConnected: Bool = false
     @Published var statusText: String = "Disconnected"
     @Published var activeProfileId: String? = nil
+    @Published var routingMode: RoutingMode = .rule
+    @Published var subscriptions: [SubscriptionView] = []
     @Published var groups: [GroupView] = []
     @Published var nodes: [NodeView] = []
+    @Published var isBusy: Bool = false
+    @Published var isProbing: Bool = false
     @Published var recentConnections: [ConnectionSummary] = []
     @Published var latestTick: TrafficTick? = nil
     @Published var downloadHistory: [UInt64] = []
@@ -66,10 +70,140 @@ final class AetherViewModel: ObservableObject {
     func refreshViews() {
         guard let facade else { return }
         do {
+            self.subscriptions = try facade.listSubscriptions()
+            self.routingMode = try facade.getRoutingMode()
             self.groups = try facade.listGroups()
             self.nodes = try facade.listNodes(groupId: nil)
+            if self.activeProfileId == nil {
+                self.activeProfileId = self.subscriptions.first?.profileId
+            }
         } catch {
             self.lastError = error.localizedDescription
+        }
+    }
+
+    func addSubscriptionUrl(url: String, name: String?, userAgent: String?) {
+        guard let facade else { return }
+        let trimmedUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUrl.isEmpty else { return }
+        let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUa = userAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.addSubscriptionUrl(
+                    url: trimmedUrl,
+                    name: (cleanName?.isEmpty == false) ? cleanName : nil,
+                    userAgent: (cleanUa?.isEmpty == false) ? cleanUa : nil
+                )
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let sub):
+                    self.activeProfileId = sub.profileId
+                    self.lastError = nil
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = err.localizedDescription
+                }
+            }
+        }
+    }
+
+    func refreshSubscription(profileId: String) {
+        guard let facade else { return }
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.refreshSubscription(profileId: profileId)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success:
+                    self.lastError = nil
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = err.localizedDescription
+                }
+            }
+        }
+    }
+
+    func deleteSubscription(profileId: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteSubscription(profileId: profileId)
+            if self.activeProfileId == profileId {
+                self.activeProfileId = nil
+            }
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = error.localizedDescription
+        }
+    }
+
+    func setRoutingMode(_ mode: RoutingMode) {
+        guard let facade else { return }
+        do {
+            try facade.setRoutingMode(mode: mode)
+            self.routingMode = mode
+            self.lastError = nil
+        } catch {
+            self.lastError = error.localizedDescription
+        }
+    }
+
+    func probeAllNodes() {
+        guard let facade, !isProbing else { return }
+        self.isProbing = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.probeAllNodes()
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isProbing = false
+                switch result {
+                case .success(let updated):
+                    self.nodes = updated
+                    self.lastError = nil
+                case .failure(let err):
+                    self.lastError = err.localizedDescription
+                }
+            }
+        }
+    }
+
+    func addManualNode(uri: String) {
+        guard let facade else { return }
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let _ = try facade.addManualNode(uri: trimmed)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = error.localizedDescription
+        }
+    }
+
+    func handleScannedPayload(_ payload: String) {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            addSubscriptionUrl(url: trimmed, name: nil, userAgent: nil)
+        } else if !trimmed.contains("\n") {
+            addManualNode(uri: trimmed)
+        } else {
+            importSubscription(rawContent: trimmed, sourceUrl: nil)
         }
     }
 

@@ -25,11 +25,7 @@
 - **状态**：已决（见页尾"已决"）
 
 ### Q5 订阅拉取在哪一层做
-- **阻塞**：M1 的"从 URL 导入"和 M3 的订阅管理 UI。
-- **背景**：v2.0 中 `aether-ir` 负责"订阅拉取"，但 facade 只有 `import_subscription(raw_content, source_url)`，没有"添加 / 刷新订阅"的方法。很多机场按 User-Agent 返回不同格式。
-- **选项**：(a) 在 Rust 控制面拉取（rustls 的 HTTP 客户端），新增 `add_subscription(url)` / `refresh_subscription(source_id)`；(b) 由 Swift / Dart 拉取后把内容交给 `import_subscription`。
-- **推荐**：(a)，这符合"壳要薄"的原则。默认 UA 需维护者确定。
-- **状态**：待决（涉及 facade API，必须由维护者决定）
+- **状态**：已决（见页尾"已决"）
 
 ### Q6 agent 在哪种环境下工作
 - **状态**：已决（见页尾"已决"）
@@ -63,3 +59,4 @@
 - **Q6（2026-12-15）**：agent 在 Windows 本机开发并运行 `[A]` 门禁；`[A-mac]` 构建（XCFramework + XcodeGen + `xcodebuild`）通过 GitHub Actions `macos` runner 验证；维护者批准在 M0 `[A-mac]`/`[H]` 待签期间并行起草并推进 M1 纯 Rust 核心计划。
 - **Q4（2026-12-16）**：维护者确认直接采用 `SPEC §5.3.4` 提议的 Smart Router 参数默认值（30s 探测周期、无流量 5min/锁屏/低电量暂停主动探测、RTT 100–1000ms、抖动 200ms、样本 < 3 时 `S_succ = 0.5`、未配置场景探测时按比例重分配 `S_target` 权重、1.5s 连接超时、连续 2 周期领先 ≥ 12 分或连续 3 次真实连接失败即时切换）。
 - **Q11（2026-12-16）**：维护者确认最低系统版本保留 iOS 16.0，Control Center 控件通过 `@available(iOS 18.0, *)` 在 iOS 18+ 上渐进提供。
+- **Q5（2026-12-16）**：维护者批准在 Rust 控制面（`aether-facade` `control-plane` 特性，纯 Rust `tokio-rustls` 轻量 HTTP/1.1 GET）拉取订阅 URL，默认 User-Agent 为 `BombX/1.0 ClashMeta/1.18`，解析 `Subscription-Userinfo` 流量/到期头（见 `docs/plans/M3.5.md`）。
