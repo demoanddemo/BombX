@@ -40,7 +40,7 @@ final class AetherViewModel: ObservableObject {
         do {
             try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
             try fm.createDirectory(at: sharedDir, withIntermediateDirectories: true)
-            self.facade = try ControlPlaneFacade.init(
+            self.facade = try ControlPlaneFacade.`init`(
                 dataDir: dataDir.path,
                 sharedDir: sharedDir.path,
                 ipcEndpoint: ipcPath
