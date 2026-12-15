@@ -11,7 +11,10 @@ pub mod outbound;
 pub mod ring;
 pub mod runtime;
 pub mod ss2022;
+pub mod transport;
+pub mod trojan;
 pub mod tun;
+pub mod vless;
 
 pub use error::EngineError;
 pub use generation::{GenerationStore, LoadedGeneration, SelectionStore, load_generation_from_dir};

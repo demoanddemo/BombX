@@ -4,11 +4,15 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
+use aether_runtime::{ProtocolConfig, RuntimeProfile};
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::EngineError;
+use crate::ss2022::Ss2022Outbound;
+use crate::trojan::TrojanOutbound;
+use crate::vless::VlessOutbound;
 
 /// Destination address for an outbound connection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -170,6 +174,62 @@ impl OutboundRegistry {
         self.outbounds.get(id).cloned()
     }
 
+    /// Builds an [`OutboundRegistry`] from a compiled [`RuntimeProfile`],
+    /// registering `DIRECT` plus all supported protocol outbounds
+    /// (SS-2022, Trojan, VLESS). Protocols not yet implemented in this
+    /// milestone are skipped so newer profiles remain forward-compatible.
+    #[must_use]
+    pub fn from_runtime_profile(profile: &RuntimeProfile) -> Self {
+        let mut reg = Self::new();
+        for node in &profile.nodes {
+            let server = match node.server.parse::<IpAddr>() {
+                Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, node.port)),
+                Err(_) => TargetAddr::Domain(node.server.clone(), node.port),
+            };
+            match &node.protocol {
+                ProtocolConfig::Shadowsocks {
+                    method, password, ..
+                } => {
+                    if let Ok(ob) = Ss2022Outbound::new(
+                        node.id.clone(),
+                        server,
+                        method,
+                        password,
+                        node.detour_node_id.clone(),
+                    ) {
+                        reg.register(Arc::new(ob));
+                    }
+                }
+                ProtocolConfig::Trojan { password } => {
+                    let tls = node.tls.clone().unwrap_or_default();
+                    let ob = TrojanOutbound::new(
+                        node.id.clone(),
+                        server,
+                        password,
+                        node.transport.clone(),
+                        tls,
+                        node.detour_node_id.clone(),
+                    );
+                    reg.register(Arc::new(ob));
+                }
+                ProtocolConfig::Vless { uuid, .. } => {
+                    if let Ok(ob) = VlessOutbound::new(
+                        node.id.clone(),
+                        server,
+                        uuid,
+                        node.transport.clone(),
+                        node.tls.clone(),
+                        node.detour_node_id.clone(),
+                    ) {
+                        reg.register(Arc::new(ob));
+                    }
+                }
+                _ => {}
+            }
+        }
+        reg
+    }
+
     /// Dials `outbound_id` toward `target`, recursively resolving any `detour_id()`
     /// chain (`A -> B -> C` dials `C` to `B.server`, then `B` to `A.server`, then `A` to `target`).
     pub async fn dial_tcp_with_detour(
@@ -228,5 +288,125 @@ impl OutboundRegistry {
         let final_stream =
             via.ok_or_else(|| EngineError::OutboundFailed("empty outbound chain".to_string()))?;
         Ok((final_stream, path_ids))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use aether_runtime::{RuntimeDnsConfig, RuntimeNode, TlsConfig, TransportConfig};
+
+    #[test]
+    fn from_runtime_profile_registers_ss2022_trojan_and_vless() {
+        // 16 bytes of 0x42 ('B') in standard base64
+        let psk_b64 = "QkJCQkJCQkJCQkJCQkJCQg==".to_string();
+        let profile = RuntimeProfile {
+            profile_id: "test-profile".into(),
+            generation: 1,
+            default_group_id: None,
+            nodes: vec![
+                RuntimeNode {
+                    id: "ss-1".into(),
+                    name: "SS2022".into(),
+                    server: "127.0.0.1".into(),
+                    port: 8388,
+                    region_tag: None,
+                    detour_node_id: None,
+                    protocol: ProtocolConfig::Shadowsocks {
+                        method: "2022-blake3-aes-128-gcm".into(),
+                        password: psk_b64,
+                        plugin: None,
+                        plugin_opts: None,
+                    },
+                    transport: TransportConfig::Tcp,
+                    tls: None,
+                    udp_enabled: true,
+                },
+                RuntimeNode {
+                    id: "tr-1".into(),
+                    name: "Trojan".into(),
+                    server: "trojan.example.com".into(),
+                    port: 443,
+                    region_tag: Some("JP".into()),
+                    detour_node_id: Some("ss-1".into()),
+                    protocol: ProtocolConfig::Trojan {
+                        password: "secret".into(),
+                    },
+                    transport: TransportConfig::Tcp,
+                    tls: Some(TlsConfig {
+                        server_name: Some("trojan.example.com".into()),
+                        ..TlsConfig::default()
+                    }),
+                    udp_enabled: true,
+                },
+                RuntimeNode {
+                    id: "vl-1".into(),
+                    name: "VLESS".into(),
+                    server: "vless.example.com".into(),
+                    port: 443,
+                    region_tag: Some("US".into()),
+                    detour_node_id: Some("tr-1".into()),
+                    protocol: ProtocolConfig::Vless {
+                        uuid: "12345678-1234-5678-9abc-def012345678".into(),
+                        flow: None,
+                        encryption: None,
+                        packet_encoding: None,
+                    },
+                    transport: TransportConfig::Ws {
+                        path: "/ws".into(),
+                        host: Some("vless.example.com".into()),
+                        headers: vec![],
+                        max_early_data: None,
+                        early_data_header_name: None,
+                    },
+                    tls: Some(TlsConfig::default()),
+                    udp_enabled: true,
+                },
+                RuntimeNode {
+                    id: "unsupported-socks".into(),
+                    name: "Socks5".into(),
+                    server: "127.0.0.1".into(),
+                    port: 1080,
+                    region_tag: None,
+                    detour_node_id: None,
+                    protocol: ProtocolConfig::Socks5 {
+                        username: None,
+                        password: None,
+                    },
+                    transport: TransportConfig::Tcp,
+                    tls: None,
+                    udp_enabled: false,
+                },
+            ],
+            groups: vec![],
+            dns: RuntimeDnsConfig::default(),
+        };
+
+        let reg = OutboundRegistry::from_runtime_profile(&profile);
+        assert!(reg.get("DIRECT").is_some());
+
+        let ss = reg.get("ss-1").unwrap();
+        assert_eq!(ss.detour_id(), None);
+        assert_eq!(
+            ss.server_addr(),
+            Some(TargetAddr::Ip("127.0.0.1:8388".parse().unwrap()))
+        );
+
+        let tr = reg.get("tr-1").unwrap();
+        assert_eq!(tr.detour_id(), Some("ss-1"));
+        assert_eq!(
+            tr.server_addr(),
+            Some(TargetAddr::Domain("trojan.example.com".into(), 443))
+        );
+
+        let vl = reg.get("vl-1").unwrap();
+        assert_eq!(vl.detour_id(), Some("tr-1"));
+        assert_eq!(
+            vl.server_addr(),
+            Some(TargetAddr::Domain("vless.example.com".into(), 443))
+        );
+
+        assert!(reg.get("unsupported-socks").is_none());
     }
 }
