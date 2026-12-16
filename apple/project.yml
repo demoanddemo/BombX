@@ -53,6 +53,7 @@ targets:
               - bombx
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: "Scan QR codes to import network configurations."
+        NSLocalNetworkUsageDescription: "Fetch subscriptions and connect to proxy servers, routers and the Wi-Fi dashboard on your local network."
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
