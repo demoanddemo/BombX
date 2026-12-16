@@ -26,6 +26,8 @@ mod dns_tool;
 #[cfg(feature = "control-plane")]
 mod sub_fetch;
 #[cfg(feature = "control-plane")]
+mod unlock_check;
+#[cfg(feature = "control-plane")]
 mod wifi_upload;
 
 // ---------------------------------------------------------------------------
@@ -254,6 +256,37 @@ pub struct SubscriptionImportOptions {
     pub allow_insecure: Option<bool>,
     pub udp_relay: Option<bool>,
     pub tcp_fast_open: Option<bool>,
+}
+
+/// Single AI / Streaming service unlock test result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnlockServiceResult {
+    pub service: String,
+    /// `"unlocked"`, `"limited"`, `"blocked"`, or `"error"`.
+    pub status: String,
+    pub region: String,
+    pub detail: String,
+    pub latency_ms: u32,
+}
+
+/// Aggregated Exit IP & AI/Streaming unlock intelligence report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnlockCheckReport {
+    pub exit_ip: String,
+    pub country_code: String,
+    pub colo: String,
+    pub exit_latency_ms: u32,
+    pub services: Vec<UnlockServiceResult>,
+}
+
+/// Real edge HTTPS download throughput speedtest result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeedtestResult {
+    pub download_mbps: f64,
+    pub bytes_transferred: u64,
+    pub ttfb_ms: u32,
+    pub elapsed_ms: u32,
+    pub server_name: String,
 }
 
 /// Which list inside the source document a warning refers to.
@@ -4693,6 +4726,16 @@ impl ControlPlaneFacade {
             }
         }
         Ok(ok_count)
+    }
+
+    /// Runs concurrent Exit IP + AI & Streaming unlock checks (ChatGPT, Claude, Gemini, Netflix, YouTube, Disney+).
+    pub fn run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError> {
+        unlock_check::run_unlock_check()
+    }
+
+    /// Runs a real bounded 5 MB HTTPS download throughput speedtest against Cloudflare Global Edge.
+    pub fn run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError> {
+        unlock_check::run_throughput_speedtest()
     }
 }
 

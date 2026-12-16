@@ -77,6 +77,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_probe_method(&self) -> Result<String, AetherError>`
 - `set_probe_method(&self, method: String) -> Result<(), AetherError>`
 - `refresh_all_subscriptions(&self) -> Result<u32, AetherError>`
+- `run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError>`
+- `run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -112,6 +114,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `ModuleView` | `id: String`, `name: String`, `description: String`, `source_url: Option<String>`, `enabled: bool`, `updated_at_ms: u64` |
 | struct | `ConfigFileView` | `profile_id: String`, `name: String`, `size_bytes: u64`, `updated_at_ms: u64`, `is_active: bool`, `is_default: bool` |
 | struct | `SubscriptionImportOptions` | `url: String`, `name: Option<String>`, `user_agent: Option<String>`, `max_nodes: Option<u32>`, `filter_pattern: Option<String>`, `allow_insecure: Option<bool>`, `udp_relay: Option<bool>`, `tcp_fast_open: Option<bool>` |
+| struct | `UnlockServiceResult` | `service: String`, `status: String`, `region: String`, `detail: String`, `latency_ms: u32` |
+| struct | `UnlockCheckReport` | `exit_ip: String`, `country_code: String`, `colo: String`, `exit_latency_ms: u32`, `services: Vec<UnlockServiceResult>` |
+| struct | `SpeedtestResult` | `download_mbps: f64`, `bytes_transferred: u64`, `ttfb_ms: u32`, `elapsed_ms: u32`, `server_name: String` |
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |

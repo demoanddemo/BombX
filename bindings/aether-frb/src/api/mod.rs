@@ -4,8 +4,9 @@ use aether_facade::{
     AetherError, CompileSummary, ConfigFileView, ConnectionSummary, ControlPlaneFacade,
     DailyTrafficView, DnsLookupResult, GroupView, HostMappingView, ImportReport, LocalProxyConfig,
     MemoryPressureLevel, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
-    RuleAction, RuleMatchKind, RuleTestResult, RuleView, SubscriptionImportOptions,
-    SubscriptionView, TelemetryEvent, TelemetrySink, TrafficTick,
+    RuleAction, RuleMatchKind, RuleTestResult, RuleView, SpeedtestResult,
+    SubscriptionImportOptions, SubscriptionView, TelemetryEvent, TelemetrySink, TrafficTick,
+    UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -306,6 +307,14 @@ impl FrbControlPlane {
         raw_content: String,
     ) -> Result<CompileSummary, AetherError> {
         self.inner.save_config_raw_content(profile_id, raw_content)
+    }
+
+    pub fn run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError> {
+        self.inner.run_unlock_check()
+    }
+
+    pub fn run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError> {
+        self.inner.run_throughput_speedtest()
     }
 }
 

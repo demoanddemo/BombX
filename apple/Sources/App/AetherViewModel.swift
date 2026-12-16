@@ -47,6 +47,10 @@ final class AetherViewModel: ObservableObject {
     @Published var backupMessage: String? = nil
     @Published var connectedSince: Date? = nil
     @Published var smartBanner: String? = nil
+    @Published var unlockReport: UnlockCheckReport? = nil
+    @Published var isCheckingUnlock: Bool = false
+    @Published var speedtestResult: SpeedtestResult? = nil
+    @Published var isRunningSpeedtest: Bool = false
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -810,6 +814,46 @@ final class AetherViewModel: ObservableObject {
         deleteAllNodes()
         resetDefaultConfig()
         self.backupMessage = "已重置为默认配置"
+    }
+
+    func runUnlockCheck() {
+        guard let facade, !isCheckingUnlock else { return }
+        self.isCheckingUnlock = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try facade.runUnlockCheck() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isCheckingUnlock = false
+                switch result {
+                case .success(let report):
+                    self.unlockReport = report
+                    self.lastError = nil
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func runThroughputSpeedtest() {
+        guard let facade, !isRunningSpeedtest else { return }
+        self.isRunningSpeedtest = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try facade.runThroughputSpeedtest() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRunningSpeedtest = false
+                switch result {
+                case .success(let res):
+                    self.speedtestResult = res
+                    self.lastError = nil
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
     }
 
     func toggleTunnel() {

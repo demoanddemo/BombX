@@ -200,6 +200,23 @@ struct HomeDashboardView: View {
                                 .clipShape(Capsule())
                         }
                     }
+
+                    NavigationLink {
+                        NetworkLabView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("网络实验室", systemImage: "flask.fill")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("解锁检测 • 真测速")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.purple)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.purple.opacity(0.12))
+                                .clipShape(Capsule())
+                        }
+                    }
                 }
 
                 // Smart Auto-Select result banner

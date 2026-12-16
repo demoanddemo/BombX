@@ -447,6 +447,69 @@ impl From<SubscriptionImportOptions> for aether_facade::SubscriptionImportOption
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UnlockServiceResult {
+    pub service: String,
+    pub status: String,
+    pub region: String,
+    pub detail: String,
+    pub latency_ms: u32,
+}
+
+impl From<aether_facade::UnlockServiceResult> for UnlockServiceResult {
+    fn from(v: aether_facade::UnlockServiceResult) -> Self {
+        Self {
+            service: v.service,
+            status: v.status,
+            region: v.region,
+            detail: v.detail,
+            latency_ms: v.latency_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UnlockCheckReport {
+    pub exit_ip: String,
+    pub country_code: String,
+    pub colo: String,
+    pub exit_latency_ms: u32,
+    pub services: Vec<UnlockServiceResult>,
+}
+
+impl From<aether_facade::UnlockCheckReport> for UnlockCheckReport {
+    fn from(v: aether_facade::UnlockCheckReport) -> Self {
+        Self {
+            exit_ip: v.exit_ip,
+            country_code: v.country_code,
+            colo: v.colo,
+            exit_latency_ms: v.exit_latency_ms,
+            services: v.services.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SpeedtestResult {
+    pub download_mbps: f64,
+    pub bytes_transferred: u64,
+    pub ttfb_ms: u32,
+    pub elapsed_ms: u32,
+    pub server_name: String,
+}
+
+impl From<aether_facade::SpeedtestResult> for SpeedtestResult {
+    fn from(v: aether_facade::SpeedtestResult) -> Self {
+        Self {
+            download_mbps: v.download_mbps,
+            bytes_transferred: v.bytes_transferred,
+            ttfb_ms: v.ttfb_ms,
+            elapsed_ms: v.elapsed_ms,
+            server_name: v.server_name,
+        }
+    }
+}
+
 impl From<aether_facade::ModuleView> for ModuleView {
     fn from(v: aether_facade::ModuleView) -> Self {
         Self {
@@ -1201,6 +1264,20 @@ impl ControlPlaneFacade {
     ) -> Result<CompileSummary, AetherError> {
         self.inner
             .save_config_raw_content(profile_id, raw_content)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError> {
+        self.inner
+            .run_unlock_check()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError> {
+        self.inner
+            .run_throughput_speedtest()
             .map(Into::into)
             .map_err(Into::into)
     }
