@@ -57,6 +57,8 @@
 - Owner (M4.7): copy `docs/plans/M4.7/gate_proposal.sh` into `scripts/gates/m4_7.sh`; run `interop_m47` on a Docker host (or with local `sing-box` / `xray` binaries via `AETHER_INTEROP_SINGBOX_BIN` / `AETHER_INTEROP_XRAY_BIN`); run the two `[H]` checks (real gRPC + H2 node on iPhone; 20 gRPC nodes × 50 streams memory), sign.
 - Next milestone per `docs/MILESTONES.md` after sign-offs.
 - Owner (M4.6): copy `docs/plans/M4.6/gate_proposal.sh` into `scripts/gates/m4_6.sh`, run the two `[H]` checks, sign.
+- Owner: review ADR-0014 (REALITY X25519MLKEM768, Proposed).
+- Possible follow-up: Fake-IP range collides with an upstream soft router's 198.18.0.0/15 fake IPs.
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
@@ -73,6 +75,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — iPhone 13 Pro Max over LAN against a local sing-box (Mac mini): gRPC / H2 / HTTPUpgrade / REALITY+gRPC nodes all carried real traffic with zero server errors; added `NSLocalNetworkUsageDescription` (`cdd6199`, LAN subscription fetch was blocked without it). Not covered: Network Lab speed test traffic never reached the test server, no tunnel memory reading (left for the owner's `[H]`). Seen: router-issued fake IPs (owner's soft-router transparent gateway, 198.18.0.0/15) overlap the tunnel's own Fake-IP range. Test servers stopped. Rust unchanged since the last `baseline.sh` PASS.
 - 2026-12-17 — Ran `interop_m47` against local Homebrew sing-box / xray (2/2 PASS); fixed REALITY for current servers (X25519MLKEM768, ADR-0014 Proposed); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T7 (feature isolation PASS; gate proposal self-test INCOMPLETE with only the Docker interop skipped); M4.7 code complete.
 - 2026-12-17 — Completed M4.7 T6 (transport parsing in all four formats + exporters); `baseline.sh` 11/11 PASS (exit 0).
