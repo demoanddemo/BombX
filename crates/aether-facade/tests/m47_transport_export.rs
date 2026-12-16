@@ -5,6 +5,9 @@
 #![cfg(feature = "control-plane")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+/// macOS clocks have µs resolution: parallel tests can share `nanos`.
+static NEXT_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,8 +27,11 @@ fn facade_with(rel: &str) -> ControlPlaneFacade {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let base =
-        std::env::temp_dir().join(format!("aether-m47-export-{}-{nanos}", std::process::id()));
+    let base = std::env::temp_dir().join(format!(
+        "aether-m47-export-{}-{nanos}-{}",
+        std::process::id(),
+        NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let facade = ControlPlaneFacade::init(
         base.join("data").to_string_lossy().to_string(),
         base.join("shared").to_string_lossy().to_string(),

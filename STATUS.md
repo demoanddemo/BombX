@@ -4,13 +4,15 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade**（`docs/plans/M4.7.md`, Approved 2026-12-17）, started 2026-12-17 on the owner's explicit go ("开始吧") before M4.6 sign-off. **M4.7 code complete (T1–T7)**, awaiting gate copy, a Docker interop run, and `[H]`. M4.6 code complete, awaiting gate copy + `[H]`
-- **Task**: After M4.7 T7 — installed official `sing-box 1.14.9` / `xray 26.11.9` via Homebrew (owner OK'd "可以") and ran `interop_m47` locally: 2/2 PASS (sing-box VLESS/VMess/Trojan × gRPC/H2/HTTPUpgrade incl. UDP; xray VLESS gRPC, VLESS REALITY gRPC, Trojan HTTPUpgrade). Found and fixed a pre-existing REALITY bug: current REALITY servers require an `X25519MLKEM768` key share, ours sent only X25519, so every new REALITY node failed. Added `ml-kem 0.3.8` (provisional, **ADR-0014 Proposed**), hybrid share in all uTLS fingerprints, hybrid ServerHello key schedule; test `utls_fingerprint` +1. xray test config now allows its echo ports (xray ≥ 26.5 blocks private destinations by default).
+- **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade** — `scripts/gates/m4_7.sh` **PASS (exit 0)**; awaiting owner `[H]` sign-off. **M4.6** — `scripts/gates/m4_6.sh` INCOMPLETE (exit 2; only fuzz + reference-HW bench skipped); awaiting `[H]`. Gates copied into `scripts/gates/` by the owner 2026-12-17
+- **Task**: Ran the owner-copied gates. `m4_7.sh` first failed on `tests workspace`: flaky `database is locked` in `m46_complex_import` because macOS `SystemTime` has µs resolution and parallel tests built the same temp dir; fixed with a per-process counter in my four facade tests (`m46_complex_import`, `m46_complex_rules_e2e`, `m46_geo_rules`, `m47_transport_export`), 5/5 clean reruns, then `m4_7.sh` PASS (19/19, interop with local Homebrew sing-box / xray). Older facade tests use the same `nanos`-only pattern (`m35`, `m36`, `m45`, `m4_e2ee_sync`, `prd_p1_p4_e2e`, `s1_modules_config_wifi`) and could flake the same way.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/m4_7.sh` (with `AETHER_INTEROP_SINGBOX_BIN` / `AETHER_INTEROP_XRAY_BIN`) | 0 | `RESULT: PASS` (19/19 incl. interop_m47) |
+| 2026-12-17 | `scripts/gates/m4_6.sh` | 2 | `RESULT: INCOMPLETE (2 skipped) — not a pass` (all 19 runnable `[A]` PASS; SKIP fuzz + bench budget, Q3/Q14) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after ADR-0014 accepted; comment-only change) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after REALITY X25519MLKEM768 fix) |
 | 2026-12-17 | `cargo test -p aether-engine --test interop_m47 -- --ignored` (local Homebrew `sing-box` / `xray`) | 0 | 2/2 PASS |
@@ -55,11 +57,11 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Owner (M4.7): copy `docs/plans/M4.7/gate_proposal.sh` into `scripts/gates/m4_7.sh`; run `interop_m47` on a Docker host (or with local `sing-box` / `xray` binaries via `AETHER_INTEROP_SINGBOX_BIN` / `AETHER_INTEROP_XRAY_BIN`); run the two `[H]` checks (real gRPC + H2 node on iPhone; 20 gRPC nodes × 50 streams memory), sign.
+- Owner (M4.7): the two `[H]` checks (gRPC / H2 on iPhone incl. speed test; 20 gRPC nodes × 50 streams memory), sign. Gate runs `interop_m47` with `AETHER_INTEROP_SINGBOX_BIN=/opt/homebrew/bin/sing-box AETHER_INTEROP_XRAY_BIN=/opt/homebrew/bin/xray`.
 - Next milestone per `docs/MILESTONES.md` after sign-offs.
-- Owner (M4.6): copy `docs/plans/M4.6/gate_proposal.sh` into `scripts/gates/m4_6.sh`, run the two `[H]` checks, sign.
+- Owner (M4.6): run the two `[H]` checks, sign.
 - Possible follow-up: Fake-IP range collides with an upstream soft router's 198.18.0.0/15 fake IPs.
-- Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
+- Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
@@ -74,6 +76,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Owner copied the M4.6 / M4.7 gates into `scripts/gates/`; fixed a µs-clock temp-dir collision in four facade tests; `m4_7.sh` PASS (exit 0), `m4_6.sh` INCOMPLETE (exit 2, skips only).
 - 2026-12-17 — Owner said "同意": ADR-0014 Accepted. M4.7 gate proposal now also runs `interop_m47` with local `AETHER_INTEROP_*_BIN` binaries. Copying the gate proposals into protected `scripts/gates/` was refused by the session's permission check; waiting for the owner's explicit go or their own copy.
 - 2026-12-17 — iPhone 13 Pro Max over LAN against a local sing-box (Mac mini): gRPC / H2 / HTTPUpgrade / REALITY+gRPC nodes all carried real traffic with zero server errors; added `NSLocalNetworkUsageDescription` (`cdd6199`, LAN subscription fetch was blocked without it). Not covered: Network Lab speed test traffic never reached the test server, no tunnel memory reading (left for the owner's `[H]`). Seen: router-issued fake IPs (owner's soft-router transparent gateway, 198.18.0.0/15) overlap the tunnel's own Fake-IP range. Test servers stopped. Rust unchanged since the last `baseline.sh` PASS.
 - 2026-12-17 — Ran `interop_m47` against local Homebrew sing-box / xray (2/2 PASS); fixed REALITY for current servers (X25519MLKEM768, ADR-0014 Proposed); `baseline.sh` 11/11 PASS (exit 0).
