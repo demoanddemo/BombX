@@ -34,7 +34,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
     let mut group_lines: Vec<&str> = Vec::new();
     let mut rule_lines: Vec<&str> = Vec::new();
     let mut general_lines: Vec<&str> = Vec::new();
-    let mut saw_proxy_section = false;
+    let mut saw_known_section = false;
 
     for raw_line in input.lines() {
         let line = raw_line.trim();
@@ -52,13 +52,22 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
                 .trim()
                 .to_ascii_lowercase();
             section = match name.as_str() {
-                "general" => Section::General,
+                "general" => {
+                    saw_known_section = true;
+                    Section::General
+                }
                 "proxy" => {
-                    saw_proxy_section = true;
+                    saw_known_section = true;
                     Section::Proxy
                 }
-                "proxy group" => Section::ProxyGroup,
-                "rule" => Section::Rule,
+                "proxy group" => {
+                    saw_known_section = true;
+                    Section::ProxyGroup
+                }
+                "rule" => {
+                    saw_known_section = true;
+                    Section::Rule
+                }
                 _ => Section::Other,
             };
             continue;
@@ -73,9 +82,9 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
         }
     }
 
-    if !saw_proxy_section {
+    if !saw_known_section {
         return Err(IrError::ParseFailed(
-            "Shadowrocket .conf missing [Proxy] section".to_string(),
+            "Shadowrocket .conf missing [General]/[Proxy]/[Rule] section".to_string(),
         ));
     }
 

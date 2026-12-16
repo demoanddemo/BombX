@@ -481,6 +481,8 @@ mod control_plane_impl {
         pub profiles: HashMap<String, ProfileIR>,
         pub subscription_views: HashMap<String, SubscriptionView>,
         pub active_profile_id: Option<String>,
+        /// Active Shadowrocket `.conf` rules file ID (decoupled from node subscriptions).
+        pub active_config_id: Option<String>,
         pub routing_mode: RoutingMode,
         pub node_rtts: HashMap<String, u32>,
         pub rule_sets: HashMap<String, Vec<SourceRule>>,
@@ -580,6 +582,9 @@ mod control_plane_impl {
         let saved_active = store
             .get_setting("active_profile_id")
             .map_err(map_storage_err)?;
+        let saved_active_config = store
+            .get_setting("active_config_id")
+            .map_err(map_storage_err)?;
         let subs = store.list_subscriptions().map_err(map_storage_err)?;
         for sub in subs {
             if let Some(num) = sub
@@ -619,12 +624,37 @@ mod control_plane_impl {
                 .subscription_views
                 .insert(sub.profile_id.clone(), view);
         }
+        if let Some(cfg_id) = saved_active_config
+            && state.profiles.contains_key(&cfg_id)
+        {
+            state.active_config_id = Some(cfg_id);
+        }
+        // Self-heal: prefer a profile that actually contains proxy nodes for `active_profile_id`.
+        let first_node_profile = state
+            .profiles
+            .iter()
+            .find(|(_, p)| !p.nodes.is_empty())
+            .map(|(id, _)| id.clone());
         if let Some(active) = saved_active
             && state.profiles.contains_key(&active)
         {
-            state.active_profile_id = Some(active);
+            let active_has_nodes = state
+                .profiles
+                .get(&active)
+                .is_some_and(|p| !p.nodes.is_empty());
+            if active_has_nodes || first_node_profile.is_none() {
+                state.active_profile_id = Some(active);
+            } else {
+                // Previously saved active profile was a rules-only `.conf`; preserve it as
+                // `active_config_id` and restore the node subscription as `active_profile_id`.
+                if state.active_config_id.is_none() {
+                    state.active_config_id = Some(active);
+                }
+                state.active_profile_id = first_node_profile;
+            }
         } else {
-            state.active_profile_id = state.profiles.keys().next().cloned();
+            state.active_profile_id =
+                first_node_profile.or_else(|| state.profiles.keys().next().cloned());
         }
         Ok(())
     }
@@ -708,6 +738,14 @@ mod control_plane_impl {
             })
             .collect();
 
+        let is_rules_only_conf =
+            outcome.profile.nodes.is_empty() && !outcome.profile.rules.is_empty();
+        let has_existing_node_profile = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id))
+            .is_some_and(|p| !p.nodes.is_empty());
+
         state.profiles.insert(profile_id.clone(), outcome.profile);
         state.subscription_views.insert(
             profile_id.clone(),
@@ -723,7 +761,17 @@ mod control_plane_impl {
                 expire_unix: None,
             },
         );
-        state.active_profile_id = Some(profile_id.clone());
+        if is_rules_only_conf {
+            state.active_config_id = Some(profile_id.clone());
+            if let Some(store) = &state.storage {
+                let _ = store.set_setting("active_config_id", &profile_id);
+            }
+            if !has_existing_node_profile {
+                state.active_profile_id = Some(profile_id.clone());
+            }
+        } else {
+            state.active_profile_id = Some(profile_id.clone());
+        }
 
         Ok(ImportReport {
             profile_id,
@@ -885,13 +933,33 @@ mod control_plane_impl {
         ipc_endpoint: &str,
         profile_id: &str,
     ) -> Result<CompileSummary, AetherError> {
-        let Some(profile) = state.profiles.get(profile_id).cloned() else {
+        let Some(mut profile) = state.profiles.get(profile_id).cloned() else {
             return Err(AetherError::new(
                 ErrorCode::InvalidArgument,
                 format!("profile '{profile_id}' not found"),
                 false,
             ));
         };
+
+        let orig_has_nodes = !profile.nodes.is_empty();
+        // Shadowrocket architecture: if the target profile is a rules-only `.conf` (0 nodes),
+        // merge nodes & proxy groups from the user's active node subscription so proxying
+        // never silently drops to DIRECT.
+        if profile.nodes.is_empty() {
+            let donor = state
+                .active_profile_id
+                .as_deref()
+                .and_then(|id| state.profiles.get(id))
+                .filter(|p| !p.nodes.is_empty())
+                .or_else(|| state.profiles.values().find(|p| !p.nodes.is_empty()));
+            if let Some(donor) = donor {
+                profile.nodes = donor.nodes.clone();
+                if profile.groups.is_empty() {
+                    profile.groups = donor.groups.clone();
+                }
+            }
+        }
+        ensure_default_group(&mut profile);
 
         let start = Instant::now();
         let disk_max = scan_max_generation(shared_dir);
@@ -914,7 +982,8 @@ mod control_plane_impl {
                 }]
             }
             RoutingMode::Rule => {
-                // Prepend user override rules from SQLite ahead of subscription rules (SPEC §5.2 & §5.8).
+                // Prepend user override rules & enabled modules ahead of active `.conf` rules
+                // and subscription rules (SPEC §5.2 & §5.8).
                 let mut rules = Vec::new();
                 if let Some(store) = &state.storage {
                     let overrides = store.list_user_override_rules().map_err(map_storage_err)?;
@@ -924,6 +993,12 @@ mod control_plane_impl {
                         }
                     }
                     rules.extend(collect_enabled_module_rules(store)?);
+                }
+                if let Some(cfg_id) = state.active_config_id.as_deref()
+                    && cfg_id != profile_id
+                    && let Some(cfg_profile) = state.profiles.get(cfg_id)
+                {
+                    rules.extend(cfg_profile.rules.iter().map(ir_rule_to_source));
                 }
                 rules.extend(profile.rules.iter().map(ir_rule_to_source));
                 let has_final = rules.iter().any(|r| matches!(r, SourceRule::Final { .. }));
@@ -956,7 +1031,9 @@ mod control_plane_impl {
         )?;
 
         state.next_generation = generation;
-        state.active_profile_id = Some(profile_id.to_string());
+        if orig_has_nodes || state.active_profile_id.is_none() {
+            state.active_profile_id = Some(profile_id.to_string());
+        }
 
         // Best-effort notify running data plane to hot-reload (SPEC §5.7).
         let _ = send_ipc_oneshot(
@@ -2075,7 +2152,12 @@ mod control_plane_impl {
                 });
             }
         }
-        if let Some(pid) = state.active_profile_id.as_deref()
+        let rules_profile_id = state
+            .active_config_id
+            .as_deref()
+            .filter(|id| state.profiles.get(*id).is_some_and(|p| !p.rules.is_empty()))
+            .or(state.active_profile_id.as_deref());
+        if let Some(pid) = rules_profile_id
             && let Some(profile) = state.profiles.get(pid)
         {
             for (idx, rule) in profile.rules.iter().take(500).enumerate() {
@@ -2294,6 +2376,12 @@ mod control_plane_impl {
             }
             source_rules.extend(collect_enabled_module_rules(store)?);
         }
+        if let Some(cfg_id) = state.active_config_id.as_deref()
+            && Some(cfg_id) != state.active_profile_id.as_deref()
+            && let Some(cfg_profile) = state.profiles.get(cfg_id)
+        {
+            source_rules.extend(cfg_profile.rules.iter().map(ir_rule_to_source));
+        }
         if let Some(pid) = state.active_profile_id.as_deref()
             && let Some(profile) = state.profiles.get(pid)
         {
@@ -2301,9 +2389,12 @@ mod control_plane_impl {
         }
 
         for (idx, rule) in source_rules.iter().enumerate() {
-            if let Some((matched_rule, action)) =
+            if let Some((matched_rule, mut action)) =
                 domain_matches_source_rule(&host, rule, &state.rule_sets)
             {
+                if action.eq_ignore_ascii_case("PROXY") && default_group == "DIRECT" {
+                    action = "DIRECT".to_string();
+                }
                 return Ok(RuleTestResult {
                     domain: host,
                     matched_rule,
@@ -2822,7 +2913,10 @@ mod control_plane_impl {
         let default_id = store
             .get_setting("default_profile_id")
             .map_err(map_storage_err)?;
-        let active_id = state.active_profile_id.as_deref();
+        let active_id = state
+            .active_config_id
+            .as_deref()
+            .or(state.active_profile_id.as_deref());
         let subs = store.list_subscriptions().map_err(map_storage_err)?;
         Ok(subs
             .into_iter()
@@ -2866,12 +2960,52 @@ mod control_plane_impl {
                 .profiles
                 .insert(profile_id.to_string(), outcome.profile);
         }
-        if let Some(store) = &state.storage {
-            store
-                .set_setting("active_profile_id", profile_id)
-                .map_err(map_storage_err)?;
+
+        let target_has_nodes = state
+            .profiles
+            .get(profile_id)
+            .is_some_and(|p| !p.nodes.is_empty());
+
+        if target_has_nodes {
+            state.active_profile_id = Some(profile_id.to_string());
+            if state
+                .profiles
+                .get(profile_id)
+                .is_some_and(|p| !p.rules.is_empty())
+            {
+                state.active_config_id = Some(profile_id.to_string());
+                if let Some(store) = &state.storage {
+                    let _ = store.set_setting("active_config_id", profile_id);
+                }
+            }
+            if let Some(store) = &state.storage {
+                store
+                    .set_setting("active_profile_id", profile_id)
+                    .map_err(map_storage_err)?;
+            }
+            compile_and_activate(state, shared_dir, ipc_endpoint, profile_id)
+        } else {
+            // Rules-only `.conf` file: activate its rules without wiping out the user's node profile.
+            state.active_config_id = Some(profile_id.to_string());
+            if let Some(store) = &state.storage {
+                store
+                    .set_setting("active_config_id", profile_id)
+                    .map_err(map_storage_err)?;
+            }
+            let compile_target = state
+                .active_profile_id
+                .clone()
+                .filter(|id| state.profiles.get(id).is_some_and(|p| !p.nodes.is_empty()))
+                .or_else(|| {
+                    state
+                        .profiles
+                        .iter()
+                        .find(|(_, p)| !p.nodes.is_empty())
+                        .map(|(id, _)| id.clone())
+                })
+                .unwrap_or_else(|| profile_id.to_string());
+            compile_and_activate(state, shared_dir, ipc_endpoint, &compile_target)
         }
-        compile_and_activate(state, shared_dir, ipc_endpoint, profile_id)
     }
 
     pub fn get_config_raw_content(
@@ -2903,34 +3037,15 @@ mod control_plane_impl {
         shared_dir: &str,
         ipc_endpoint: &str,
     ) -> Result<ConfigFileView, AetherError> {
-        // Compliant default.conf template (SPEC §6.1: zero bundled proxy nodes).
-        let default_conf = "[General]\nbypass-system = true\nskip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local\ndns-server = 223.5.5.5, 1.1.1.1\n\n[Rule]\nDOMAIN-SUFFIX,cn,DIRECT\nIP-CIDR,192.168.0.0/16,DIRECT,no-resolve\nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve\nIP-CIDR,172.16.0.0/12,DIRECT,no-resolve\nIP-CIDR,127.0.0.0/8,DIRECT,no-resolve\nFINAL,DIRECT\n";
+        // Compliant Shadowrocket-style default.conf template (SPEC §6.1: zero bundled proxy nodes).
+        // Routes LAN & common CN/Apple domains DIRECT and everything else via PROXY.
+        let default_conf = "[General]\nbypass-system = true\nskip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local\ndns-server = 223.5.5.5, 119.29.29.29, 1.1.1.1, 8.8.8.8\n\n[Rule]\nDOMAIN-SUFFIX,cn,DIRECT\nDOMAIN-SUFFIX,baidu.com,DIRECT\nDOMAIN-SUFFIX,qq.com,DIRECT\nDOMAIN-SUFFIX,weixin.qq.com,DIRECT\nDOMAIN-SUFFIX,taobao.com,DIRECT\nDOMAIN-SUFFIX,jd.com,DIRECT\nDOMAIN-SUFFIX,bilibili.com,DIRECT\nDOMAIN-SUFFIX,zhihu.com,DIRECT\nDOMAIN-SUFFIX,douyin.com,DIRECT\nDOMAIN-SUFFIX,163.com,DIRECT\nDOMAIN-SUFFIX,aliyun.com,DIRECT\nDOMAIN-SUFFIX,apple.com,DIRECT\nDOMAIN-SUFFIX,icloud.com,DIRECT\nIP-CIDR,192.168.0.0/16,DIRECT,no-resolve\nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve\nIP-CIDR,172.16.0.0/12,DIRECT,no-resolve\nIP-CIDR,127.0.0.0/8,DIRECT,no-resolve\nFINAL,PROXY\n";
         let profile_id = "default-conf".to_string();
         let updated_at_ms = now_ms();
 
-        let profile = ProfileIR {
-            profile_id: profile_id.clone(),
-            rules: vec![
-                IrRule::DomainSuffix {
-                    suffix: "cn".to_string(),
-                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
-                },
-                IrRule::IpCidr {
-                    cidr: "192.168.0.0/16".to_string(),
-                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
-                    no_resolve: true,
-                },
-                IrRule::IpCidr {
-                    cidr: "10.0.0.0/8".to_string(),
-                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
-                    no_resolve: true,
-                },
-                IrRule::Final {
-                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
-                },
-            ],
-            ..Default::default()
-        };
+        let mut outcome = parse_subscription(default_conf).map_err(map_ir_err)?;
+        outcome.profile.profile_id = profile_id.clone();
+        let profile = outcome.profile;
 
         if let Some(store) = &state.storage {
             let stored = StoredSubscription {
@@ -2953,26 +3068,27 @@ mod control_plane_impl {
                 .set_setting("default_profile_id", &profile_id)
                 .map_err(map_storage_err)?;
             store
-                .set_setting("active_profile_id", &profile_id)
+                .set_setting("active_config_id", &profile_id)
                 .map_err(map_storage_err)?;
         }
 
         state.profiles.insert(profile_id.clone(), profile);
-        state.subscription_views.insert(
-            profile_id.clone(),
-            SubscriptionView {
-                profile_id: profile_id.clone(),
-                name: "default.conf".to_string(),
-                source_url: None,
-                node_count: 0,
-                updated_at_ms: updated_at_ms.max(0) as u64,
-                upload_bytes: None,
-                download_bytes: None,
-                total_bytes: None,
-                expire_unix: None,
-            },
-        );
-        let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
+        state.active_config_id = Some(profile_id.clone());
+
+        // Preserve the user's node subscription if one exists; never wipe out active proxy nodes!
+        let compile_target = state
+            .active_profile_id
+            .clone()
+            .filter(|id| state.profiles.get(id).is_some_and(|p| !p.nodes.is_empty()))
+            .or_else(|| {
+                state
+                    .profiles
+                    .iter()
+                    .find(|(_, p)| !p.nodes.is_empty())
+                    .map(|(id, _)| id.clone())
+            })
+            .unwrap_or_else(|| profile_id.clone());
+        let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &compile_target)?;
 
         Ok(ConfigFileView {
             profile_id,

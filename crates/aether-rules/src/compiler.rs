@@ -347,13 +347,23 @@ struct CollectCtx<'a> {
 impl<'a> CollectCtx<'a> {
     fn resolve_target(&mut self, rule_index: u32, target: &str) -> Option<u32> {
         let trimmed = target.trim();
-        let action = match trimmed.to_ascii_uppercase().as_str() {
+        let upper = trimmed.to_ascii_uppercase();
+        let action = match upper.as_str() {
             "DIRECT" => Action::Direct,
             "REJECT" | "BLOCK" => Action::Reject,
             "REJECT-DROP" => Action::RejectDrop,
             _ => {
                 if let Some(&gidx) = self.group_index.get(trimmed) {
                     Action::ProxyGroup(gidx)
+                } else if let Some((_, &gidx)) = self
+                    .group_index
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(trimmed))
+                {
+                    Action::ProxyGroup(gidx)
+                } else if upper == "PROXY" && !self.opts.groups.is_empty() {
+                    // Shadowrocket `.conf` rules use `PROXY` as the built-in primary proxy target.
+                    Action::ProxyGroup(0)
                 } else {
                     self.warnings.push(CompileWarning {
                         rule_index,

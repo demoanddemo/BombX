@@ -106,8 +106,11 @@ final class AetherViewModel: ObservableObject {
             self.configFiles = try facade.listConfigFiles()
             self.modules = try facade.listModules()
             self.probeMethod = try facade.getProbeMethod()
-            if self.activeProfileId == nil {
-                self.activeProfileId = self.subscriptions.first?.profileId
+            if self.activeProfileId == nil
+                || !self.subscriptions.contains(where: { $0.profileId == self.activeProfileId && $0.nodeCount > 0 })
+            {
+                self.activeProfileId = self.subscriptions.first(where: { $0.nodeCount > 0 })?.profileId
+                    ?? self.subscriptions.first?.profileId
             }
         } catch {
             self.lastError = describeError(error)
@@ -512,7 +515,9 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return }
         do {
             let _ = try facade.activateConfigFile(profileId: profileId)
-            self.activeProfileId = profileId
+            if self.subscriptions.contains(where: { $0.profileId == profileId && $0.nodeCount > 0 }) {
+                self.activeProfileId = profileId
+            }
             self.lastError = nil
             refreshViews()
         } catch {
@@ -734,6 +739,15 @@ final class AetherViewModel: ObservableObject {
                 self.isConnected = false
                 self.statusText = "Disconnected"
             } else {
+                // Ensure the latest merged nodes + active .conf rules + routing mode are
+                // published to shared/current before starting PacketTunnel.
+                if let facade,
+                   let pid = self.activeProfileId
+                       ?? self.subscriptions.first(where: { $0.nodeCount > 0 })?.profileId
+                       ?? self.subscriptions.first?.profileId
+                {
+                    let _ = try? facade.compileAndActivate(profileId: pid)
+                }
                 do {
                     try mgr.connection.startVPNTunnel()
                     self.isConnected = true

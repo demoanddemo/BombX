@@ -95,6 +95,52 @@ fn s1_config_files_modules_and_wifi_upload_e2e() {
     assert!(facade.list_config_files().unwrap().len() >= 2);
     assert_eq!(facade.list_nodes(None).unwrap().len(), 1);
 
+    // 4. Shadowrocket Config vs Nodes separation regression test:
+    // Activating default.conf or a rules-only Shadowrocket `.conf` (no [Proxy] section)
+    // MUST preserve the user's proxy nodes and compile `FINAL,PROXY` to ProxyGroup(0).
+    let def2 = facade.reset_default_config().unwrap();
+    assert!(def2.is_active);
+    assert_eq!(
+        facade.list_nodes(None).unwrap().len(),
+        1,
+        "reset_default_config must NOT wipe out user's proxy nodes"
+    );
+    let tw = facade.test_domain_rule("twitter.com".into()).unwrap();
+    assert_eq!(tw.action.to_ascii_uppercase(), "PROXY");
+    let cn = facade.test_domain_rule("baidu.com".into()).unwrap();
+    assert_eq!(cn.action, "DIRECT");
+
+    // Import a rules-only Shadowrocket `.conf` without [Proxy] section
+    let sr_rules_only = "[General]\nbypass-system = true\n\n[Rule]\nDOMAIN-SUFFIX,openai.com,PROXY\nDOMAIN-SUFFIX,cn,DIRECT\nFINAL,PROXY\n";
+    let rep = facade
+        .import_subscription(sr_rules_only.to_string(), Some("custom.conf".into()))
+        .unwrap();
+    let summary = facade.activate_config_file(rep.profile_id).unwrap();
+    assert!(summary.runtime_bytes > 0);
+    assert_eq!(
+        facade.list_nodes(None).unwrap().len(),
+        1,
+        "activating rules-only .conf must keep active proxy nodes"
+    );
+
+    // Verify compiled rules.arule actually maps twitter.com & openai.com to ProxyGroup(0)
+    let current = std::fs::read_to_string(base.join("shared/current")).unwrap();
+    let gen_dir = base.join("shared").join(current.trim());
+    let arule_bytes = std::fs::read(gen_dir.join("rules.arule")).unwrap();
+    let matcher = aether_rules::RuleMatcher::from_bytes(arule_bytes, None).unwrap();
+    match matcher.decide(Some("api.openai.com"), None) {
+        aether_rules::MatchDecision::Decided(hit) => {
+            assert_eq!(hit.action, aether_rules::Action::ProxyGroup(0));
+        }
+        other => panic!("expected ProxyGroup(0) for api.openai.com, got {other:?}"),
+    }
+    match matcher.decide(Some("example.cn"), None) {
+        aether_rules::MatchDecision::Decided(hit) => {
+            assert_eq!(hit.action, aether_rules::Action::Direct);
+        }
+        other => panic!("expected Direct for example.cn, got {other:?}"),
+    }
+
     facade.stop_wifi_upload().unwrap();
     let _ = std::fs::remove_dir_all(&base);
 }

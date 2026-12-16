@@ -105,9 +105,12 @@ fn looks_like_clash_yaml(input: &str) -> bool {
 }
 
 fn looks_like_shadowrocket_conf(input: &str) -> bool {
-    input
-        .lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("[Proxy]"))
+    input.lines().any(|line| {
+        let t = line.trim();
+        t.eq_ignore_ascii_case("[Proxy]")
+            || t.eq_ignore_ascii_case("[Rule]")
+            || t.eq_ignore_ascii_case("[General]")
+    })
 }
 
 /// Validates detour graph and encodes `runtime.bin` via `aether-runtime`.
