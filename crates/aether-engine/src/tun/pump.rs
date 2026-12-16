@@ -262,7 +262,31 @@ pub async fn run_tun_pump(
                         let loaded = generations.current();
                         let dns_cfg = effective_dns_config(loaded.as_deref());
                         let matcher = loaded.as_ref().map(|g| &g.matcher);
-                        if let Some(outcome) = dns_engine.classify_query(payload, matcher, &dns_cfg) {
+
+                        // CRITICAL for iOS NEPacketTunnelProvider: proxy node server hostnames
+                        // MUST bypass Fake-IP and resolve directly to real IPs so outbound dials
+                        // never loop back into 198.18.0.0/15.
+                        let is_proxy_server_host = crate::dns::parse_question(payload)
+                            .and_then(|q| {
+                                loaded.as_ref().map(|g| {
+                                    g.profile
+                                        .nodes
+                                        .iter()
+                                        .any(|n| n.server.eq_ignore_ascii_case(&q.qname))
+                                })
+                            })
+                            .unwrap_or(false);
+
+                        let outcome = if is_proxy_server_host {
+                            Some(DnsHandleOutcome::NeedsUpstream {
+                                use_proxy_dns: false,
+                                qname: String::new(),
+                            })
+                        } else {
+                            dns_engine.classify_query(payload, matcher, &dns_cfg)
+                        };
+
+                        if let Some(outcome) = outcome {
                             match outcome {
                                 DnsHandleOutcome::Synthetic(resp_wire) => {
                                     if let Some(reply_pkt) = build_ipv4_udp_packet(dst_v4, src_v4, &resp_wire) {

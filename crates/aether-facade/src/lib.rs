@@ -809,6 +809,12 @@ mod control_plane_impl {
                     }
                 }
                 rules.extend(profile.rules.iter().map(ir_rule_to_source));
+                let has_final = rules.iter().any(|r| matches!(r, SourceRule::Final { .. }));
+                if !has_final && let Some(default_group) = groups.first() {
+                    rules.push(SourceRule::Final {
+                        target: default_group.clone(),
+                    });
+                }
                 rules
             }
         };

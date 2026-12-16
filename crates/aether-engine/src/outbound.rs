@@ -194,6 +194,14 @@ impl OutboundRegistry {
                 } => {
                     if let Ok(ob) = Ss2022Outbound::new(
                         node.id.clone(),
+                        server.clone(),
+                        method,
+                        password,
+                        node.detour_node_id.clone(),
+                    ) {
+                        reg.register(Arc::new(ob));
+                    } else if let Ok(ob) = crate::ss2022::ClassicSsOutbound::new(
+                        node.id.clone(),
                         server,
                         method,
                         password,

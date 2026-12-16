@@ -5,6 +5,7 @@
 //! - `2022-blake3-aes-256-gcm`
 //! - `2022-blake3-chacha20-poly1305`
 
+pub mod classic;
 pub mod tcp;
 pub mod udp;
 
@@ -18,6 +19,7 @@ use chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305, XNonce};
 use crate::EngineError;
 use crate::outbound::TargetAddr;
 
+pub use classic::ClassicSsOutbound;
 pub use tcp::{Ss2022Outbound, Ss2022Stream};
 pub use udp::Ss2022UdpSocket;
 
