@@ -422,9 +422,12 @@ async fn grpc_reality_and_httpupgrade_against_xray() {
        "streamSettings": {{ "network": "httpupgrade", {tls},
          "httpupgradeSettings": {{ "path": "/up", "host": "localhost" }} }} }}
   ],
-  "outbounds": [{{ "protocol": "freedom" }}]
+  "outbounds": [{{ "protocol": "freedom",
+    "settings": {{ "finalRules": [{{ "action": "allow", "network": "tcp,udp", "port": "{tcp_port},{udp_port}" }}] }} }}]
 }}"#
     );
+    // Xray >= 26.5 blocks private destinations from proxy inbounds by default;
+    // the echo services are on loopback / the Docker host, so allow just them.
     let _server = start(Kind::Xray, &dir, &config, &[p_grpc, p_reality, p_up]);
     let host = echo_host(localrun);
     let grpc = TransportConfig::Grpc {

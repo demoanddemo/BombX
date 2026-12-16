@@ -41,6 +41,11 @@ pub struct ClientHelloParams {
     pub random: [u8; 32],
     pub session_id: [u8; 32],
     pub x25519_public_key: [u8; 32],
+    /// ML-KEM-768 encapsulation key (1184 bytes). When set, the hello also
+    /// offers the hybrid group `X25519MLKEM768` (listed and key-shared before
+    /// X25519, as current Chrome / Firefox / Safari do); its X25519 half is
+    /// `x25519_public_key`. Current REALITY servers require this share.
+    pub mlkem768_encap_key: Option<Vec<u8>>,
 }
 
 /// Parsed fields of a TLS ClientHello for verification and JA3 computation.
@@ -127,6 +132,10 @@ const EXT_RENEGOTIATION_INFO: u16 = 0xff01;
 
 // TLS named groups
 const GROUP_X25519: u16 = 0x001d;
+/// Hybrid post-quantum group (draft-ietf-tls-ecdhe-mlkem).
+pub const GROUP_X25519MLKEM768: u16 = 0x11ec;
+/// ML-KEM-768 encapsulation key size.
+pub const MLKEM768_ENCAP_KEY_LEN: usize = 1184;
 const GROUP_SECP256R1: u16 = 0x0017;
 const GROUP_SECP384R1: u16 = 0x0018;
 const GROUP_SECP521R1: u16 = 0x0019;
@@ -142,6 +151,9 @@ const GREASE_VERSION: u16 = 0x8a8a;
 pub fn build_client_hello_handshake(params: &ClientHelloParams) -> Result<Vec<u8>, EngineError> {
     let ciphers = cipher_suites_for(params.fingerprint);
     let mut exts = build_extensions(params)?;
+    if let Some(ek) = &params.mlkem768_encap_key {
+        add_hybrid_key_share(&mut exts, ek, &params.x25519_public_key)?;
+    }
 
     // Chrome pads ClientHello handshake to 517 bytes (classic BoringSSL/Chrome padding).
     let needs_chrome_padding = matches!(params.fingerprint, UtlsFingerprint::Chrome);
@@ -473,6 +485,58 @@ fn encode_versions_ext(versions: &[u16]) -> Vec<u8> {
         out.extend_from_slice(&v.to_be_bytes());
     }
     out
+}
+
+/// Inserts `X25519MLKEM768` before X25519 in `supported_groups` and adds its
+/// key share (`ek || x25519_pub`) right before the X25519 share.
+fn add_hybrid_key_share(
+    exts: &mut [(u16, Vec<u8>)],
+    ek: &[u8],
+    x25519_pub: &[u8; 32],
+) -> Result<(), EngineError> {
+    if ek.len() != MLKEM768_ENCAP_KEY_LEN {
+        return Err(EngineError::OutboundFailed(
+            "bad ML-KEM-768 encapsulation key length".into(),
+        ));
+    }
+    for (ty, data) in exts.iter_mut() {
+        if *ty == EXT_SUPPORTED_GROUPS {
+            let groups: Vec<u16> = data
+                .get(2..)
+                .unwrap_or_default()
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
+            let mut out = Vec::with_capacity(groups.len() + 1);
+            for g in groups {
+                if g == GROUP_X25519 {
+                    out.push(GROUP_X25519MLKEM768);
+                }
+                out.push(g);
+            }
+            *data = encode_groups_ext(&out);
+        } else if *ty == EXT_KEY_SHARE {
+            let include_grease = data.get(2..4) == Some(&GREASE_GROUP.to_be_bytes()[..]);
+            let mut entries = Vec::with_capacity(1300);
+            if include_grease {
+                entries.extend_from_slice(&GREASE_GROUP.to_be_bytes());
+                entries.extend_from_slice(&1u16.to_be_bytes());
+                entries.push(0x00);
+            }
+            entries.extend_from_slice(&GROUP_X25519MLKEM768.to_be_bytes());
+            entries.extend_from_slice(&((ek.len() + 32) as u16).to_be_bytes());
+            entries.extend_from_slice(ek);
+            entries.extend_from_slice(x25519_pub);
+            entries.extend_from_slice(&GROUP_X25519.to_be_bytes());
+            entries.extend_from_slice(&32u16.to_be_bytes());
+            entries.extend_from_slice(x25519_pub);
+            let mut out = Vec::with_capacity(2 + entries.len());
+            out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+            out.extend_from_slice(&entries);
+            *data = out;
+        }
+    }
+    Ok(())
 }
 
 fn encode_key_share_ext(include_grease: bool, x25519_pub: &[u8; 32]) -> Vec<u8> {

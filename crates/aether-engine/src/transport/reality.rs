@@ -283,6 +283,18 @@ pub async fn connect_reality(
     let client_secret = StaticSecret::from(eph_priv_bytes);
     let client_pub = PublicKey::from(&client_secret);
 
+    // 1b. Ephemeral ML-KEM-768 key for the hybrid `X25519MLKEM768` share
+    // (provisional, ADR-0014): REALITY servers since 2025 reject a hello
+    // without it, and real browsers send it.
+    let mut mlkem_seed = [0u8; 64];
+    getrandom::getrandom(&mut mlkem_seed)
+        .map_err(|e| EngineError::OutboundFailed(format!("getrandom failed: {e}")))?;
+    let mlkem_dk = ml_kem::ml_kem_768::DecapsulationKey::from_seed(mlkem_seed.into());
+    let mlkem_ek = {
+        use ml_kem::KeyExport;
+        mlkem_dk.encapsulation_key().to_bytes().to_vec()
+    };
+
     // 2. REALITY AuthKey = HKDF-SHA256(salt=random[..20], ikm=X25519(priv, server_pub), info="REALITY")
     let reality_shared = client_secret.diffie_hellman(&server_reality_pub);
     let auth_key = derive_reality_auth_key(reality_shared.as_bytes(), &client_random)?;
@@ -303,6 +315,7 @@ pub async fn connect_reality(
         random: client_random,
         session_id: [0u8; 32],
         x25519_public_key: *client_pub.as_bytes(),
+        mlkem768_encap_key: Some(mlkem_ek),
     };
     let ch_aad_handshake = build_client_hello_handshake(&ch_params)?;
 
@@ -346,7 +359,7 @@ pub async fn connect_reality(
 
     // 6. Read ServerHello handshake record.
     let server_hello_hs = read_handshake_plaintext(&mut stream).await?;
-    let (suite, server_x25519_pub) = parse_server_hello(&server_hello_hs)?;
+    let (suite, server_share) = parse_server_hello(&server_hello_hs)?;
 
     // 7. Compute TLS 1.3 handshake secrets from Transcript(CH || SH).
     let mut transcript = Vec::with_capacity(4096);
@@ -354,7 +367,27 @@ pub async fn connect_reality(
     transcript.extend_from_slice(&server_hello_hs);
     let ch_sh_hash = transcript_hash(suite, &transcript);
 
-    let tls_shared = client_secret.diffie_hellman(&PublicKey::from(server_x25519_pub));
+    let tls_shared: Vec<u8> = match server_share {
+        ServerKeyShare::X25519(pubkey) => client_secret
+            .diffie_hellman(&PublicKey::from(pubkey))
+            .as_bytes()
+            .to_vec(),
+        ServerKeyShare::X25519MlKem768 { ciphertext, x25519 } => {
+            use ml_kem::Decapsulate;
+            let ct = ml_kem::ml_kem_768::Ciphertext::try_from(ciphertext.as_slice())
+                .map_err(|_| EngineError::OutboundFailed("bad ML-KEM ciphertext".into()))?;
+            let mlkem_ss = mlkem_dk.decapsulate(&ct);
+            // X25519MLKEM768: shared secret = ML-KEM secret || X25519 secret.
+            let mut ss = Vec::with_capacity(64);
+            ss.extend_from_slice(mlkem_ss.as_slice());
+            ss.extend_from_slice(
+                client_secret
+                    .diffie_hellman(&PublicKey::from(x25519))
+                    .as_bytes(),
+            );
+            ss
+        }
+    };
     let zero_key = vec![0u8; suite.hash_len()];
     let early_secret = hkdf_extract(suite, &zero_key, &zero_key);
     let empty_hash = transcript_hash(suite, &[]);
@@ -365,7 +398,7 @@ pub async fn connect_reality(
         &empty_hash,
         suite.hash_len(),
     )?;
-    let handshake_secret = hkdf_extract(suite, &derived_hs, tls_shared.as_bytes());
+    let handshake_secret = hkdf_extract(suite, &derived_hs, &tls_shared);
 
     let client_hs_secret = hkdf_expand_label(
         suite,
@@ -809,7 +842,19 @@ async fn read_handshake_plaintext(stream: &mut BoxedStream) -> Result<Vec<u8>, E
     }
 }
 
-fn parse_server_hello(hs: &[u8]) -> Result<(Tls13CipherSuite, [u8; 32]), EngineError> {
+/// ML-KEM-768 ciphertext size.
+const MLKEM768_CIPHERTEXT_LEN: usize = 1088;
+
+/// The server's key share from ServerHello.
+enum ServerKeyShare {
+    X25519([u8; 32]),
+    X25519MlKem768 {
+        ciphertext: Vec<u8>,
+        x25519: [u8; 32],
+    },
+}
+
+fn parse_server_hello(hs: &[u8]) -> Result<(Tls13CipherSuite, ServerKeyShare), EngineError> {
     if hs.len() < 4 || hs[0] != 0x02 {
         return Err(EngineError::OutboundFailed(
             "expected ServerHello handshake message".into(),
@@ -842,7 +887,7 @@ fn parse_server_hello(hs: &[u8]) -> Result<(Tls13CipherSuite, [u8; 32]), EngineE
         .ok_or_else(|| EngineError::OutboundFailed("truncated ServerHello extensions".into()))?;
 
     let mut is_tls13 = false;
-    let mut server_x25519: Option<[u8; 32]> = None;
+    let mut server_share: Option<ServerKeyShare> = None;
     let mut epos = 0usize;
     while epos + 4 <= ext_bytes.len() {
         let ext_type = u16::from_be_bytes([ext_bytes[epos], ext_bytes[epos + 1]]);
@@ -863,7 +908,17 @@ fn parse_server_hello(hs: &[u8]) -> Result<(Tls13CipherSuite, [u8; 32]), EngineE
                 if group == 0x001d && klen == 32 {
                     let mut key = [0u8; 32];
                     key.copy_from_slice(&data[4..36]);
-                    server_x25519 = Some(key);
+                    server_share = Some(ServerKeyShare::X25519(key));
+                } else if group == crate::transport::utls::GROUP_X25519MLKEM768
+                    && klen == MLKEM768_CIPHERTEXT_LEN + 32
+                    && data.len() >= 4 + klen
+                {
+                    let mut x25519 = [0u8; 32];
+                    x25519.copy_from_slice(&data[4 + MLKEM768_CIPHERTEXT_LEN..4 + klen]);
+                    server_share = Some(ServerKeyShare::X25519MlKem768 {
+                        ciphertext: data[4..4 + MLKEM768_CIPHERTEXT_LEN].to_vec(),
+                        x25519,
+                    });
                 }
             }
             _ => {}
@@ -875,10 +930,10 @@ fn parse_server_hello(hs: &[u8]) -> Result<(Tls13CipherSuite, [u8; 32]), EngineE
             "ServerHello did not negotiate TLS 1.3".into(),
         ));
     }
-    let pub_key = server_x25519.ok_or_else(|| {
-        EngineError::OutboundFailed("ServerHello missing X25519 key_share".into())
+    let share = server_share.ok_or_else(|| {
+        EngineError::OutboundFailed("ServerHello missing X25519 / X25519MLKEM768 key_share".into())
     })?;
-    Ok((suite, pub_key))
+    Ok((suite, share))
 }
 
 fn extract_first_cert_der(cert_msg_body: &[u8]) -> Result<&[u8], EngineError> {

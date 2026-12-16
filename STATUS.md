@@ -5,12 +5,14 @@
 
 ## Current
 - **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade**（`docs/plans/M4.7.md`, Approved 2026-12-17）, started 2026-12-17 on the owner's explicit go ("开始吧") before M4.6 sign-off. **M4.7 code complete (T1–T7)**, awaiting gate copy, a Docker interop run, and `[H]`. M4.6 code complete, awaiting gate copy + `[H]`
-- **Task**: M4.7 T7 done — `baseline.sh` PASS, `check_feature_isolation.sh` PASS, gate proposal self-test: all 18 runnable `[A]` PASS, 1 SKIP (`interop_m47`, no Docker) → `INCOMPLETE`, exit 2. Commits: T1 `26d728a`, T2 `c0cde7a`, T3 `beaac3c`, T4 `e6800bc`, T5 `609dbc4`, T6 `aec8447`.
+- **Task**: After M4.7 T7 — installed official `sing-box 1.14.9` / `xray 26.11.9` via Homebrew (owner OK'd "可以") and ran `interop_m47` locally: 2/2 PASS (sing-box VLESS/VMess/Trojan × gRPC/H2/HTTPUpgrade incl. UDP; xray VLESS gRPC, VLESS REALITY gRPC, Trojan HTTPUpgrade). Found and fixed a pre-existing REALITY bug: current REALITY servers require an `X25519MLKEM768` key share, ours sent only X25519, so every new REALITY node failed. Added `ml-kem 0.3.8` (provisional, **ADR-0014 Proposed**), hybrid share in all uTLS fingerprints, hybrid ServerHello key schedule; test `utls_fingerprint` +1. xray test config now allows its echo ports (xray ≥ 26.5 blocks private destinations by default).
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after REALITY X25519MLKEM768 fix) |
+| 2026-12-17 | `cargo test -p aether-engine --test interop_m47 -- --ignored` (local Homebrew `sing-box` / `xray`) | 0 | 2/2 PASS |
 | 2026-12-17 | `docs/plans/M4.7/gate_proposal.sh` (scratch copy, absolute `source` paths) | 2 | `RESULT: INCOMPLETE (1 skipped) — not a pass` (all 18 runnable `[A]` PASS; SKIP `interop_m47`: no Docker daemon) |
 | 2026-12-17 | `scripts/check_feature_isolation.sh` | 0 | PASS after M4.7 |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T6 parser/export gaps; `transport_fields` 4/4, `m47_transport_export` 2/2) |
@@ -47,7 +49,6 @@
 | 2026-12-16 | `scripts/gates/m0.sh` | 2 | `RESULT: INCOMPLETE (4 skipped) — not a pass` (14/14 `[A]` PASS on `P:\tools` MSVC toolchain; 4 `[A-mac]` SKIP on Windows) |
 
 ## Known failures / blockers
-- M4.7 `interop_m47` not run locally (no Docker on the Mac mini); needs a Docker host or local `sing-box` / `xray` binaries.
 - M0/M3 `[A-mac]` steps (XCFramework + XcodeGen + `xcodebuild` SwiftUI App & PacketTunnel) need a macOS runner / owner Mac execution.
 - M0/M1/M2a–e/M3 `[H]` real-device sign-offs (signed tunnel, private corpus, 200-node iOS memory load script, Smart Router failover & Inspector one-click rule on iOS) pending owner execution on Mac / real iOS device.
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
@@ -59,6 +60,7 @@
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
+- REALITY sends `X25519MLKEM768` via `ml-kem 0.3.8` (ADR-0014 Proposed, provisional).
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
 
 ## Questions raised this session
@@ -71,6 +73,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Ran `interop_m47` against local Homebrew sing-box / xray (2/2 PASS); fixed REALITY for current servers (X25519MLKEM768, ADR-0014 Proposed); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T7 (feature isolation PASS; gate proposal self-test INCOMPLETE with only the Docker interop skipped); M4.7 code complete.
 - 2026-12-17 — Completed M4.7 T6 (transport parsing in all four formats + exporters); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T5 (interop test written, ignored; not run: no Docker); `baseline.sh` 11/11 PASS (exit 0).

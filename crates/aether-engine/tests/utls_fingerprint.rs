@@ -14,6 +14,7 @@ fn sample_params(fp: UtlsFingerprint) -> ClientHelloParams {
         random: [0x11u8; 32],
         session_id: [0x22u8; 32],
         x25519_public_key: [0x33u8; 32],
+        mlkem768_encap_key: None,
     }
 }
 
@@ -78,4 +79,50 @@ fn randomized_fingerprint_shuffles_extensions_and_preserves_tls13_fields() {
         ja3_string(&c2),
         "different random seeds should shuffle extension order"
     );
+}
+
+/// Current REALITY servers (XTLS/REALITY since 2025) only authenticate a
+/// hello that carries an `X25519MLKEM768` share placed before the X25519
+/// share; its trailing 32 bytes are the X25519 key.
+#[test]
+fn hybrid_mlkem_share_comes_before_x25519_in_every_fingerprint() {
+    for fp in [
+        UtlsFingerprint::Chrome,
+        UtlsFingerprint::Firefox,
+        UtlsFingerprint::Safari,
+        UtlsFingerprint::Ios,
+        UtlsFingerprint::Randomized,
+    ] {
+        let mut p = sample_params(fp);
+        p.mlkem768_encap_key = Some(vec![0x44u8; 1184]);
+        let hs = build_client_hello_handshake(&p).unwrap();
+        let rec = wrap_tls_handshake_record(&hs).unwrap();
+        let parsed = parse_client_hello(&rec).unwrap();
+        let groups = &parsed.supported_groups;
+        let hybrid = groups.iter().position(|g| *g == 0x11ec).unwrap();
+        let x25519 = groups.iter().position(|g| *g == 0x001d).unwrap();
+        assert_eq!(hybrid + 1, x25519, "{fp:?}: {groups:x?}");
+        assert_eq!(parsed.x25519_key_share, Some([0x33u8; 32]), "{fp:?}");
+
+        let ks = &parsed
+            .extensions
+            .iter()
+            .find(|(t, _)| *t == 0x0033)
+            .unwrap()
+            .1;
+        // Walk the entries: (group, len) in order.
+        let mut pos = 2;
+        let mut order = Vec::new();
+        while pos + 4 <= ks.len() {
+            let g = u16::from_be_bytes([ks[pos], ks[pos + 1]]);
+            let l = usize::from(u16::from_be_bytes([ks[pos + 2], ks[pos + 3]]));
+            if g == 0x11ec {
+                assert_eq!(&ks[pos + 4 + 1184..pos + 4 + l], &[0x33u8; 32], "{fp:?}");
+            }
+            order.push((g, l));
+            pos += 4 + l;
+        }
+        let order: Vec<_> = order.into_iter().filter(|(g, _)| *g != 0x4a4a).collect();
+        assert_eq!(order, vec![(0x11ec, 1216), (0x001d, 32)], "{fp:?}");
+    }
 }
