@@ -49,9 +49,19 @@ final class AetherViewModel: ObservableObject {
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
     private var tunnelManager: NETunnelProviderManager?
+    private var vpnStatusObserver: NSObjectProtocol?
 
     init() {
         initializeFacade()
+        vpnStatusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncTunnelStatus()
+            }
+        }
         Task { await loadTunnelManager() }
     }
 
@@ -763,14 +773,45 @@ final class AetherViewModel: ObservableObject {
                     let _ = try? facade.compileAndActivate(profileId: pid)
                 }
                 do {
+                    // iOS disables BombX's VPN profile whenever another VPN app (e.g. Shadowrocket)
+                    // is activated. Re-enable and reload preferences before starting to prevent
+                    // NEVPNErrorDomain error 2 (configurationDisabled).
+                    if !mgr.isEnabled {
+                        mgr.isEnabled = true
+                        try await mgr.saveToPreferences()
+                        try await mgr.loadFromPreferences()
+                    }
                     try mgr.connection.startVPNTunnel()
+                    self.lastError = nil
                     self.isConnected = true
                     self.statusText = "Connected"
                     subscribeTelemetryIfNeeded()
                 } catch {
+                    self.isConnected = false
+                    self.statusText = "Disconnected"
                     self.lastError = "Tunnel start failed: \(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    private func syncTunnelStatus() {
+        guard let mgr = tunnelManager else { return }
+        switch mgr.connection.status {
+        case .connected:
+            self.isConnected = true
+            self.statusText = "Connected"
+        case .connecting, .reasserting:
+            self.isConnected = true
+            self.statusText = "Connecting"
+        case .disconnecting:
+            self.isConnected = false
+            self.statusText = "Disconnecting"
+        case .disconnected, .invalid:
+            self.isConnected = false
+            self.statusText = "Disconnected"
+        @unknown default:
+            break
         }
     }
 
@@ -779,8 +820,7 @@ final class AetherViewModel: ObservableObject {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             if let existing = managers.first {
                 self.tunnelManager = existing
-                self.isConnected = existing.connection.status == .connected
-                self.statusText = isConnected ? "Connected" : "Disconnected"
+                syncTunnelStatus()
             } else {
                 let mgr = NETunnelProviderManager()
                 let proto = NETunnelProviderProtocol()
@@ -790,7 +830,9 @@ final class AetherViewModel: ObservableObject {
                 mgr.localizedDescription = AetherSharedConstants.appName
                 mgr.isEnabled = true
                 try await mgr.saveToPreferences()
+                try await mgr.loadFromPreferences()
                 self.tunnelManager = mgr
+                syncTunnelStatus()
             }
         } catch {
             self.lastError = describeError(error)
