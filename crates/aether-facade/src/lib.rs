@@ -1945,7 +1945,23 @@ mod control_plane_impl {
     }
 
     pub fn list_subscriptions(state: &ControlPlaneState) -> Vec<SubscriptionView> {
-        let mut out: Vec<SubscriptionView> = state.subscription_views.values().cloned().collect();
+        let mut out: Vec<SubscriptionView> = state
+            .subscription_views
+            .values()
+            .filter(|v| {
+                // Keep rules-only `.conf` files exclusively in the Config tab, never on Home.
+                let is_conf_file = v.profile_id == "default-conf"
+                    || (v.node_count == 0 && v.name.to_ascii_lowercase().ends_with(".conf"))
+                    || (v.node_count == 0
+                        && v.source_url.is_none()
+                        && state
+                            .profiles
+                            .get(&v.profile_id)
+                            .is_some_and(|p| !p.rules.is_empty()));
+                !is_conf_file
+            })
+            .cloned()
+            .collect();
         out.sort_by(|a, b| {
             b.updated_at_ms
                 .cmp(&a.updated_at_ms)

@@ -4,8 +4,8 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **PacketTunnel Stability (Jetsam OOM Fix) & Full Shadowrocket `.conf` Runtime Closures** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 19)** to TestFlight
-- **Task**: (1) Fixed iOS PacketTunnel auto-shutdown/Jetsam OOM in `tun/pump.rs` & `PacketTunnelProvider.swift` (skip UDP/443 QUIC storm, cap concurrent UDP/DNS tasks at 32, 8x smaller TCP relay buffers + 90s idle timeout, `autoreleasepool` + `MSG_DONTWAIT`); (2) Implemented all 3 Shadowrocket `.conf` engine closures: `RULE-SET,http(s)://...` auto-prefetch & SQLite cache, `.conf` `[Proxy Group]` merge with `PROXY` recursive resolution & regional node matching, and `[General]` (`tun-excluded-routes`, `ipv6`, `dns-server`) sync to `PacketTunnelProvider` & `DnsEngine`
+- **Milestone**: **Fix `smoltcp` Use-After-Prune Panic & Hide `.conf` from Home Tab** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 20)** to TestFlight
+- **Task**: Fixed deterministic `smoltcp::SocketSet` panic in `tun/pump.rs` when a TCP socket closed inside `stack.poll()` and was removed by `prune_closed()` while still present in `relays` (caused immediate iOS `PacketTunnel` abort on app switch), and filtered rules-only `.conf` files out of `list_subscriptions()` so config files appear exclusively in the `配置` tab
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
@@ -46,6 +46,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Fixed deterministic `smoltcp` `SocketHandle` use-after-prune panic in `tun/pump.rs` + `tun/stack.rs` (root cause of iOS PacketTunnel crash on app switch) and filtered `.conf` files out of `list_subscriptions()` (Home tab); `baseline.sh` 11/11 PASS (exit 0); shipping Build 20.
 - 2026-12-16 — Fixed iOS PacketTunnel auto-disconnect/Jetsam OOM (bounded UDP/DNS tasks, skip QUIC/443 storm, 8x smaller TCP buffers + 90s idle timeout, `autoreleasepool` + `MSG_DONTWAIT`) and completed all 3 Shadowrocket `.conf` runtime closures (`RULE-SET` auto-prefetch, `[Proxy Group]` recursive `PROXY` & region matching, `[General]` `tun-excluded-routes`/`ipv6`/`dns-server` sync); `baseline.sh` 11/11 PASS (exit 0); shipping Build 19.
 - 2026-12-16 — Fixed `NEVPNErrorDomain error 2` (`configurationDisabled` after switching back from another VPN app like Shadowrocket) in `AetherViewModel.swift` (`isEnabled = true` + `saveToPreferences` + `loadFromPreferences` + `.NEVPNStatusDidChange` observer); shipping Build 18.
 - 2026-12-16 — Implemented full Shadowrocket `.conf` detail editor (`ConfigFileDetailView.swift`) and Rust `save_config_raw_content` (persists & recompiles edited `.conf` sections); `baseline.sh` 11/11 PASS (exit 0); shipping Build 17.

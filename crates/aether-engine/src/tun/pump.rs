@@ -687,6 +687,10 @@ pub async fn run_tun_pump(
                     let mut dead_handles = Vec::new();
 
                     for (&handle, relay) in &mut relays {
+                        if !stack.contains_handle(handle) {
+                            dead_handles.push(handle);
+                            continue;
+                        }
                         // Drain bytes from smoltcp -> remote
                         if let Some(tx) = &relay.to_remote_tx {
                             while stack.can_recv(handle) {
@@ -742,10 +746,16 @@ pub async fn run_tun_pump(
                     }
 
                     let pkts = stack.poll(now_ms);
+                    // Prune closed sockets and remove BOTH previously-closed and
+                    // newly-pruned handles from `relays` so we NEVER index a removed
+                    // `SocketHandle` on the next tick (prevents iOS Extension panic!).
+                    let pruned_handles = stack.prune_closed();
                     for h in dead_handles {
                         relays.remove(&h);
                     }
-                    let _ = stack.prune_closed();
+                    for h in pruned_handles {
+                        relays.remove(&h);
+                    }
                     pkts
                 };
 

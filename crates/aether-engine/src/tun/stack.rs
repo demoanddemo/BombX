@@ -272,8 +272,8 @@ impl TunTcpStack {
             == smoltcp::socket::tcp::State::Closed
     }
 
-    /// Removes closed sockets to reclaim memory promptly.
-    pub fn prune_closed(&mut self) -> usize {
+    /// Removes closed sockets to reclaim memory promptly and returns the pruned handles.
+    pub fn prune_closed(&mut self) -> Vec<SocketHandle> {
         let closed_keys: Vec<(SocketAddr, SocketAddr)> = self
             .active_flows
             .iter()
@@ -286,12 +286,20 @@ impl TunTcpStack {
                 }
             })
             .collect();
+        let mut pruned = Vec::with_capacity(closed_keys.len());
         for k in &closed_keys {
             if let Some(h) = self.active_flows.remove(k) {
                 self.sockets.remove(h);
+                pruned.push(h);
             }
         }
-        closed_keys.len()
+        pruned
+    }
+
+    /// Returns whether `handle` is still live in `SocketSet`.
+    #[must_use]
+    pub fn contains_handle(&self, handle: SocketHandle) -> bool {
+        self.active_flows.values().any(|&h| h == handle)
     }
 }
 
