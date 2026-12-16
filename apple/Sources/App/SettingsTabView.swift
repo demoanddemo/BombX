@@ -1,5 +1,8 @@
 import SwiftUI
 import AetherKit
+#if os(iOS)
+import UIKit
+#endif
 
 /// Shadowrocket-style "设置" tab (matching Screenshots 6, 8, and 9):
 /// Language, Latency Test Method (TCP / HTTP 204), Widgets/Shortcuts, Diagnostics, Appearance,
@@ -44,22 +47,27 @@ struct SettingsTabView: View {
 
                 // 2. Advanced
                 Section("高级") {
-                    Picker(
-                        selection: Binding(
-                            get: { vm.probeMethod },
-                            set: { vm.setProbeMethod($0) }
-                        )
-                    ) {
-                        Text("TCP").tag("tcp")
-                        Text("HTTP 204 (URL-Test)").tag("http204")
+                    NavigationLink {
+                        LatencyMethodSubView(vm: vm)
                     } label: {
-                        Label("延迟测试方法", systemImage: "signpost.right")
+                        HStack {
+                            Label("延迟测试方法", systemImage: "signpost.right")
+                            Spacer()
+                            Text(vm.probeMethod == "http204" ? "CONNECT" : "TCP")
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     NavigationLink {
-                        DetourAndDiagnosticsView(vm: vm)
+                        ShortcutsSettingsSubView(vm: vm)
                     } label: {
-                        Label("诊断与链式代理", systemImage: "ladybug")
+                        Label("捷径", systemImage: "wand.and.rays")
+                    }
+
+                    NavigationLink {
+                        DiagnosticsSettingsSubView(vm: vm)
+                    } label: {
+                        Label("诊断", systemImage: "ladybug")
                     }
 
                     Picker(selection: $appearance) {
@@ -200,47 +208,336 @@ struct SettingsTabView: View {
 
 private struct OnDemandSettingsSubView: View {
     @ObservedObject var vm: AetherViewModel
+    @AppStorage("ondemand_always_on") private var alwaysOn: Bool = false
     @AppStorage("ondemand_enabled") private var enabled: Bool = false
+    @AppStorage("ondemand_disconnect_sleep") private var disconnectOnSleep: Bool = false
+    @AppStorage("ondemand_show_disconnect_msg") private var showDisconnectInfo: Bool = false
     @AppStorage("ondemand_wifi") private var wifi: Bool = true
     @AppStorage("ondemand_cellular") private var cellular: Bool = true
     @AppStorage("ondemand_excluded_ssids") private var excludedSsids: String = ""
 
+    @State private var showRuleEditor = false
+
+    private var ruleScopeSummary: String {
+        if wifi && cellular { return "任意" }
+        if wifi { return "无线局域网" }
+        if cellular { return "蜂窝数据" }
+        return "无"
+    }
+
     var body: some View {
         Form {
             Section {
-                Toggle("启用按需求连接 (On Demand)", isOn: $enabled)
+                Toggle("始终开启", isOn: $alwaysOn)
+                    .onChange(of: alwaysOn) { newVal in
+                        if newVal { enabled = true }
+                        applyNow()
+                    }
+            } header: {
+                Text("始终开启")
             } footer: {
-                Text("开启后，iOS 系统会在符合条件时自动拉起 BombX 隧道并在断网恢复时自动重连。")
+                Text("如果是，VPN 连接将始终开启，默认值是否。")
             }
 
-            if enabled {
-                Section("触发网络") {
-                    Toggle("Wi-Fi 自动连接", isOn: $wifi)
-                    Toggle("蜂窝网络自动连接", isOn: $cellular)
+            Section {
+                Toggle("按需求连接", isOn: $enabled)
+                    .onChange(of: enabled) { _ in applyNow() }
+            } header: {
+                Text("按需求连接")
+            } footer: {
+                Text("开启按需切换 VPN。")
+            }
+
+            Section {
+                Toggle("睡眠时断开", isOn: $disconnectOnSleep)
+                    .onChange(of: disconnectOnSleep) { _ in applyNow() }
+                Toggle("显示断开信息", isOn: $showDisconnectInfo)
+            } header: {
+                Text("其它")
+            } footer: {
+                Text("如果是，VPN 连接将在设备进入睡眠状态时断开。默认值是否。")
+            }
+
+            Section {
+                Button {
+                    showRuleEditor = true
+                } label: {
+                    HStack {
+                        Text("连接")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(ruleScopeSummary)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            } header: {
+                HStack {
+                    Text("按需求规则")
+                    Spacer()
+                    Button {
+                        showRuleEditor = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+        }
+        .navigationTitle("按需求连接")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button { showRuleEditor = true } label: { Image(systemName: "plus") }
+            }
+        }
+        .sheet(isPresented: $showRuleEditor) {
+            NavigationStack {
+                Form {
+                    Section("触发网络") {
+                        Toggle("Wi-Fi 自动连接", isOn: $wifi)
+                        Toggle("蜂窝网络自动连接", isOn: $cellular)
+                    }
+                    Section("排除的 Wi-Fi SSID（逗号分隔）") {
+                        TextField("例如: HomeWiFi, Office-5G", text: $excludedSsids)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                    }
+                }
+                .navigationTitle("按需求规则")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showRuleEditor = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            applyNow()
+                            showRuleEditor = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyNow() {
+        vm.applyOnDemandRules(
+            enabled: alwaysOn || enabled,
+            wifi: alwaysOn ? true : wifi,
+            cellular: alwaysOn ? true : cellular,
+            excludedSsidsRaw: alwaysOn ? "" : excludedSsids,
+            disconnectOnSleep: disconnectOnSleep
+        )
+    }
+}
+
+private struct LatencyMethodSubView: View {
+    @ObservedObject var vm: AetherViewModel
+    @AppStorage("url_test_endpoint") private var testUrl: String = "http://www.gstatic.com/generate_204"
+    @AppStorage("url_test_timeout_ms") private var timeoutMs: Int = 2500
+
+    var body: some View {
+        List {
+            Section {
+                methodRow(id: "tcp", title: "TCP", subtitle: nil)
+                methodRow(id: "icmp", title: "ICMP", subtitle: nil)
+                methodRow(id: "http204", title: "CONNECT", subtitle: "通过代理服务器测试 URL 请求。")
+            }
+
+            Section {
+                NavigationLink {
+                    Form {
+                        Section("URL 测试端点") {
+                            TextField("http://www.gstatic.com/generate_204", text: $testUrl)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                .keyboardType(.URL)
+                                #endif
+                                .autocorrectionDisabled()
+                        }
+                        Section("超时设置") {
+                            Stepper("超时：\(timeoutMs) ms", value: $timeoutMs, in: 500...10000, step: 500)
+                        }
+                    }
+                    .navigationTitle("URL 测试设置")
+                } label: {
+                    Text("URL 测试设置")
+                }
+            }
+        }
+        .navigationTitle("延迟测试方法")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    private func methodRow(id: String, title: String, subtitle: String?) -> some View {
+        let effective = (id == "icmp") ? "tcp" : id
+        let isSelected = (vm.probeMethod == id) || (id == "tcp" && vm.probeMethod != "http204")
+        return Button {
+            vm.setProbeMethod(effective)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(.primary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if isSelected && id != "icmp" {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.accentColor)
+                        .fontWeight(.semibold)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ShortcutsSettingsSubView: View {
+    @ObservedObject var vm: AetherViewModel
+    @AppStorage("shortcut_exit_after_connect") private var exitAfterConnect: Bool = false
+    @State private var copiedHint: String? = nil
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("连接后退出主程序", isOn: $exitAfterConnect)
+            } footer: {
+                Text("通过快捷指令连接 VPN 后自动返回桌面。")
+            }
+
+            shortcutCard(section: "启动 BombX", title: "启动 BombX", url: "bombx://connect")
+            shortcutCard(section: "停止 BombX", title: "停止 BombX", url: "bombx://disconnect")
+            shortcutCard(section: "切换 BombX", title: "切换 BombX", url: "bombx://toggle")
+            shortcutCard(section: "全局路由", title: "全局路由（规则 / 代理 / 直连）", url: "bombx://route?mode=rule")
+            shortcutCard(section: "智能选优", title: "一键测速并切换最快节点", url: "bombx://smart-select")
+
+            if let hint = copiedHint {
+                Section {
+                    Label(hint, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+            }
+        }
+        .navigationTitle("捷径")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    private func shortcutCard(section: String, title: String, url: String) -> some View {
+        Section(section) {
+            Button {
+                #if os(iOS)
+                UIPasteboard.general.string = url
+                #endif
+                copiedHint = "已复制快捷指令 URL：\(url)（可在 iOS「快捷指令」App 的「打开 URL」中直接使用）"
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).foregroundStyle(.primary)
+                        Text(url)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct DiagnosticsSettingsSubView: View {
+    @ObservedObject var vm: AetherViewModel
+    @AppStorage("diag_logging_enabled") private var loggingEnabled: Bool = false
+    @AppStorage("diag_roll_freq") private var rollFrequency: Int = 1
+    @AppStorage("diag_allow_lan_log") private var allowLanLog: Bool = false
+    @AppStorage("diag_memory_monitor", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var memoryMonitorEnabled: Bool = true
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("启用日志记录", isOn: $loggingEnabled)
+                Picker("滚动频率", selection: $rollFrequency) {
+                    Text("1").tag(1)
+                    Text("3").tag(3)
+                    Text("7").tag(7)
+                }
+                NavigationLink {
+                    DetourAndDiagnosticsView(vm: vm)
+                } label: {
+                    Text("VPN 日志")
+                }
+                Toggle("允许访问", isOn: $allowLanLog)
+            } footer: {
+                Text("http://127.0.0.1:\(vm.localProxyConfig.port)/api/log")
+            }
+
+            Section("诊断") {
+                NavigationLink {
+                    NetworkLabView(vm: vm)
+                } label: {
+                    Text("网络")
                 }
 
-                Section("排除的 Wi-Fi SSID（逗号分隔）") {
-                    TextField("例如: HomeWiFi, Office-5G", text: $excludedSsids)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
+                NavigationLink {
+                    List {
+                        LabeledContent("默认路由", value: "0.0.0.0/0 → 172.19.0.1 (TUN)")
+                        LabeledContent("内置 DNS", value: "172.19.0.2 (Fake-IP 198.18.0.0/15)")
+                        LabeledContent("当前模式", value: "\(vm.routingMode)")
+                        LabeledContent("已加载节点", value: "\(vm.nodes.count)")
+                    }
+                    .navigationTitle("路由表")
+                } label: {
+                    Text("路由表")
+                }
+
+                NavigationLink {
+                    DetourAndDiagnosticsView(vm: vm)
+                } label: {
+                    HStack {
+                        Text("系统代理设置")
+                        Spacer()
+                        Text(vm.localProxyConfig.enabled ? ":\(vm.localProxyConfig.port)" : "关闭")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
             Section {
-                Button("应用到系统 VPN 配置") {
-                    vm.applyOnDemandRules(
-                        enabled: enabled,
-                        wifi: wifi,
-                        cellular: cellular,
-                        excludedSsidsRaw: excludedSsids
-                    )
-                }
-                .buttonStyle(.borderedProminent)
+                Toggle("内存压力监测", isOn: $memoryMonitorEnabled)
+            } header: {
+                Text("内存压力监测")
+            } footer: {
+                Text("启用后，BombX 会自动监控内存使用情况，当收到关键和警告信息时，BombX 会主动回收连接与缓冲，避免被系统杀死。")
             }
         }
-        .navigationTitle("按需求连接")
+        .navigationTitle("诊断")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 }
 

@@ -775,10 +775,20 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
-    func applyOnDemandRules(enabled: Bool, wifi: Bool, cellular: Bool, excludedSsidsRaw: String) {
+    func applyOnDemandRules(
+        enabled: Bool,
+        wifi: Bool,
+        cellular: Bool,
+        excludedSsidsRaw: String,
+        disconnectOnSleep: Bool = false
+    ) {
         Task {
             await loadTunnelManager()
             guard let mgr = tunnelManager else { return }
+            if let proto = mgr.protocolConfiguration {
+                proto.disconnectOnSleep = disconnectOnSleep
+                mgr.protocolConfiguration = proto
+            }
             var rules: [NEOnDemandRule] = []
             let ssids = excludedSsidsRaw
                 .split(separator: ",")

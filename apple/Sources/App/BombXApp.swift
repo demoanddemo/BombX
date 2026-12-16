@@ -42,6 +42,32 @@ struct BombXApp: App {
             .onChange(of: scenePhase) { newPhase in
                 vm.handleScenePhase(newPhase)
             }
+            .onOpenURL { url in
+                guard url.scheme?.lowercased() == "bombx" else { return }
+                let host = (url.host ?? "").lowercased()
+                switch host {
+                case "connect":
+                    if !vm.isConnected { vm.toggleTunnel() }
+                case "disconnect":
+                    if vm.isConnected { vm.toggleTunnel() }
+                case "toggle":
+                    vm.toggleTunnel()
+                case "smart-select":
+                    vm.smartSelectFastestNode()
+                case "route":
+                    if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                       let mode = comps.queryItems?.first(where: { $0.name == "mode" })?.value?.lowercased()
+                    {
+                        switch mode {
+                        case "global", "proxy": vm.setRoutingMode(.global)
+                        case "direct": vm.setRoutingMode(.direct)
+                        default: vm.setRoutingMode(.rule)
+                        }
+                    }
+                default:
+                    break
+                }
+            }
         }
     }
 }

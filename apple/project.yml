@@ -45,6 +45,10 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleIconName: AppIcon
+        CFBundleURLTypes:
+          - CFBundleURLName: com.X7C6U5RBVY.bombx
+            CFBundleURLSchemes:
+              - bombx
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: "Scan QR codes to import network configurations."
         UILaunchScreen: {}
