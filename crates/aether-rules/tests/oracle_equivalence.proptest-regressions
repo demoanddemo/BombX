@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8ff8ae7e0a6104b26951899331e55f4a631934f43d7cd5c520bd7c6c5fa50a10 # shrinks to mut rules = [Complex { expr: Or([And([DomainRegex("(^|\\.)foo\\.test$")]), Or([DstPort([(443, 443)])])]), target: "DIRECT" }], has_final = false, final_target = "DIRECT", queries = [(None, None, None, Some(443), None)]

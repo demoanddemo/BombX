@@ -1,5 +1,7 @@
 //! Shared types, errors, header structures, and zero-allocation domain helpers
-//! for `rules.arule` v1 (docs/ARULE_FORMAT.md).
+//! for `rules.arule` v1 / v2 (docs/ARULE_FORMAT.md).
+
+use std::net::IpAddr;
 
 use thiserror::Error;
 
@@ -49,6 +51,43 @@ pub struct MatchHit {
     pub action: Action,
 }
 
+/// Transport of a connection, for `NETWORK` leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Network {
+    Tcp,
+    Udp,
+}
+
+/// Everything the matcher may look at for one connection (ARULE_FORMAT §4.1).
+///
+/// A field that is `None` is unknown: every leaf that needs it evaluates to
+/// false (and `NOT` of that leaf to true), as in mihomo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MatchInput<'a> {
+    pub host: Option<&'a str>,
+    /// Real destination IP known before matching (`None` for Fake-IP flows).
+    pub dst_ip: Option<IpAddr>,
+    pub dst_port: Option<u16>,
+    pub network: Option<Network>,
+    pub process: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+}
+
+impl<'a> MatchInput<'a> {
+    /// Input with only host and IP, as the v1 `decide(host, ip)` takes.
+    #[must_use]
+    pub const fn host_ip(host: Option<&'a str>, dst_ip: Option<IpAddr>) -> Self {
+        Self {
+            host,
+            dst_ip,
+            dst_port: None,
+            network: None,
+            process: None,
+            user_agent: None,
+        }
+    }
+}
+
 /// Decision returned by the first-stage matcher (ARULE_FORMAT §4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchDecision {
@@ -79,7 +118,9 @@ pub struct AruleHeader {
     pub first_resolving_ip_priority: u32,
     pub section_count: u32,
     pub checksum: [u8; 32],
-    pub sections: [SectionSlot; 7],
+    /// Section slots in table order. A v1 file has no `COMPLEX` section: its
+    /// eighth slot reads as `COMPLEX` with zero entries, offset and length.
+    pub sections: [SectionSlot; 8],
 }
 
 /// Machine-readable reason a rule was skipped or altered at compile time (§5).
@@ -108,6 +149,27 @@ pub enum GeoSiteEntry {
     Domain(String),
     Keyword(String),
     Regexp(String),
+}
+
+/// Boolean expression of a `COMPLEX` rule (ARULE_FORMAT §3.6, §5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleExpr {
+    And(Vec<RuleExpr>),
+    Or(Vec<RuleExpr>),
+    Not(Box<RuleExpr>),
+    Domain(String),
+    DomainSuffix(String),
+    DomainKeyword(String),
+    DomainRegex(String),
+    IpCidr {
+        cidr: String,
+        no_resolve: bool,
+    },
+    /// Inclusive `(lo, hi)` ranges; a single port is `(p, p)`.
+    DstPort(Vec<(u16, u16)>),
+    Network(Network),
+    ProcessName(String),
+    UserAgent(String),
 }
 
 /// Top-level ordered source rule fed into the `rules.arule` compiler.
@@ -147,6 +209,12 @@ pub enum SourceRule {
     },
     RuleSet {
         name: String,
+        target: String,
+    },
+    /// `AND` / `OR` / `NOT`, `DST-PORT`, `NETWORK`, `DOMAIN-REGEX`,
+    /// `PROCESS-NAME`, `USER-AGENT`: stored in the `COMPLEX` section (v2).
+    Complex {
+        expr: RuleExpr,
         target: String,
     },
     Final {
@@ -215,6 +283,9 @@ pub enum AruleError {
 
     #[error("action_id {action_id} out of range (action_count={action_count})")]
     InvalidActionId { action_id: u32, action_count: u32 },
+
+    #[error("invalid COMPLEX section: {0}")]
+    InvalidComplexSection(String),
 
     #[error("invalid DOMAIN_FST section: {0}")]
     InvalidFst(String),
@@ -326,4 +397,38 @@ pub fn host_contains_keyword_ci(host: &str, needle_lower: &[u8]) -> bool {
         i += 1;
     }
     false
+}
+
+/// Zero-allocation `USER-AGENT` wildcard match: `*` matches any run of bytes,
+/// everything else compares ASCII case-insensitively.
+#[must_use]
+pub fn user_agent_matches(pattern: &[u8], ua: &[u8]) -> bool {
+    let (mut p, mut u) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while u < ua.len() {
+        let pc = pattern.get(p).copied();
+        let uc = ua.get(u).copied();
+        match (pc, uc) {
+            (Some(b'*'), _) => {
+                star = Some((p, u));
+                p += 1;
+            }
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {
+                p += 1;
+                u += 1;
+            }
+            _ => match star {
+                Some((sp, su)) => {
+                    p = sp + 1;
+                    u = su + 1;
+                    star = Some((sp, su + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    while pattern.get(p) == Some(&b'*') {
+        p += 1;
+    }
+    p == pattern.len()
 }

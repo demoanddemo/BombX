@@ -1,5 +1,5 @@
-//! Zero-copy, allocation-free `rules.arule` v1 reader and matcher (data plane,
-//! feature `mmap-reader`).
+//! Zero-copy, allocation-free `rules.arule` v1 / v2 reader and matcher (data
+//! plane, feature `mmap-reader`).
 //!
 //! Strictly implements `docs/ARULE_FORMAT.md` §4 (matching semantics) and §7
 //! (full upfront validation before trusting any offset).
@@ -11,13 +11,16 @@ use std::path::Path;
 use memmap2::Mmap;
 
 use crate::format::{
-    ACTION_ENTRY_SIZE, CHECKSUM_LEN, FORMAT_VERSION, FST_KEY_EXACT, FST_KEY_SUFFIX, HEADER_SIZE,
-    IPV4_ENTRY_SIZE, IPV6_ENTRY_SIZE, KEYWORD_ENTRY_SIZE, MAGIC, NO_PRIORITY, SECTION_ALIGN,
-    SECTION_COUNT_V1, SectionKind, offset,
+    ACTION_ENTRY_SIZE, CHECKSUM_LEN, COMPLEX_ENTRY_SIZE, COMPLEX_FLAG_RESOLVING_IP,
+    COMPLEX_FLAGS_KNOWN, COMPLEX_MAX_PROGRAM_LEN, COMPLEX_MAX_REGEX, COMPLEX_MAX_REGEX_LEN,
+    COMPLEX_MAX_RULES, COMPLEX_MAX_STACK, FORMAT_VERSION, FORMAT_VERSION_V1, FST_KEY_EXACT,
+    FST_KEY_SUFFIX, HEADER_SIZE, IPV4_ENTRY_SIZE, IPV6_ENTRY_SIZE, KEYWORD_ENTRY_SIZE, MAGIC,
+    NO_PRIORITY, SECTION_ALIGN, SECTION_COUNT_V1, SECTION_COUNT_V2, SectionKind, offset, op,
 };
 use crate::types::{
-    Action, AruleError, AruleHeader, MatchDecision, MatchHit, REVERSED_KEY_BUF_LEN, SectionSlot,
-    host_contains_keyword_ci, write_reversed_domain_key,
+    Action, AruleError, AruleHeader, MAX_DOMAIN_LEN, MatchDecision, MatchHit, MatchInput, Network,
+    REVERSED_KEY_BUF_LEN, SectionSlot, host_contains_keyword_ci, user_agent_matches,
+    write_reversed_domain_key,
 };
 
 enum Backing {
@@ -52,14 +55,24 @@ pub struct Ipv6Entry {
     pub action_id: u32,
 }
 
-type SectionRanges = [(usize, usize, u32); 7];
+type SectionRanges = [(usize, usize, u32); 8];
 
-/// Validated, zero-copy `rules.arule` v1 matcher.
+use crate::complex_index::{
+    ComplexIndex, CxEntry, Guard, NEED_HOST, NEED_IP, NEED_NETWORK, NEED_PORT, NEED_PROCESS,
+    NEED_USER_AGENT, Need, RegexLeaf, contains,
+};
+
+/// Most candidate lists one lookup merges (unguarded + exact + one per host
+/// suffix). Hosts with more labels fall back to a full scan.
+const MAX_CX_SOURCES: usize = 24;
+
+/// Validated, zero-copy `rules.arule` v1 / v2 matcher.
 pub struct RuleMatcher {
     backing: Backing,
     header: AruleHeader,
     /// Section byte ranges indexed by `SectionKind as usize - 1`.
     section_ranges: SectionRanges,
+    cx: ComplexIndex,
 }
 
 impl RuleMatcher {
@@ -92,11 +105,12 @@ impl RuleMatcher {
         expected_generation: Option<u64>,
     ) -> Result<Self, AruleError> {
         let bytes = backing.as_slice();
-        let (header, section_ranges) = validate_arule_bytes(bytes, expected_generation)?;
+        let (header, section_ranges, cx) = validate_arule_bytes(bytes, expected_generation)?;
         Ok(Self {
             backing,
             header,
             section_ranges,
+            cx,
         })
     }
 
@@ -119,28 +133,44 @@ impl RuleMatcher {
         Action::from_raw(kind, group_index).ok()
     }
 
-    /// First-stage rule decision (zero heap allocations, `ARULE_FORMAT.md §4.2`).
+    /// First-stage rule decision with host and IP only (`ARULE_FORMAT.md §4.2`).
+    ///
+    /// Same as [`Self::decide_input`] with every other [`MatchInput`] field unknown.
     #[must_use]
     pub fn decide(&self, host: Option<&str>, dst_ip: Option<IpAddr>) -> MatchDecision {
+        self.decide_input(&MatchInput::host_ip(host, dst_ip))
+    }
+
+    /// First-stage rule decision (zero heap allocations, `ARULE_FORMAT.md §4.2`).
+    #[must_use]
+    pub fn decide_input(&self, input: &MatchInput<'_>) -> MatchDecision {
         let mut best = self.default_hit();
 
-        if let Some(h) = host
+        if let Some(h) = input.host
             && let Some(hit) = self.domain_hit(h)
             && hit.priority < best.priority
         {
             best = hit;
         }
 
-        if let Some(ip) = dst_ip {
+        if let Some(ip) = input.dst_ip {
             if let Some(hit) = self.ip_lookup_all(ip)
                 && hit.priority < best.priority
             {
                 best = hit;
             }
+            if let Some(hit) = self.complex_hit(input, Some(ip), 0, best.priority) {
+                best = hit;
+            }
             return MatchDecision::Decided(best);
         }
 
+        // Without an IP, COMPLEX rules at or after `p_r` are evaluated only
+        // after resolution (they may test the resolved IP).
         let p_r = self.header.first_resolving_ip_priority;
+        if let Some(hit) = self.complex_hit(input, None, 0, best.priority.min(p_r)) {
+            best = hit;
+        }
         if p_r == NO_PRIORITY || best.priority < p_r {
             MatchDecision::Decided(best)
         } else {
@@ -148,18 +178,49 @@ impl RuleMatcher {
         }
     }
 
-    /// Second-stage decision after DNS resolution (`ARULE_FORMAT.md §4.2`).
+    /// Second-stage decision after DNS resolution, host and IP only.
+    ///
+    /// Same as [`Self::decide_after_resolve_input`] with an empty input, which
+    /// is exact for any generation whose `COMPLEX` rules at or after `p_r` do
+    /// not test the host, port, network, process or User-Agent. Callers that
+    /// know more about the connection should use the `_input` form.
     #[must_use]
     pub fn decide_after_resolve(&self, best: MatchHit, resolved_ip: Option<IpAddr>) -> MatchHit {
-        let Some(ip) = resolved_ip else {
-            return best;
-        };
-        if let Some(hit) = self.ip_lookup_post_resolve(ip)
-            && hit.priority < best.priority
+        self.decide_after_resolve_input(&MatchInput::default(), best, resolved_ip)
+    }
+
+    /// Second-stage decision after DNS resolution (`ARULE_FORMAT.md §4.2`).
+    ///
+    /// `best` is the hit of a `NeedResolve`; `input` must be the same input
+    /// the first stage saw. `resolved_ip == None` (resolution failed) still
+    /// evaluates the deferred `COMPLEX` rules, with the IP unknown.
+    #[must_use]
+    pub fn decide_after_resolve_input(
+        &self,
+        input: &MatchInput<'_>,
+        best: MatchHit,
+        resolved_ip: Option<IpAddr>,
+    ) -> MatchHit {
+        let mut out = best;
+        if let Some(ip) = resolved_ip
+            && let Some(hit) = self.ip_lookup_post_resolve(ip)
+            && hit.priority < out.priority
         {
-            return hit;
+            out = hit;
         }
-        best
+        let p_r = self.header.first_resolving_ip_priority;
+        if p_r != NO_PRIORITY
+            && let Some(hit) = self.complex_hit(input, resolved_ip, p_r, out.priority)
+        {
+            out = hit;
+        }
+        out
+    }
+
+    /// Number of `COMPLEX` entries (0 for a v1 file).
+    #[must_use]
+    pub fn complex_rule_count(&self) -> u32 {
+        self.section(SectionKind::Complex).1
     }
 
     /// Returns all entries in `IPV4_ALL` (for test/diagnostic inspection).
@@ -307,6 +368,281 @@ impl RuleMatcher {
         }
     }
 
+    /// First `COMPLEX` entry with `lo <= priority < hi` whose program is true.
+    ///
+    /// Candidates come from the load-time index (§4.5); they are merged in
+    /// entry order (= priority order), so the first true one is the best.
+    fn complex_hit(
+        &self,
+        input: &MatchInput<'_>,
+        ip: Option<IpAddr>,
+        lo: u32,
+        hi: u32,
+    ) -> Option<MatchHit> {
+        let cx = &self.cx;
+        if cx.entries.is_empty() || lo >= hi {
+            return None;
+        }
+        let mut have = 0u8;
+        if input.host.is_some() {
+            have |= NEED_HOST;
+        }
+        if ip.is_some() {
+            have |= NEED_IP;
+        }
+        if input.dst_port.is_some() {
+            have |= NEED_PORT;
+        }
+        if input.network.is_some() {
+            have |= NEED_NETWORK;
+        }
+        if input.process.is_some() {
+            have |= NEED_PROCESS;
+        }
+        if input.user_agent.is_some() {
+            have |= NEED_USER_AGENT;
+        }
+        let (sec, _) = self.section(SectionKind::Complex);
+        let visit = |idx: u32| -> Option<Option<MatchHit>> {
+            // Some(None): keep going; None: stop (priority bound reached).
+            let e = cx.entries.get(idx as usize)?;
+            if e.priority >= hi {
+                return None;
+            }
+            if e.priority < lo || e.need_mask & !have != 0 {
+                return Some(None);
+            }
+            let prog = sec.get(e.prog_off..e.prog_off.saturating_add(e.prog_len))?;
+            if self.eval_program(prog, e.prog_off, input, ip) {
+                return Some(self.make_hit(e.priority, e.action_id));
+            }
+            Some(None)
+        };
+
+        // Candidate lists.
+        let empty: &[u32] = &[];
+        let mut sources: [&[u32]; MAX_CX_SOURCES] = [empty; MAX_CX_SOURCES];
+        let mut n = 0usize;
+        let mut full_scan = false;
+        push_source(&mut sources, &mut n, &mut full_scan, &cx.unguarded);
+        let mut hbuf = [0u8; MAX_DOMAIN_LEN];
+        if let Some(h) = input.host {
+            let hb = h.trim().trim_end_matches('.').as_bytes();
+            match hbuf.get_mut(..hb.len()) {
+                Some(dst) => {
+                    dst.copy_from_slice(hb);
+                    dst.make_ascii_lowercase();
+                    let lower: &[u8] = dst;
+                    if let Some(l) = cx.exact.get(lower) {
+                        push_source(&mut sources, &mut n, &mut full_scan, l);
+                    }
+                    if let Some(l) = cx.suffix.get(lower) {
+                        push_source(&mut sources, &mut n, &mut full_scan, l);
+                    }
+                    for (i, &b) in lower.iter().enumerate() {
+                        if b == b'.'
+                            && let Some(tail) = lower.get(i + 1..)
+                            && let Some(l) = cx.suffix.get(tail)
+                        {
+                            push_source(&mut sources, &mut n, &mut full_scan, l);
+                        }
+                    }
+                }
+                None => full_scan = true,
+            }
+        }
+
+        if full_scan {
+            for idx in 0..cx.entries.len() as u32 {
+                match visit(idx) {
+                    Some(Some(hit)) => return Some(hit),
+                    Some(None) => {}
+                    None => return None,
+                }
+            }
+            return None;
+        }
+
+        // k-way merge of the sorted lists by entry index.
+        let mut cursors = [0usize; MAX_CX_SOURCES];
+        loop {
+            let mut best: Option<(usize, u32)> = None;
+            for (k, list) in sources.iter().take(n).enumerate() {
+                let c = cursors.get(k).copied().unwrap_or(usize::MAX);
+                if let Some(&idx) = list.get(c)
+                    && best.is_none_or(|(_, b)| idx < b)
+                {
+                    best = Some((k, idx));
+                }
+            }
+            let (k, idx) = best?;
+            if let Some(c) = cursors.get_mut(k) {
+                *c += 1;
+            }
+            match visit(idx) {
+                Some(Some(hit)) => return Some(hit),
+                Some(None) => {}
+                None => return None,
+            }
+        }
+    }
+
+    /// Evaluates a validated postfix program on a fixed-size stack.
+    fn eval_program(
+        &self,
+        prog: &[u8],
+        prog_off: usize,
+        input: &MatchInput<'_>,
+        ip: Option<IpAddr>,
+    ) -> bool {
+        let mut stack = [false; COMPLEX_MAX_STACK];
+        let mut sp = 0usize;
+        let mut pos = 0usize;
+        let host = input.host.map(|h| h.trim().trim_end_matches('.'));
+        while let Some(&code) = prog.get(pos) {
+            let leaf_pos = pos;
+            pos += 1;
+            let value = match code {
+                op::AND | op::OR => {
+                    if sp < 2 {
+                        return false;
+                    }
+                    let b = stack.get(sp - 1).copied().unwrap_or(false);
+                    let a = stack.get(sp - 2).copied().unwrap_or(false);
+                    sp -= 2;
+                    if code == op::AND { a && b } else { a || b }
+                }
+                op::NOT => {
+                    if sp < 1 {
+                        return false;
+                    }
+                    sp -= 1;
+                    !stack.get(sp).copied().unwrap_or(true)
+                }
+                op::DOMAIN
+                | op::DOMAIN_SUFFIX
+                | op::DOMAIN_KEYWORD
+                | op::DOMAIN_REGEX
+                | op::PROCESS_NAME
+                | op::USER_AGENT => {
+                    let Some((bytes, next)) = read_str(prog, pos) else {
+                        return false;
+                    };
+                    pos = next;
+                    match code {
+                        op::DOMAIN => {
+                            host.is_some_and(|h| h.as_bytes().eq_ignore_ascii_case(bytes))
+                        }
+                        op::DOMAIN_SUFFIX => host.is_some_and(|h| suffix_matches(h, bytes)),
+                        op::DOMAIN_KEYWORD => {
+                            host.is_some_and(|h| host_contains_keyword_ci(h, bytes))
+                        }
+                        op::DOMAIN_REGEX => {
+                            host.is_some_and(|h| self.regex_matches(prog_off + leaf_pos, h))
+                        }
+                        op::PROCESS_NAME => input.process.is_some_and(|p| p.as_bytes() == bytes),
+                        _ => input
+                            .user_agent
+                            .is_some_and(|ua| user_agent_matches(bytes, ua.as_bytes())),
+                    }
+                }
+                op::IP_CIDR4 => {
+                    let (Some(net), Some(&prefix)) =
+                        (read_u32_be(prog, pos + 1), prog.get(pos + 5))
+                    else {
+                        return false;
+                    };
+                    pos += 6;
+                    match ip {
+                        Some(IpAddr::V4(a)) => {
+                            let mask = if prefix == 0 {
+                                0
+                            } else {
+                                u32::MAX << (32 - u32::from(prefix.min(32)))
+                            };
+                            (u32::from(a) & mask) == (net & mask)
+                        }
+                        _ => false,
+                    }
+                }
+                op::IP_CIDR6 => {
+                    let (Some(net), Some(&prefix)) =
+                        (read_u128_be(prog, pos + 1), prog.get(pos + 17))
+                    else {
+                        return false;
+                    };
+                    pos += 18;
+                    match ip {
+                        Some(IpAddr::V6(a)) => {
+                            let mask = if prefix == 0 {
+                                0
+                            } else {
+                                u128::MAX << (128 - u32::from(prefix.min(128)))
+                            };
+                            (u128::from(a) & mask) == (net & mask)
+                        }
+                        _ => false,
+                    }
+                }
+                op::DST_PORT => {
+                    let Some(n) = read_u16_le(prog, pos) else {
+                        return false;
+                    };
+                    pos += 2;
+                    let mut hit = false;
+                    for _ in 0..n {
+                        let (Some(lo), Some(hi)) =
+                            (read_u16_le(prog, pos), read_u16_le(prog, pos + 2))
+                        else {
+                            return false;
+                        };
+                        pos += 4;
+                        if input.dst_port.is_some_and(|p| lo <= p && p <= hi) {
+                            hit = true;
+                        }
+                    }
+                    hit
+                }
+                op::NETWORK => {
+                    let Some(&n) = prog.get(pos) else {
+                        return false;
+                    };
+                    pos += 1;
+                    let want = if n == 1 { Network::Tcp } else { Network::Udp };
+                    input.network == Some(want)
+                }
+                _ => return false,
+            };
+            let Some(slot) = stack.get_mut(sp) else {
+                return false;
+            };
+            *slot = value;
+            sp += 1;
+        }
+        sp == 1 && stack.first().copied().unwrap_or(false)
+    }
+
+    /// Matches a regex leaf against the host, lowercased in a stack buffer,
+    /// after a cheap required-literal check.
+    fn regex_matches(&self, leaf_off: usize, host: &str) -> bool {
+        let Some(leaf) = self.cx.regex(leaf_off) else {
+            return false;
+        };
+        let bytes = host.as_bytes();
+        let mut buf = [0u8; MAX_DOMAIN_LEN];
+        let Some(dst) = buf.get_mut(..bytes.len()) else {
+            return false;
+        };
+        dst.copy_from_slice(bytes);
+        dst.make_ascii_lowercase();
+        if let Some(lit) = &leaf.required_literal
+            && !contains(dst, lit)
+        {
+            return false;
+        }
+        std::str::from_utf8(dst).is_ok_and(|s| leaf.regex.is_match(s))
+    }
+
     fn ip_lookup_all(&self, ip: IpAddr) -> Option<MatchHit> {
         match ip {
             IpAddr::V4(v4) => self.lookup_ipv4(SectionKind::Ipv4All, v4),
@@ -420,6 +756,47 @@ impl RuleMatcher {
     }
 }
 
+fn push_source<'a>(
+    sources: &mut [&'a [u32]; MAX_CX_SOURCES],
+    n: &mut usize,
+    full_scan: &mut bool,
+    list: &'a [u32],
+) {
+    if list.is_empty() {
+        return;
+    }
+    match sources.get_mut(*n) {
+        Some(slot) => {
+            *slot = list;
+            *n += 1;
+        }
+        None => *full_scan = true,
+    }
+}
+
+/// `host` equals `suffix` or ends with `.` + `suffix` (ASCII case-insensitive).
+fn suffix_matches(host: &str, suffix: &[u8]) -> bool {
+    let h = host.as_bytes();
+    if h.len() == suffix.len() {
+        return h.eq_ignore_ascii_case(suffix);
+    }
+    if h.len() <= suffix.len() {
+        return false;
+    }
+    let cut = h.len() - suffix.len();
+    h.get(cut..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+        && h.get(cut - 1) == Some(&b'.')
+}
+
+/// Reads a `u16` length-prefixed byte string; returns it and the next offset.
+fn read_str(buf: &[u8], pos: usize) -> Option<(&[u8], usize)> {
+    let len = usize::from(read_u16_le(buf, pos)?);
+    let start = pos + 2;
+    let end = start.checked_add(len)?;
+    Some((buf.get(start..end)?, end))
+}
+
 fn unpack_fst_val(val: u64) -> (u32, u32) {
     ((val >> 32) as u32, (val & 0xFFFF_FFFF) as u32)
 }
@@ -428,7 +805,7 @@ fn unpack_fst_val(val: u64) -> (u32, u32) {
 fn validate_arule_bytes(
     bytes: &[u8],
     expected_generation: Option<u64>,
-) -> Result<(AruleHeader, SectionRanges), AruleError> {
+) -> Result<(AruleHeader, SectionRanges, ComplexIndex), AruleError> {
     // §7.1: file_size >= 256 and matches actual size
     if bytes.len() < HEADER_SIZE {
         return Err(AruleError::FileTooSmall {
@@ -450,7 +827,7 @@ fn validate_arule_bytes(
         actual: bytes.len(),
         minimum: HEADER_SIZE,
     })?;
-    if version != FORMAT_VERSION {
+    if version != FORMAT_VERSION && version != FORMAT_VERSION_V1 {
         return Err(AruleError::UnsupportedVersion(version));
     }
 
@@ -510,25 +887,37 @@ fn validate_arule_bytes(
         read_u32_le(bytes, offset::FIRST_RESOLVING_IP_PRIORITY).unwrap_or(NO_PRIORITY);
     let section_count = read_u32_le(bytes, offset::SECTION_COUNT).unwrap_or(0);
 
-    // §7.4: section_count == 7; all 7 kinds appear once; bounds & non-overlapping
-    if section_count != SECTION_COUNT_V1 {
+    // §7.4: section_count matches the version (v1: 7, v2: 8); every kind of
+    // that version appears once; bounds & non-overlapping
+    let expected_sections = if version == FORMAT_VERSION_V1 {
+        SECTION_COUNT_V1
+    } else {
+        SECTION_COUNT_V2
+    };
+    if section_count != expected_sections {
         return Err(AruleError::InvalidSectionCount(section_count));
     }
 
-    let mut seen_kinds = [false; 7];
+    let mut seen_kinds = [false; 8];
     let mut slots = [SectionSlot {
         kind: SectionKind::DomainFst,
         entry_count: 0,
         offset: 0,
         length: 0,
-    }; 7];
-    let mut ranges = [(0usize, 0usize, 0u32); 7];
-    let mut span_check: Vec<(usize, usize)> = Vec::with_capacity(7);
+    }; 8];
+    if let Some(last) = slots.last_mut() {
+        last.kind = SectionKind::Complex;
+    }
+    let mut ranges = [(0usize, 0usize, 0u32); 8];
+    let mut span_check: Vec<(usize, usize)> = Vec::with_capacity(8);
 
-    for i in 0..7usize {
+    for i in 0..(expected_sections as usize) {
         let base = offset::SECTION_TABLE + i * 16;
         let raw_kind = read_u32_le(bytes, base).unwrap_or(0);
         let kind = section_kind_from_u32(raw_kind)?;
+        if kind == SectionKind::Complex && version == FORMAT_VERSION_V1 {
+            return Err(AruleError::InvalidSectionKind(raw_kind));
+        }
         let kind_idx = (kind as usize) - 1;
         if seen_kinds.get(kind_idx).copied().unwrap_or(true) {
             return Err(AruleError::DuplicateSectionKind(kind));
@@ -565,7 +954,7 @@ fn validate_arule_bytes(
             SectionKind::Ipv4All | SectionKind::Ipv4PostResolve => Some(IPV4_ENTRY_SIZE),
             SectionKind::Ipv6All | SectionKind::Ipv6PostResolve => Some(IPV6_ENTRY_SIZE),
             SectionKind::Actions => Some(ACTION_ENTRY_SIZE),
-            SectionKind::DomainFst | SectionKind::Keywords => None,
+            SectionKind::DomainFst | SectionKind::Keywords | SectionKind::Complex => None,
         };
         if let Some(esz) = fixed_entry_size {
             let expected_len = (entry_count as usize).checked_mul(esz);
@@ -729,6 +1118,18 @@ fn validate_arule_bytes(
         validate_ipv6_section(sec, count as usize, action_count)?;
     }
 
+    // §7.8: COMPLEX section (v2)
+    let (cx_off, cx_len, cx_entries) = range_for(&ranges, SectionKind::Complex);
+    let cx_sec = bytes
+        .get(cx_off..cx_off + cx_len)
+        .ok_or_else(|| AruleError::InvalidComplexSection("out of bounds".to_string()))?;
+    let cx = validate_complex_section(
+        cx_sec,
+        cx_entries,
+        action_count,
+        first_resolving_ip_priority,
+    )?;
+
     let header = AruleHeader {
         file_size,
         generation,
@@ -742,7 +1143,217 @@ fn validate_arule_bytes(
         sections: slots,
     };
 
-    Ok((header, ranges))
+    Ok((header, ranges, cx))
+}
+
+fn cx_err(msg: &str) -> AruleError {
+    AruleError::InvalidComplexSection(msg.to_string())
+}
+
+/// ARULE_FORMAT §7.8: entry table, program bounds, program well-formedness,
+/// flags and regex compilation. Returns the compiled regex leaves.
+fn validate_complex_section(
+    sec: &[u8],
+    count: u32,
+    action_count: u32,
+    p_r: u32,
+) -> Result<ComplexIndex, AruleError> {
+    let mut cx = ComplexIndex::default();
+    if count > COMPLEX_MAX_RULES {
+        return Err(cx_err("too many entries"));
+    }
+    let table_bytes = (count as usize)
+        .checked_mul(COMPLEX_ENTRY_SIZE)
+        .ok_or_else(|| cx_err("table size overflow"))?;
+    if table_bytes > sec.len() {
+        return Err(cx_err("entry table exceeds section length"));
+    }
+    let mut prev_prio = 0u32;
+    for i in 0..(count as usize) {
+        let base = i * COMPLEX_ENTRY_SIZE;
+        let field = |o: usize| read_u32_le(sec, base + o).ok_or_else(|| cx_err("truncated"));
+        let prio = field(0)?;
+        let action_id = field(4)?;
+        let prog_off = field(8)? as usize;
+        let prog_len = field(12)? as usize;
+        let flags = field(16)?;
+        let reserved = field(20)?;
+        if i > 0 && prio < prev_prio {
+            return Err(cx_err("entries not sorted by ascending priority"));
+        }
+        prev_prio = prio;
+        if prio == NO_PRIORITY {
+            return Err(cx_err("entry has no priority"));
+        }
+        if action_id >= action_count {
+            return Err(AruleError::InvalidActionId {
+                action_id,
+                action_count,
+            });
+        }
+        if reserved != 0 || flags & !COMPLEX_FLAGS_KNOWN != 0 {
+            return Err(cx_err("reserved bits set"));
+        }
+        if prog_len == 0 || prog_len > COMPLEX_MAX_PROGRAM_LEN {
+            return Err(cx_err("program length out of range"));
+        }
+        let prog_end = prog_off
+            .checked_add(prog_len)
+            .ok_or_else(|| cx_err("program overflow"))?;
+        if prog_off < table_bytes || prog_end > sec.len() {
+            return Err(cx_err("program out of section bounds"));
+        }
+        let prog = sec
+            .get(prog_off..prog_end)
+            .ok_or_else(|| cx_err("program out of bounds"))?;
+        let (resolving, need) = validate_program(prog, prog_off, &mut cx.regexes)?;
+        if resolving != (flags & COMPLEX_FLAG_RESOLVING_IP != 0) {
+            return Err(cx_err("resolving-IP flag does not match the program"));
+        }
+        if resolving && (p_r == NO_PRIORITY || prio < p_r) {
+            return Err(cx_err(
+                "resolving entry precedes first_resolving_ip_priority",
+            ));
+        }
+        cx.push(
+            CxEntry {
+                priority: prio,
+                action_id,
+                prog_off,
+                prog_len,
+                need_mask: need.mask,
+            },
+            need.guard,
+        );
+    }
+    cx.regexes.sort_unstable_by_key(|r| r.offset);
+    Ok(cx)
+}
+
+/// Checks one postfix program; returns whether it has a resolving IP leaf and
+/// the necessary conditions used by the prefilter index (§4.5).
+fn validate_program(
+    prog: &[u8],
+    prog_off: usize,
+    regexes: &mut Vec<RegexLeaf>,
+) -> Result<(bool, Need), AruleError> {
+    let mut needs: Vec<Need> = Vec::with_capacity(4);
+    let mut sp = 0usize;
+    let mut pos = 0usize;
+    let mut resolving = false;
+    let truncated = || cx_err("truncated program");
+    while let Some(&code) = prog.get(pos) {
+        let leaf_pos = pos;
+        pos += 1;
+        match code {
+            op::AND | op::OR => {
+                let (Some(b), Some(a)) = (needs.pop(), needs.pop()) else {
+                    return Err(cx_err("operator stack underflow"));
+                };
+                needs.push(if code == op::AND {
+                    Need::and(a, b)
+                } else {
+                    Need::or(&a, &b)
+                });
+                sp -= 1;
+                continue;
+            }
+            op::NOT => {
+                if needs.pop().is_none() {
+                    return Err(cx_err("operator stack underflow"));
+                }
+                needs.push(Need::default());
+                continue;
+            }
+            op::DOMAIN
+            | op::DOMAIN_SUFFIX
+            | op::DOMAIN_KEYWORD
+            | op::PROCESS_NAME
+            | op::USER_AGENT
+            | op::DOMAIN_REGEX => {
+                let (bytes, next) = read_str(prog, pos).ok_or_else(truncated)?;
+                pos = next;
+                if bytes.is_empty() {
+                    return Err(cx_err("empty string leaf"));
+                }
+                let lower = || bytes.to_ascii_lowercase();
+                needs.push(match code {
+                    op::DOMAIN => Need::leaf(NEED_HOST, Some(Guard::Exact(lower()))),
+                    op::DOMAIN_SUFFIX => Need::leaf(NEED_HOST, Some(Guard::Suffix(lower()))),
+                    op::DOMAIN_KEYWORD => Need::leaf(NEED_HOST, None),
+                    op::PROCESS_NAME => Need::leaf(NEED_PROCESS, None),
+                    op::USER_AGENT => Need::leaf(NEED_USER_AGENT, None),
+                    _ => {
+                        if bytes.len() > COMPLEX_MAX_REGEX_LEN || regexes.len() >= COMPLEX_MAX_REGEX
+                        {
+                            return Err(cx_err("regex limit exceeded"));
+                        }
+                        let pat =
+                            std::str::from_utf8(bytes).map_err(|_| cx_err("regex is not UTF-8"))?;
+                        let regex = regex_lite::Regex::new(pat)
+                            .map_err(|_| cx_err("regex does not compile"))?;
+                        let hints = crate::regex_hint::analyze(pat);
+                        regexes.push(RegexLeaf {
+                            offset: prog_off + leaf_pos,
+                            regex,
+                            required_literal: hints.required_literal.map(Vec::into_boxed_slice),
+                        });
+                        Need::leaf(NEED_HOST, hints.suffix_guard.map(Guard::Suffix))
+                    }
+                });
+            }
+            op::IP_CIDR4 | op::IP_CIDR6 => {
+                let (addr_len, max_prefix) = if code == op::IP_CIDR4 {
+                    (4, 32)
+                } else {
+                    (16, 128)
+                };
+                let flags = *prog.get(pos).ok_or_else(truncated)?;
+                let prefix = *prog.get(pos + 1 + addr_len).ok_or_else(truncated)?;
+                if flags & !1 != 0 || prefix > max_prefix {
+                    return Err(cx_err("invalid IP leaf"));
+                }
+                if flags & 1 == 0 {
+                    resolving = true;
+                }
+                needs.push(Need::leaf(NEED_IP, None));
+                pos += 2 + addr_len;
+            }
+            op::DST_PORT => {
+                let n = usize::from(read_u16_le(prog, pos).ok_or_else(truncated)?);
+                if n == 0 {
+                    return Err(cx_err("empty port leaf"));
+                }
+                pos += 2;
+                for _ in 0..n {
+                    let lo = read_u16_le(prog, pos).ok_or_else(truncated)?;
+                    let hi = read_u16_le(prog, pos + 2).ok_or_else(truncated)?;
+                    if lo > hi {
+                        return Err(cx_err("port range lo > hi"));
+                    }
+                    pos += 4;
+                }
+                needs.push(Need::leaf(NEED_PORT, None));
+            }
+            op::NETWORK => {
+                let n = *prog.get(pos).ok_or_else(truncated)?;
+                if n != 1 && n != 2 {
+                    return Err(cx_err("invalid network leaf"));
+                }
+                needs.push(Need::leaf(NEED_NETWORK, None));
+                pos += 1;
+            }
+            _ => return Err(cx_err("unknown opcode")),
+        }
+        sp += 1;
+        if sp > COMPLEX_MAX_STACK {
+            return Err(cx_err("expression too deep"));
+        }
+    }
+    if sp != 1 {
+        return Err(cx_err("program does not reduce to one value"));
+    }
+    Ok((resolving, needs.pop().unwrap_or_default()))
 }
 
 fn validate_ipv4_section(sec: &[u8], count: usize, action_count: u32) -> Result<(), AruleError> {
@@ -811,7 +1422,7 @@ fn validate_ipv6_section(sec: &[u8], count: usize, action_count: u32) -> Result<
     Ok(())
 }
 
-fn range_for(ranges: &[(usize, usize, u32); 7], kind: SectionKind) -> (usize, usize, u32) {
+fn range_for(ranges: &[(usize, usize, u32); 8], kind: SectionKind) -> (usize, usize, u32) {
     ranges
         .get((kind as usize).saturating_sub(1))
         .copied()
@@ -827,6 +1438,7 @@ fn section_kind_from_u32(v: u32) -> Result<SectionKind, AruleError> {
         5 => Ok(SectionKind::Ipv6All),
         6 => Ok(SectionKind::Ipv6PostResolve),
         7 => Ok(SectionKind::Actions),
+        8 => Ok(SectionKind::Complex),
         other => Err(AruleError::InvalidSectionKind(other)),
     }
 }

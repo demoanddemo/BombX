@@ -5,12 +5,13 @@
 
 ## Current
 - **Milestone**: **M4.6 规则语义补全**（`docs/plans/M4.6.md`, Approved 2026-12-17）; M4.7 gRPC/H2/HTTPUpgrade (`docs/plans/M4.7.md`) approved and queued after it
-- **Task**: T2 done — GEO data from user-supplied URLs (Q1 (a), nothing bundled): `aether-ir::geo` (MMDB + v2fly `geoip.dat` / `geosite.dat` readers, never panic on bad input), `IP-ASN` rule (IR + compiler `CompileOptions.asn`), facade `geo_data.rs` (download to `<data_dir>/geo/`, atomic write, keep old file on failure) wired into `compile_and_activate`. **New facade methods** (Q13): `set_geo_data_sources`, `refresh_geo_data`, `get_geo_data_status` + records `GeoDataSources` / `GeoFileStatus` / `GeoDataStatus` (UniFFI + FRB mirrored, `FACADE_INDEX.md` regenerated). `aether-facade` gains dev-dependency `aether-rules` (compiler, mmap-reader). SwiftUI: Settings → "GEO 数据" page. Tests: `aether-ir --test geo` 9/9, `aether-facade --test m46_geo_rules` 2/2. Earlier: T1 NeedResolve fix (`aether_engine::route`, `need_resolve_route` 7/7).
+- **Task**: T3 done — `rules.arule` v2 (ADR-0012): new `COMPLEX` section (kind 8, postfix bytecode: `AND`/`OR`/`NOT`, `DOMAIN`/`-SUFFIX`/`-KEYWORD`/`-REGEX`, `IP-CIDR(6)` with no-resolve, `DST-PORT`, `NETWORK`, `PROCESS-NAME`, `USER-AGENT`); `format_version = 2`, reader still accepts v1; `MatchInput` + `decide_input` / `decide_after_resolve_input` (old `decide` / `decide_after_resolve` kept as thin wrappers); complex rules with a resolving IP leaf count in `p_r`, complex rules at/after `p_r` are evaluated after resolution; §7.8 validation; load-time prefilter index (ARULE_FORMAT §4.5) keeps 100k rules + 500 complex (200 regex) at p99 ≈ 420–470 ns locally (linear scan was ≈ 14 µs). New dep `regex-lite 0.1` (Q12, both roles; feature isolation PASS). Engine `route.rs` now passes the host to the second stage. Tests: `complex_rules` 12/12, `oracle_equivalence` extended to complex rules (512 cases, mutation-checked), `corrupt_files` unsupported-version case moved from 2 to 3 (2 is now valid). Deviation: complex cases are not in `priority_vectors.json` yet (its text rule parser is test-local; added in T4 with the IR parser). Earlier: T2 GEO data + IP-ASN + 3 facade methods; T1 NeedResolve fix.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T3 `rules.arule` v2 `COMPLEX` + prefilter; `aether-rules` 24 test binaries/units PASS; bench `--complex 500` p99 ≈ 423 ns locally) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T2 GEO data + IP-ASN + 3 facade methods; `geo` 9/9, `m46_geo_rules` 2/2) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T1 NeedResolve fix + `need_resolve_route` 7/7) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS on macOS arm64 after real-iPhone Tailscale data-plane & iOS PacketTunnel fixes: shared `PeerTunnel` mux, `CloseWait` EOF, `Disco` Pong, `PreferredDERP` streaming keepalive, DERP `TCP_NODELAY` + failover, `project.yml` bundle version) |
@@ -39,7 +40,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- M4.6 T3: `rules.arule` v2 `COMPLEX` section (ADR-0012, `regex-lite`), then T4 (IR parsing of AND/OR/NOT, DST-PORT, NETWORK, DOMAIN-REGEX, USER-AGENT; sing-box `route.rules`).
+- M4.6 T4: IR parsing of `AND`/`OR`/`NOT` (nested), `DST-PORT`, `NETWORK`, `DOMAIN-REGEX`, `USER-AGENT`, `PROCESS-NAME` in logical rules, for Clash / Shadowrocket / sing-box `route.rules` (fixtures first), plus complex cases in `priority_vectors.json`; then T5 (facade mapping → `SourceRule::Complex`, simulator/export) and T6 (data plane passes port/network/UA).
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
@@ -55,6 +56,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Completed M4.6 T3 (`rules.arule` v2 `COMPLEX` section, v1-compatible reader, `MatchInput`, prefilter index, `regex-lite`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.6 T2 (GEO data via user URLs, `IP-ASN`, `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`, Settings GEO page); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Owner approved M4.6/M4.7 plans "按推荐来" (ADR-0012/0013 Accepted; Q1/Q12/Q13 resolved). Completed M4.6 T1 (NeedResolve → resolve → `decide_after_resolve` in TUN + local inbound, `aether_engine::route`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Compared repo against owner PRD (P0 / E0–E8); drafted M4.6 (rule semantics) and M4.7 (gRPC/H2/HTTPUpgrade) plans, gate proposals, ADR-0012/0013 (Proposed), Q12–Q14; docs only, no gate run (no code changed).

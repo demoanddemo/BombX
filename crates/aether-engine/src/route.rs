@@ -11,7 +11,7 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-use aether_rules::{MatchDecision, MatchHit, RuleMatcher};
+use aether_rules::{MatchDecision, MatchHit, MatchInput, RuleMatcher};
 use async_trait::async_trait;
 
 use crate::EngineError;
@@ -34,14 +34,16 @@ where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = Option<IpAddr>>,
 {
-    match matcher.decide(host, dst_ip) {
+    // Port / network / process / User-Agent are wired in M4.6 T6.
+    let input = MatchInput::host_ip(host, dst_ip);
+    match matcher.decide_input(&input) {
         MatchDecision::Decided(hit) => hit,
         MatchDecision::NeedResolve(best) => {
             let resolved = match host {
                 Some(h) => resolve(h.to_string()).await,
                 None => None,
             };
-            matcher.decide_after_resolve(best, resolved)
+            matcher.decide_after_resolve_input(&input, best, resolved)
         }
     }
 }
@@ -115,10 +117,12 @@ impl ResolveThenRouteOutbound {
 
     async fn finalize(&self) -> Result<(MatchHit, RoutedOutbound), EngineError> {
         let resolved = (self.resolver)(self.host.clone()).await;
+        // Same input the first stage saw (host only; Fake-IP / domain flows).
+        let input = MatchInput::host_ip(Some(&self.host), None);
         let hit = self
             .loaded
             .matcher
-            .decide_after_resolve(self.best, resolved);
+            .decide_after_resolve_input(&input, self.best, resolved);
         let routed = (self.router)(hit);
         let chain = match &routed {
             Some(r) => r.chain.clone(),

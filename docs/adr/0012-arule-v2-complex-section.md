@@ -34,3 +34,7 @@ v1 的 `rules.arule` 只有可索引的分区（域名 FST、关键字、IPv4/IP
 - 新增依赖：数据面 `regex-lite`（需 `check_feature_isolation.sh` 确认不引入被禁依赖）。
 - 新增测试：`complex_rules`、扩展的 `oracle_equivalence` / `corrupt_files`、fuzz 种子、bench `--complex 500`。
 - 重新评估时机：真实配置里复杂规则超过约 2000 条、或 bench 超出 `arule_lookup_p99_ns_max` 时，考虑为复杂规则的域名叶子建前置过滤索引。
+
+## 实施说明（2026-12-17，M4.6 T3）
+- 决策第 4 点的落地比原文更严格：没有 IP 时，优先级 ≥ `p_r` 的**所有**复杂规则（不只是带 `flags` 的）都推迟到解析之后求值，因为 mihomo 在 `p_r` 处解析后，后面的规则（包括带 `no-resolve` 的 IP 叶子）都能看到解析出的 IP；解析失败时这些规则仍按"IP 未知"求值。`oracle_equivalence` 对此逐条对照。
+- 线性扫描在 500 条复杂规则（含 200 条正则）下 p99 约 14 µs，超出 `arule_lookup_p99_ns_max`（2000 ns）。因此读取端在加载时建立预筛索引（字段掩码、域名守卫、正则必需字面量，ARULE_FORMAT §4.5），不改文件格式；同一 bench 下 p99 约 470 ns（无复杂规则时约 410 ns，本机 M 系列 Mac mini，非参考硬件）。"重新评估时机"一节提到的前置过滤因此提前实现。

@@ -98,12 +98,12 @@ fn rejects_bad_magic_version_header_size_generation_and_checksum() {
         AruleError::InvalidMagic(_)
     ));
 
-    // Bad format_version
+    // Bad format_version (1 and 2 are valid since ADR-0012)
     let mut blob = build_valid_blob();
-    blob[offset::FORMAT_VERSION..offset::FORMAT_VERSION + 2].copy_from_slice(&2u16.to_le_bytes());
+    blob[offset::FORMAT_VERSION..offset::FORMAT_VERSION + 2].copy_from_slice(&3u16.to_le_bytes());
     assert!(matches!(
         RuleMatcher::from_bytes(blob, None).err().unwrap(),
-        AruleError::UnsupportedVersion(2)
+        AruleError::UnsupportedVersion(3)
     ));
 
     // Bad header_size

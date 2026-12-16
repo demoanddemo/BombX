@@ -64,6 +64,8 @@ postcard = { version = "1.1", features = ["alloc"] }
 memmap2 = "0.9"
 fst = "0.4"
 blake3 = "1.6"
+# Linear-time regex for COMPLEX rule leaves (ADR-0012, Q12)
+regex-lite = "0.1"
 
 # Error & Observability
 thiserror = "2.0"

@@ -1,8 +1,12 @@
-//! Benchmark harness for `rules.arule` v1 (`scripts/gates/m1.sh`).
+//! Benchmark harness for `rules.arule` (`scripts/gates/m1.sh`).
 //!
 //! Usage:
 //!   cargo run --release -p aether-rules --all-features --example arule_bench -- \
-//!     --rules 100000 --json target/gates/arule_bench.json
+//!     --rules 100000 [--complex 500] --json target/gates/arule_bench.json
+//!
+//! `--complex N` puts N `COMPLEX` rules (40% `DOMAIN-REGEX`, the rest
+//! `AND(DOMAIN-SUFFIX, DST-PORT)`, none matching the queries) in front of the
+//! workload, so every lookup scans all of them (worst case, ADR-0012).
 
 #[cfg(all(feature = "compiler", feature = "mmap-reader"))]
 mod bench_impl {
@@ -11,11 +15,14 @@ mod bench_impl {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use aether_rules::{CompileOptions, RuleMatcher, SourceRule, compile_rules};
+    use aether_rules::{
+        CompileOptions, MatchInput, Network, RuleExpr, RuleMatcher, SourceRule, compile_rules,
+    };
 
     pub fn run() -> Result<(), String> {
         let mut rule_count: usize = 100_000;
         let mut json_out: Option<PathBuf> = None;
+        let mut complex_count: usize = 0;
 
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -27,6 +34,14 @@ mod bench_impl {
                     rule_count = val
                         .parse::<usize>()
                         .map_err(|e| format!("invalid --rules '{val}': {e}"))?;
+                }
+                "--complex" => {
+                    let val = args
+                        .next()
+                        .ok_or_else(|| "--complex requires a value".to_string())?;
+                    complex_count = val
+                        .parse::<usize>()
+                        .map_err(|e| format!("invalid --complex '{val}': {e}"))?;
                 }
                 "--json" => {
                     let val = args
@@ -40,7 +55,8 @@ mod bench_impl {
             }
         }
 
-        let rules = generate_workload(rule_count);
+        let mut rules = generate_complex(complex_count);
+        rules.extend(generate_workload(rule_count));
         let opts = CompileOptions {
             generation: 1,
             groups: vec!["Proxy".to_string(), "Media".to_string()],
@@ -85,7 +101,7 @@ mod bench_impl {
         // Warm up caches.
         for _ in 0..2000 {
             for (h, ip) in &queries {
-                let _ = black_box(matcher.decide(h.as_deref(), *ip));
+                let _ = black_box(matcher.decide_input(&input(h.as_deref(), *ip)));
             }
         }
 
@@ -100,7 +116,7 @@ mod bench_impl {
             for b in 0..BATCH {
                 let idx = (s * BATCH + b) % qlen;
                 if let Some((h, ip)) = queries.get(idx) {
-                    let _ = black_box(matcher.decide(h.as_deref(), *ip));
+                    let _ = black_box(matcher.decide_input(&input(h.as_deref(), *ip)));
                 }
             }
             let elapsed_ns = start.elapsed().as_nanos() as f64;
@@ -118,7 +134,7 @@ mod bench_impl {
         let p99_ns = percentile(&per_lookup_ns, 0.99);
 
         let report = format!(
-            "{{\n  \"rules\": {rule_count},\n  \"arule_bytes\": {arule_bytes},\n  \"compile_ms\": {compile_ms},\n  \"p50_ns\": {p50_ns:.1},\n  \"p99_ns\": {p99_ns:.1},\n  \"dirty_rss_delta_bytes\": {dirty_rss_delta_bytes}\n}}\n"
+            "{{\n  \"rules\": {rule_count},\n  \"complex_rules\": {complex_count},\n  \"arule_bytes\": {arule_bytes},\n  \"compile_ms\": {compile_ms},\n  \"p50_ns\": {p50_ns:.1},\n  \"p99_ns\": {p99_ns:.1},\n  \"dirty_rss_delta_bytes\": {dirty_rss_delta_bytes}\n}}\n"
         );
 
         if let Some(path) = json_out {
@@ -133,6 +149,35 @@ mod bench_impl {
         }
         print!("{report}");
         Ok(())
+    }
+
+    fn input(host: Option<&str>, ip: Option<IpAddr>) -> MatchInput<'_> {
+        MatchInput {
+            host,
+            dst_ip: ip,
+            dst_port: Some(443),
+            network: Some(Network::Tcp),
+            ..Default::default()
+        }
+    }
+
+    fn generate_complex(n: usize) -> Vec<SourceRule> {
+        (0..n)
+            .map(|i| {
+                let expr = if i % 5 < 2 {
+                    RuleExpr::DomainRegex(format!(r"^cx{i}-[a-z]+\.regex\.invalid$"))
+                } else {
+                    RuleExpr::And(vec![
+                        RuleExpr::DomainSuffix(format!("cx{i}.complex.invalid")),
+                        RuleExpr::DstPort(vec![(443, 443), (8443, 8443)]),
+                    ])
+                };
+                SourceRule::Complex {
+                    expr,
+                    target: "Proxy".to_string(),
+                }
+            })
+            .collect()
     }
 
     fn percentile(sorted: &[f64], q: f64) -> f64 {

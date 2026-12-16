@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use aether_ir::{IrNode, IrRule, ProfileIR, RuleTarget};
-use aether_rules::SourceRule;
+use aether_rules::{Network, RuleExpr, SourceRule};
 use aether_runtime::{BuiltInTarget, ProtocolConfig};
 
 use crate::{
@@ -59,8 +59,56 @@ fn format_source_rule(rule: &SourceRule) -> String {
             }
         }
         SourceRule::RuleSet { name, target } => format!("RULE-SET,{name},{target}"),
+        SourceRule::Complex { expr, target } => format!("{},{target}", format_rule_expr(expr)),
         SourceRule::Final { target } => format!("FINAL,{target}"),
         SourceRule::Unsupported { raw } => raw.clone(),
+    }
+}
+
+/// Clash / mihomo spelling of a `COMPLEX` expression, without the target:
+/// `AND,((DOMAIN-SUFFIX,x),(DST-PORT,443))`.
+pub(crate) fn format_rule_expr(expr: &RuleExpr) -> String {
+    let group = |name: &str, children: &[RuleExpr]| {
+        let inner: Vec<String> = children
+            .iter()
+            .map(|c| format!("({})", format_rule_expr(c)))
+            .collect();
+        format!("{name},({})", inner.join(","))
+    };
+    match expr {
+        RuleExpr::And(c) => group("AND", c),
+        RuleExpr::Or(c) => group("OR", c),
+        RuleExpr::Not(e) => group("NOT", std::slice::from_ref(e.as_ref())),
+        RuleExpr::Domain(d) => format!("DOMAIN,{d}"),
+        RuleExpr::DomainSuffix(d) => format!("DOMAIN-SUFFIX,{d}"),
+        RuleExpr::DomainKeyword(k) => format!("DOMAIN-KEYWORD,{k}"),
+        RuleExpr::DomainRegex(r) => format!("DOMAIN-REGEX,{r}"),
+        RuleExpr::IpCidr { cidr, no_resolve } => {
+            if *no_resolve {
+                format!("IP-CIDR,{cidr},no-resolve")
+            } else {
+                format!("IP-CIDR,{cidr}")
+            }
+        }
+        RuleExpr::DstPort(ranges) => {
+            let parts: Vec<String> = ranges
+                .iter()
+                .map(|&(lo, hi)| {
+                    if lo == hi {
+                        lo.to_string()
+                    } else {
+                        format!("{lo}-{hi}")
+                    }
+                })
+                .collect();
+            format!("DST-PORT,{}", parts.join("/"))
+        }
+        RuleExpr::Network(n) => match n {
+            Network::Tcp => "NETWORK,tcp".to_string(),
+            Network::Udp => "NETWORK,udp".to_string(),
+        },
+        RuleExpr::ProcessName(p) => format!("PROCESS-NAME,{p}"),
+        RuleExpr::UserAgent(ua) => format!("USER-AGENT,{ua}"),
     }
 }
 
@@ -74,6 +122,7 @@ fn rule_target(rule: &SourceRule) -> Option<&str> {
         | SourceRule::GeoSite { target, .. }
         | SourceRule::IpAsn { target, .. }
         | SourceRule::RuleSet { target, .. }
+        | SourceRule::Complex { target, .. }
         | SourceRule::Final { target } => Some(target.as_str()),
         SourceRule::Unsupported { .. } => None,
     }

@@ -1,8 +1,9 @@
-# ARULE_FORMAT.md — `rules.arule` v1 二进制格式与匹配语义（规范性）
+# ARULE_FORMAT.md — `rules.arule` v2 二进制格式与匹配语义（规范性）
 
 > 本文定义 `rules.arule` 的逐字节布局，以及数据面如何用它做出与 Clash/mihomo 一致的"按顺序首条命中"决策。
 > 布局常量在 `crates/aether-rules/src/lib.rs` 的 `format` 模块中逐一对应；表头自洽性由该文件里的 `const` 断言在**编译期**检查。
-> 背景与取舍见 ADR-0001。
+> 背景与取舍见 ADR-0001；v2 新增的 `COMPLEX` 段见 ADR-0012（M4.6）。
+> 版本：编译器写 v2；读取端在一个版本周期内同时接受 v1（7 段，无 `COMPLEX`）与 v2（8 段）。
 
 ---
 
@@ -12,6 +13,7 @@
 2. **跨分区统一比较**：最终结果是所有命中条目中优先级最小的那条，与条目来自哪个分区无关。
 3. **零拷贝、零对齐要求**：所有整数用 little-endian，所有 IP 地址用网络字节序（big-endian）的字节数组。读取时一律用 `from_le_bytes` / 字节切片比较，不需要按地址对齐，也不需要 `unsafe` 类型转换。唯一的 `unsafe` 是 mmap 调用本身。
 4. **数据面不认识 GEO / RULE-SET**：这些都在控制面编译期展开（§5）。
+5. **复杂规则仍按优先级比较**（v2）：逻辑 / 端口 / 网络 / 正则等无法建索引的规则放进 `COMPLEX` 段（§3.6），与其他分区一样参与"取优先级最小的命中"。
 
 ---
 
@@ -20,7 +22,7 @@
 | 偏移 | 长度 | 字段 | 说明 |
 |---:|---:|---|---|
 | 0 | 4 | `magic` | ASCII `"ARUL"` |
-| 4 | 2 | `format_version` | `u16`，等于 `1` |
+| 4 | 2 | `format_version` | `u16`，编译器写 `2`；读取端接受 `1` 或 `2` |
 | 6 | 2 | `header_size` | `u16`，等于 `256` |
 | 8 | 8 | `file_size` | `u64`，整个文件的字节数 |
 | 16 | 8 | `generation` | `u64`，**必须**等于同代 `runtime.bin` 的 generation |
@@ -28,8 +30,8 @@
 | 28 | 4 | `action_count` | `u32`，动作表条目数 |
 | 32 | 4 | `final_priority` | `u32`，`MATCH` / `FINAL` 规则的优先级；没有时为 `0xFFFF_FFFF` |
 | 36 | 4 | `final_action_id` | `u32`，`MATCH` 的动作；没有 `MATCH` 时为默认动作（`DIRECT` 的 id） |
-| 40 | 4 | `first_resolving_ip_priority` | `u32`，记作 `p_r`：**需要解析**（即未带 `no-resolve`）的 IP 类规则中最小的优先级；没有时为 `0xFFFF_FFFF` |
-| 44 | 4 | `section_count` | `u32`，v1 固定为 `7` |
+| 40 | 4 | `first_resolving_ip_priority` | `u32`，记作 `p_r`：**需要解析**的规则中最小的优先级，即未带 `no-resolve` 的 IP 类规则，以及含未带 `no-resolve` 的 IP 叶子的 `COMPLEX` 规则；没有时为 `0xFFFF_FFFF` |
+| 44 | 4 | `section_count` | `u32`，v1 为 `7`，v2 为 `8` |
 | 48 | 16 | 保留 | 全 0 |
 | 64 | 32 | `checksum` | 对**整个文件**计算的 BLAKE3，计算时把 64..96 这 32 字节视为全 0 |
 | 96 | 128 | `section_table` | 8 个槽位 × 16 B（§2.1），未使用的槽位全 0 |
@@ -44,7 +46,7 @@
 | 8 | 4 | `offset`：`u32`，相对文件开头；**必须** ≥ 256 且是 16 的倍数 |
 | 12 | 4 | `length`：`u32`，段的字节长度 |
 
-各段**禁止**重叠，且 `offset + length ≤ file_size`。v1 文件的 7 种 `kind` 必须各出现一次。
+各段**禁止**重叠，且 `offset + length ≤ file_size`。v1 文件的 7 种 `kind`（1–7）必须各出现一次，且不得出现 kind 8；v2 文件的 8 种 `kind`（1–8）必须各出现一次。
 
 ---
 
@@ -59,6 +61,7 @@
 | 5 | `IPV6_ALL` | 40 B | 同 3，IPv6 |
 | 6 | `IPV6_POST_RESOLVE` | 40 B | 同 4，IPv6 |
 | 7 | `ACTIONS` | 8 B | 动作表 |
+| 8 | `COMPLEX` | 24 B + 程序区 | 复杂规则（仅 v2，§3.6） |
 
 ### 3.1 `DOMAIN_FST`
 - **键** = 1 字节类型前缀 + 规范化域名按标签反转后的字符串。前缀 `b'E'`（`FST_KEY_EXACT`）表示精确匹配，`b'S'`（`FST_KEY_SUFFIX`）表示后缀匹配。
@@ -85,14 +88,48 @@
 
 `DIRECT` **必须**在动作表中出现，因为它是默认动作。
 
+### 3.6 `COMPLEX`（v2，ADR-0012）
+- 前 `entry_count × 24 B` 为条目，**必须按 `priority` 升序排列**（同一条 `RULE-SET` 展开出的多条可以同优先级）：
+
+  | 偏移 | 长度 | 字段 |
+  |---:|---:|---|
+  | 0 | 4 | `priority: u32` |
+  | 4 | 4 | `action_id: u32` |
+  | 8 | 4 | `program_offset: u32`（相对本段开头，必须落在条目表之后） |
+  | 12 | 4 | `program_len: u32`（1..=8192） |
+  | 16 | 4 | `flags: u32`：bit 0 = 程序含未带 `no-resolve` 的 IP 叶子（该规则参与 `p_r`）；其他位必须为 0 |
+  | 20 | 4 | 保留，必须为 0 |
+
+- 条目之后是程序区。**程序**是后缀式（逆波兰）字节码：叶子压入一个布尔值，`AND` / `OR` 弹出两个、压入一个，`NOT` 弹出一个、压入一个；结束时栈上必须恰好剩一个值。栈深上限 32（`COMPLEX_MAX_STACK`），求值用固定大小的栈数组，不分配堆内存。整数 little-endian，IP 网络序：
+
+  | 操作码 | 名称 | 操作数 | 为真的条件 |
+  |---:|---|---|---|
+  | `0x01` | `AND` | — | 两个值都为真 |
+  | `0x02` | `OR` | — | 任一值为真 |
+  | `0x03` | `NOT` | — | 取反 |
+  | `0x10` | `DOMAIN` | `u16` 长度 + 字节（小写） | host 与之相等（ASCII 忽略大小写） |
+  | `0x11` | `DOMAIN-SUFFIX` | 同上 | host 等于它或以 `.` + 它结尾 |
+  | `0x12` | `DOMAIN-KEYWORD` | 同上 | host 包含它 |
+  | `0x13` | `DOMAIN-REGEX` | `u16` 长度 + UTF-8 模式 | 小写化后的 host 匹配该正则（`regex-lite`，线性时间；单条 ≤ 1024 B，全文件 ≤ 2048 条） |
+  | `0x20` | `IP-CIDR`（v4） | `u8` 标志（bit 0 = no-resolve）+ 4 B 网络地址 + `u8` 前缀（≤ 32） | IP 已知且在网段内 |
+  | `0x21` | `IP-CIDR6` | `u8` 标志 + 16 B + `u8` 前缀（≤ 128） | 同上 |
+  | `0x30` | `DST-PORT` | `u16` 个数（≥ 1）+ 个数 × (`u16` lo, `u16` hi)，闭区间 | 目标端口已知且落在任一区间 |
+  | `0x31` | `NETWORK` | `u8`：1 = TCP，2 = UDP | 传输层已知且相等 |
+  | `0x40` | `PROCESS-NAME` | `u16` 长度 + 字节 | 进程名已知且完全相等（区分大小写） |
+  | `0x41` | `USER-AGENT` | `u16` 长度 + 字节 | User-Agent 已知且匹配该通配（`*` 匹配任意串，其余 ASCII 忽略大小写） |
+
+- 字段未知时，需要它的叶子为假（`NOT` 之后为真），与 mihomo 一致。
+
 ---
 
 ## 4. 匹配语义（规范性）
 
-### 4.1 输入
+### 4.1 输入（`MatchInput`）
 
 - `host: Option<&str>`：连接对应的域名。来源可以是 Fake-IP 反查、SNI / HTTP 嗅探，或直接按域名发起的请求。
 - `dst_ip: Option<IpAddr>`：**在规则匹配开始时**已经知道的真实目标 IP。通过 Fake-IP 到达的连接，这里**必须**是 `None`，因为 fake 地址不是真实目标。
+- `dst_port: Option<u16>`、`network: Option<TCP|UDP>`、`process: Option<&str>`、`user_agent: Option<&str>`（v2）：只被 `COMPLEX` 规则使用；拿不到时为 `None`。
+- `decide(host, ip)` 是只填前两项的便捷包装。
 
 ### 4.2 算法
 
@@ -104,17 +141,23 @@ if host is Some(h):
 
 if dst_ip is Some(ip):                                 // 一开始就知道 IP：所有 IP 规则都可能命中
     best := min(best, ip_lookup(IP*_ALL, ip))
+    best := min(best, complex(input, ip, 0 ≤ prio < best.priority))      // §4.5
     return Decided(best)
 
 // 只有域名，没有 IP
+best := min(best, complex(input, None, 0 ≤ prio < min(best.priority, p_r)))
 if p_r == NO_PRIORITY or best.priority < p_r:
-    return Decided(best)                               // 不存在需要解析的 IP 规则，或者在它之前已经命中：不解析
+    return Decided(best)                               // 不存在需要解析的规则，或者在它之前已经命中：不解析
 return NeedResolve(best)                               // 调用方按 DNS 策略解析 host，然后：
 
-decide_after_resolve(best, resolved_ip):
-    if resolved_ip is None: return best                // 解析失败：保持原结果
-    return min(best, ip_lookup(IP*_POST_RESOLVE, resolved_ip))
+decide_after_resolve(input, best, resolved_ip):         // input 与第一阶段相同
+    if resolved_ip is Some(ip):
+        best := min(best, ip_lookup(IP*_POST_RESOLVE, ip))
+    best := min(best, complex(input, resolved_ip, p_r ≤ prio < best.priority))
+    return best                                        // 解析失败（None）时，推迟的复杂规则仍按"IP 未知"求值
 ```
+
+`complex(input, ip, range)` 按优先级升序扫描 `COMPLEX` 中优先级落在 `range` 内的条目，用给定的 `ip` 求值，返回第一个为真的条目。没有 IP 时，优先级 ≥ `p_r` 的复杂规则推迟到解析之后才求值，因为 mihomo 在 `p_r` 处已经解析，之后的规则（包括带 `no-resolve` 的 IP 叶子）都能看到解析出的 IP。
 
 `min` 按 `priority` 比较。`p_r == NO_PRIORITY` 的判断不能省：否则在没有任何需要解析的 IP 规则、且没有规则命中时，`u32::MAX < u32::MAX` 为假，会白做一次 DNS 解析（结果不变，但多了开销，也和 mihomo 的行为不一致）。这个边界是 oracle 差分测试发现的。不同源规则的优先级互不相同；同一条源规则展开出的多个条目共用同一个优先级和动作，所以不会出现平局。
 
@@ -136,6 +179,18 @@ mihomo 按顺序逐条检查规则。遇到第一条未带 `no-resolve` 的 IP �
 
 `test-fixtures/rules/priority_vectors.json` 用具体用例覆盖了以上每一种情况，`m1` 门禁会运行它。
 
+`COMPLEX` 规则同理：含需解析 IP 叶子的复杂规则就是 mihomo 触发解析的位置（`ShouldResolveIP`），所以计入 `p_r`；`p_r` 之前的复杂规则在 IP 未知时求值；`p_r` 及之后的复杂规则在解析后用解析出的 IP（或在解析失败时用"未知"）求值。`complex_rules` 与 `oracle_equivalence` 测试逐条对照。
+
+### 4.5 `COMPLEX` 的加载期预筛（读取端实现，不影响文件格式）
+
+加载时为每条复杂规则计算**必要条件**，查找时据此跳过不可能为真的条目，零堆分配：
+- **字段掩码**：程序为真所必需的输入字段（`AND` 取并集，`OR` 取交集，`NOT` 为空）。输入缺少其中任一字段时跳过。
+- **域名守卫**：程序为真必须满足"host 等于 X"（来自 `DOMAIN` 叶子）或"host 等于 X 或以 `.X` 结尾"（来自 `DOMAIN-SUFFIX` 叶子，或以 `$` 结尾、末尾是字面量的 `DOMAIN-REGEX`）时，该条目归档在 X 下，只在 host 的某个标签边界后缀等于 X 时才被访问。`AND` 取更有选择性的守卫，`OR` / `NOT` 没有守卫。
+- **正则字面量**：每个正则叶子求值前先检查它必需的最长字面量是否出现在小写 host 中。
+- 候选列表按优先级多路归并，遇到第一个为真的即停。host 标签过多（> 22）或超过 256 B 时退回全量扫描。
+
+这些都是必要条件，跳过不会改变"首条命中"的结果；`oracle_equivalence` 的变异检查证明了它会发现错误的守卫。
+
 ---
 
 ## 5. 规则类型的处理
@@ -151,7 +206,8 @@ mihomo 按顺序逐条检查规则。遇到第一条未带 `no-resolve` 的 IP �
 | `GEOSITE,<name>` | 控制面展开：`full:` → `DOMAIN`，`domain:` → `DOMAIN-SUFFIX`，`keyword:` → `DOMAIN-KEYWORD`，`regexp:` 跳过并给 `UnsupportedMatcher` 告警 |
 | `RULE-SET,<name>` | 控制面拉取 provider 内容后内联展开，展开出的所有条目共用该行的优先级；结果为空时给 `EmptyRuleSet` 告警 |
 | `MATCH` / `FINAL` | 写入 `final_priority` / `final_action_id`；排在它后面的规则给 `DeadRuleAfterMatch` 告警并丢弃 |
-| `DST-PORT`、`SRC-*`、`NETWORK`、`PROCESS-*`、`AND` / `OR` / `NOT`、`SUB-RULE` 等 | 跳过并给 `UnsupportedRuleType` 告警（IR 中保留原文） |
+| `AND` / `OR` / `NOT`、`DST-PORT`、`NETWORK`、`DOMAIN-REGEX`、`PROCESS-NAME`、`USER-AGENT`（v2） | 编译成 `COMPLEX` 条目（§3.6），可在逻辑规则中任意嵌套；表达式无效（正则无法编译、空 `AND`、嵌套过深、端口区间颠倒、CIDR 无效）或超出上限时跳过并给 `UnsupportedMatcher` 告警 |
+| `SRC-*`、`URL-REGEX`、`IN-*`、`SUB-RULE` 等 | 跳过并给 `UnsupportedRuleType` 告警（IR 中保留原文） |
 | 目标策略组不存在 | 跳过并给 `UnknownTarget` 告警 |
 
 **层级顺序**：用户覆盖层的规则排在订阅规则前面，然后从 0 开始统一编号优先级。
@@ -169,12 +225,13 @@ mihomo 按顺序逐条检查规则。遇到第一条未带 `no-resolve` 的 IP �
 ## 7. 加载器校验（MUST，任何一项失败都拒绝整个文件）
 
 1. `file_size` 等于实际文件大小，且 ≥ 256。
-2. `magic`、`format_version`、`header_size` 与预期一致。
+2. `magic`、`header_size` 与预期一致；`format_version` 为 1 或 2。
 3. checksum 匹配（把 64..96 视为 0 后计算）。
-4. `section_count == 7`；7 种 kind 各出现一次；`offset`、`length` 满足 §2.1；`length` 等于 `entry_count × 条目大小`（`DOMAIN_FST` 和 `KEYWORDS` 除外）。
+4. `section_count` 与版本一致（v1 = 7，v2 = 8）；该版本的每种 kind 各出现一次，v1 中不得出现 kind 8；`offset`、`length` 满足 §2.1；`length` 等于 `entry_count × 条目大小`（`DOMAIN_FST`、`KEYWORDS`、`COMPLEX` 除外）。
 5. `KEYWORDS` 中每个 `str_offset + str_len` 都不越出本段；条目按优先级升序排列。
 6. IP 段按 `start` 升序排列，且 `start ≤ end`、互不重叠。
 7. 所有 `action_id < action_count`；`generation` 与同代 `runtime.bin` 一致。
+8. `COMPLEX`（v2）：`entry_count ≤ 16384`；条目表不越出本段；条目按优先级升序；`priority ≠ 0xFFFF_FFFF`；保留字段与未知标志位为 0；每个程序长度在 1..=8192 且落在条目表之后、本段之内；程序逐字节合法（操作码已知、操作数不越界、栈不下溢、深度 ≤ 32、结束时恰好一个值、字符串非空、前缀与网络取值合法、端口区间 `lo ≤ hi`）；正则是 UTF-8、长度与条数在上限内且能被 `regex-lite` 编译；`flags` bit 0 与程序是否含需解析 IP 叶子一致，且置位的条目 `priority ≥ p_r`。
 
 校验失败时，启动阶段返回 `EngineStartFailed`；热重载阶段保留旧代，并在 IPC 中返回 `ValidationFailed`。
 
@@ -185,6 +242,8 @@ mihomo 按顺序逐条检查规则。遇到第一条未带 `no-resolve` 的 IP �
 | 测试 | 位置 | 内容 |
 |---|---|---|
 | `priority_vectors` | `crates/aether-rules/tests/` | 逐条运行 `test-fixtures/rules/priority_vectors.json` |
-| `oracle_equivalence` | 同上 | proptest：随机生成规则和查询，把编译后匹配器的结果与"逐条按 mihomo 语义求值"的朴素实现（`reference::NaiveMatcher`，仅测试用）对比，必须完全一致 |
+| `oracle_equivalence` | 同上 | proptest：随机生成规则（含嵌套的 `AND` / `OR` / `NOT`、端口、网络、正则复杂规则）和查询（含端口、网络），把编译后匹配器的结果与"逐条按 mihomo 语义求值"的朴素实现（`reference::NaiveMatcher`，仅测试用）对比，必须完全一致 |
+| `complex_rules` | 同上 | v2 写出、各类叶子求值、`p_r` 与推迟求值、`RULE-SET` 内的复杂规则、编译期告警、v1 兼容读取、版本与段数一致性、§7.8 每一项破坏 |
 | `corrupt_files` | 同上 | 对一个合法文件逐项破坏 §7 的每一条，必须返回错误且不 panic |
-| fuzz `arule_load` | `crates/aether-rules/fuzz/` | 把任意字节当作 `.arule` 加载，零崩溃 |
+| fuzz `arule_load` | `crates/aether-rules/fuzz/` | 把任意字节当作 `.arule` 加载，零崩溃；能加载时再用全字段输入走一遍两阶段决策 |
+| bench `arule_bench --complex 500` | `crates/aether-rules/examples/` | 10 万条规则前面放 500 条复杂规则（40% 正则），查找 p99 沿用 `arule_lookup_p99_ns_max`（Q14） |

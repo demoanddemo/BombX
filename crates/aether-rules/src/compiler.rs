@@ -1,4 +1,4 @@
-//! `rules.arule` v1 compiler (control plane, feature `compiler`).
+//! `rules.arule` v2 compiler (control plane, feature `compiler`).
 //!
 //! Strictly implements `docs/ARULE_FORMAT.md` §2–§3, §5–§6:
 //! - Deterministic byte-for-byte output for identical inputs and `generation`.
@@ -11,12 +11,14 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::format::{
-    FORMAT_VERSION, FST_KEY_EXACT, FST_KEY_SUFFIX, HEADER_SIZE, MAGIC, NO_PRIORITY, SECTION_ALIGN,
-    SECTION_COUNT_V1, SectionKind, offset,
+    COMPLEX_ENTRY_SIZE, COMPLEX_FLAG_RESOLVING_IP, COMPLEX_MAX_PROGRAM_LEN, COMPLEX_MAX_REGEX,
+    COMPLEX_MAX_REGEX_LEN, COMPLEX_MAX_RULES, COMPLEX_MAX_STACK, FORMAT_VERSION, FST_KEY_EXACT,
+    FST_KEY_SUFFIX, HEADER_SIZE, MAGIC, NO_PRIORITY, SECTION_ALIGN, SECTION_COUNT_V2, SectionKind,
+    offset, op,
 };
 use crate::types::{
-    Action, AruleError, AruleHeader, CompileWarning, CompileWarningCode, GeoSiteEntry,
-    REVERSED_KEY_BUF_LEN, SectionSlot, SourceRule, write_reversed_domain_key,
+    Action, AruleError, AruleHeader, CompileWarning, CompileWarningCode, GeoSiteEntry, Network,
+    REVERSED_KEY_BUF_LEN, RuleExpr, SectionSlot, SourceRule, write_reversed_domain_key,
 };
 
 /// Optional external expansion tables and metadata for [`compile_rules`].
@@ -66,6 +68,14 @@ struct KeywordEntry {
     action_id: u32,
 }
 
+#[derive(Debug, Clone)]
+struct ComplexEntry {
+    priority: u32,
+    action_id: u32,
+    program: Vec<u8>,
+    flags: u32,
+}
+
 struct ActionTable {
     actions: Vec<Action>,
     index: HashMap<Action, u32>,
@@ -113,6 +123,8 @@ pub fn compile_rules(
     let mut keywords: Vec<KeywordEntry> = Vec::new();
     let mut ipv4_raw: Vec<RawV4Interval> = Vec::new();
     let mut ipv6_raw: Vec<RawV6Interval> = Vec::new();
+    let mut complex: Vec<ComplexEntry> = Vec::new();
+    let mut regex_count = 0usize;
 
     let mut final_priority: u32 = NO_PRIORITY;
     let mut final_action_id: u32 = 0; // DIRECT
@@ -139,6 +151,8 @@ pub fn compile_rules(
             keywords: &mut keywords,
             ipv4_raw: &mut ipv4_raw,
             ipv6_raw: &mut ipv6_raw,
+            complex: &mut complex,
+            regex_count: &mut regex_count,
             first_resolving_ip_priority: &mut first_resolving_ip_priority,
             warnings: &mut warnings,
             opts,
@@ -212,10 +226,15 @@ pub fn compile_rules(
     let action_count = u32::try_from(action_table.actions.len())
         .map_err(|_| AruleError::CompileFailed("action count overflow".to_string()))?;
 
+    // 8. COMPLEX (collected in rule order, so already sorted by priority)
+    let complex_bytes = encode_complex_section(&complex)?;
+    let complex_count = u32::try_from(complex.len())
+        .map_err(|_| AruleError::CompileFailed("complex rule count overflow".to_string()))?;
+
     // Assemble file with 16-byte aligned sections.
     let mut buf = vec![0u8; HEADER_SIZE];
 
-    let section_payloads: [(SectionKind, u32, &[u8]); 7] = [
+    let section_payloads: [(SectionKind, u32, &[u8]); 8] = [
         (SectionKind::DomainFst, fst_entry_count, &fst_bytes),
         (SectionKind::Keywords, kw_entry_count, &kw_bytes),
         (SectionKind::Ipv4All, ipv4_all.len() as u32, &ipv4_all_bytes),
@@ -231,6 +250,7 @@ pub fn compile_rules(
             &ipv6_post_bytes,
         ),
         (SectionKind::Actions, action_count, &actions_bytes),
+        (SectionKind::Complex, complex_count, &complex_bytes),
     ];
 
     let mut slots = [SectionSlot {
@@ -238,7 +258,7 @@ pub fn compile_rules(
         entry_count: 0,
         offset: 0,
         length: 0,
-    }; 7];
+    }; 8];
 
     for (slot_idx, &(kind, entry_count, payload)) in section_payloads.iter().enumerate() {
         let pad = (SECTION_ALIGN - (buf.len() % SECTION_ALIGN)) % SECTION_ALIGN;
@@ -298,7 +318,7 @@ pub fn compile_rules(
     write_slice(
         &mut buf,
         offset::SECTION_COUNT,
-        &SECTION_COUNT_V1.to_le_bytes(),
+        &SECTION_COUNT_V2.to_le_bytes(),
     )?;
 
     for (i, slot) in slots.iter().enumerate() {
@@ -322,7 +342,7 @@ pub fn compile_rules(
         final_priority,
         final_action_id,
         first_resolving_ip_priority,
-        section_count: SECTION_COUNT_V1,
+        section_count: SECTION_COUNT_V2,
         checksum,
         sections: slots,
     };
@@ -341,6 +361,8 @@ struct CollectCtx<'a> {
     keywords: &'a mut Vec<KeywordEntry>,
     ipv4_raw: &'a mut Vec<RawV4Interval>,
     ipv6_raw: &'a mut Vec<RawV6Interval>,
+    complex: &'a mut Vec<ComplexEntry>,
+    regex_count: &'a mut usize,
     first_resolving_ip_priority: &'a mut u32,
     warnings: &'a mut Vec<CompileWarning>,
     opts: &'a CompileOptions,
@@ -585,10 +607,20 @@ impl<'a> CollectCtx<'a> {
                             target: target.clone(),
                             no_resolve: *no_resolve,
                         },
+                        SourceRule::Complex { expr, .. } => SourceRule::Complex {
+                            expr: expr.clone(),
+                            target: target.clone(),
+                        },
                         other => other.clone(),
                     };
                     self.collect_rule(priority, &rewritten, depth + 1);
                 }
+            }
+            SourceRule::Complex { expr, target } => {
+                let Some(action_id) = self.resolve_target(priority, target) else {
+                    return;
+                };
+                self.collect_complex(priority, action_id, expr);
             }
             SourceRule::Final { .. } => {}
             SourceRule::Unsupported { raw } => {
@@ -600,6 +632,203 @@ impl<'a> CollectCtx<'a> {
             }
         }
     }
+}
+
+impl CollectCtx<'_> {
+    fn collect_complex(&mut self, priority: u32, action_id: u32, expr: &RuleExpr) {
+        let skip = |this: &mut Self, why: String| {
+            this.warnings.push(CompileWarning {
+                rule_index: priority,
+                code: CompileWarningCode::UnsupportedMatcher,
+                detail: format!("complex rule skipped: {why}"),
+            });
+        };
+        if self.complex.len() >= COMPLEX_MAX_RULES as usize {
+            skip(self, "too many complex rules".to_string());
+            return;
+        }
+        let mut enc = ProgramEncoder::default();
+        if let Err(why) = enc.encode(expr) {
+            skip(self, why);
+            return;
+        }
+        if enc.program.len() > COMPLEX_MAX_PROGRAM_LEN {
+            skip(self, "expression too long".to_string());
+            return;
+        }
+        if *self.regex_count + enc.regexes > COMPLEX_MAX_REGEX {
+            skip(self, "too many DOMAIN-REGEX leaves".to_string());
+            return;
+        }
+        *self.regex_count += enc.regexes;
+        let mut flags = 0u32;
+        if enc.resolving {
+            flags |= COMPLEX_FLAG_RESOLVING_IP;
+            if priority < *self.first_resolving_ip_priority {
+                *self.first_resolving_ip_priority = priority;
+            }
+        }
+        self.complex.push(ComplexEntry {
+            priority,
+            action_id,
+            program: enc.program,
+            flags,
+        });
+    }
+}
+
+/// Encodes a [`RuleExpr`] into the postfix program of ARULE_FORMAT §3.6.
+#[derive(Default)]
+struct ProgramEncoder {
+    program: Vec<u8>,
+    depth: usize,
+    max_depth: usize,
+    regexes: usize,
+    resolving: bool,
+}
+
+impl ProgramEncoder {
+    fn push_value(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        self.max_depth = self.max_depth.max(self.depth);
+        if self.max_depth > COMPLEX_MAX_STACK {
+            return Err("expression nested too deeply".to_string());
+        }
+        Ok(())
+    }
+
+    fn string_leaf(&mut self, code: u8, value: &str) -> Result<(), String> {
+        let len = u16::try_from(value.len()).map_err(|_| "value too long".to_string())?;
+        if len == 0 {
+            return Err("empty value".to_string());
+        }
+        self.program.push(code);
+        self.program.extend_from_slice(&len.to_le_bytes());
+        self.program.extend_from_slice(value.as_bytes());
+        self.push_value()
+    }
+
+    fn encode(&mut self, expr: &RuleExpr) -> Result<(), String> {
+        match expr {
+            RuleExpr::And(children) | RuleExpr::Or(children) => {
+                let code = if matches!(expr, RuleExpr::And(_)) {
+                    op::AND
+                } else {
+                    op::OR
+                };
+                let mut iter = children.iter();
+                let first = iter.next().ok_or_else(|| "empty AND/OR".to_string())?;
+                self.encode(first)?;
+                for child in iter {
+                    self.encode(child)?;
+                    self.program.push(code);
+                    self.depth -= 1;
+                }
+                Ok(())
+            }
+            RuleExpr::Not(inner) => {
+                self.encode(inner)?;
+                self.program.push(op::NOT);
+                Ok(())
+            }
+            RuleExpr::Domain(d) => self.string_leaf(op::DOMAIN, &normalize_domain(d)),
+            RuleExpr::DomainSuffix(d) => self.string_leaf(
+                op::DOMAIN_SUFFIX,
+                normalize_domain(d).trim_start_matches('.'),
+            ),
+            RuleExpr::DomainKeyword(k) => {
+                self.string_leaf(op::DOMAIN_KEYWORD, &k.trim().to_ascii_lowercase())
+            }
+            RuleExpr::DomainRegex(pat) => {
+                if pat.len() > COMPLEX_MAX_REGEX_LEN {
+                    return Err("DOMAIN-REGEX pattern too long".to_string());
+                }
+                regex_lite::Regex::new(pat)
+                    .map_err(|_| format!("DOMAIN-REGEX does not compile: '{pat}'"))?;
+                self.regexes += 1;
+                self.string_leaf(op::DOMAIN_REGEX, pat)
+            }
+            RuleExpr::IpCidr { cidr, no_resolve } => {
+                let (ip, prefix) =
+                    parse_cidr(cidr).ok_or_else(|| format!("invalid CIDR '{cidr}'"))?;
+                if !no_resolve {
+                    self.resolving = true;
+                }
+                let flag = u8::from(*no_resolve);
+                match ip {
+                    IpAddr::V4(v4) => {
+                        self.program.push(op::IP_CIDR4);
+                        self.program.push(flag);
+                        let (start, _) = ipv4_cidr_range(v4, prefix);
+                        self.program.extend_from_slice(&start.to_be_bytes());
+                    }
+                    IpAddr::V6(v6) => {
+                        self.program.push(op::IP_CIDR6);
+                        self.program.push(flag);
+                        let (start, _) = ipv6_cidr_range(v6, prefix);
+                        self.program.extend_from_slice(&start.to_be_bytes());
+                    }
+                }
+                self.program.push(prefix);
+                self.push_value()
+            }
+            RuleExpr::DstPort(ranges) => {
+                let n = u16::try_from(ranges.len()).map_err(|_| "too many ports".to_string())?;
+                if n == 0 {
+                    return Err("empty DST-PORT".to_string());
+                }
+                self.program.push(op::DST_PORT);
+                self.program.extend_from_slice(&n.to_le_bytes());
+                for &(lo, hi) in ranges {
+                    if lo > hi {
+                        return Err(format!("invalid port range {lo}-{hi}"));
+                    }
+                    self.program.extend_from_slice(&lo.to_le_bytes());
+                    self.program.extend_from_slice(&hi.to_le_bytes());
+                }
+                self.push_value()
+            }
+            RuleExpr::Network(n) => {
+                self.program.push(op::NETWORK);
+                self.program.push(match n {
+                    Network::Tcp => 1,
+                    Network::Udp => 2,
+                });
+                self.push_value()
+            }
+            RuleExpr::ProcessName(p) => self.string_leaf(op::PROCESS_NAME, p.trim()),
+            RuleExpr::UserAgent(ua) => self.string_leaf(op::USER_AGENT, ua.trim()),
+        }
+    }
+}
+
+fn normalize_domain(d: &str) -> String {
+    d.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn encode_complex_section(entries: &[ComplexEntry]) -> Result<Vec<u8>, AruleError> {
+    let overflow = || AruleError::CompileFailed("complex section overflow".to_string());
+    let table_len = entries
+        .len()
+        .checked_mul(COMPLEX_ENTRY_SIZE)
+        .ok_or_else(overflow)?;
+    let mut out = Vec::with_capacity(table_len);
+    let mut prog_off = table_len;
+    for e in entries {
+        let off = u32::try_from(prog_off).map_err(|_| overflow())?;
+        let len = u32::try_from(e.program.len()).map_err(|_| overflow())?;
+        out.extend_from_slice(&e.priority.to_le_bytes());
+        out.extend_from_slice(&e.action_id.to_le_bytes());
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&e.flags.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        prog_off = prog_off.checked_add(e.program.len()).ok_or_else(overflow)?;
+    }
+    for e in entries {
+        out.extend_from_slice(&e.program);
+    }
+    Ok(out)
 }
 
 fn parse_cidr(cidr: &str) -> Option<(IpAddr, u8)> {

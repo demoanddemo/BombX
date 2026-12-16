@@ -9,7 +9,10 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use aether_rules::format::NO_PRIORITY;
-use aether_rules::{Action, CompileOptions, MatchDecision, RuleMatcher, SourceRule, compile_rules};
+use aether_rules::{
+    Action, CompileOptions, MatchDecision, MatchInput, Network, RuleExpr, RuleMatcher, SourceRule,
+    compile_rules,
+};
 use proptest::prelude::*;
 
 mod reference {
@@ -54,7 +57,18 @@ mod reference {
         }
 
         /// Evaluates step 1 (before DNS resolution) sequentially like mihomo.
-        pub fn decide(&self, host: Option<&str>, dst_ip: Option<IpAddr>) -> OracleDecision {
+        ///
+        /// A COMPLEX rule with a resolving IP leaf is where mihomo resolves
+        /// (like a plain resolving IP rule). Once resolution is pending, later
+        /// COMPLEX rules are only evaluated in the second stage, because they
+        /// may test the resolved IP.
+        pub fn decide(
+            &self,
+            host: Option<&str>,
+            dst_ip: Option<IpAddr>,
+            port: Option<u16>,
+            net: Option<Network>,
+        ) -> OracleDecision {
             let norm_host = host.map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase());
             let mut need_resolve = false;
 
@@ -136,6 +150,25 @@ mod reference {
                             need_resolve = true;
                         }
                     }
+                    SourceRule::Complex { expr, target } => {
+                        if dst_ip.is_some() {
+                            if eval(expr, norm_host.as_deref(), dst_ip, port, net) {
+                                return OracleDecision::Decided {
+                                    priority: prio,
+                                    action: self.resolve_action(target),
+                                };
+                            }
+                        } else if need_resolve {
+                            // deferred to the second stage
+                        } else if resolving(expr) {
+                            need_resolve = true;
+                        } else if eval(expr, norm_host.as_deref(), None, port, net) {
+                            return OracleDecision::Decided {
+                                priority: prio,
+                                action: self.resolve_action(target),
+                            };
+                        }
+                    }
                     SourceRule::Final { target } => {
                         let action = self.resolve_action(target);
                         return if need_resolve {
@@ -173,6 +206,8 @@ mod reference {
             &self,
             host: Option<&str>,
             resolved_ip: Option<IpAddr>,
+            port: Option<u16>,
+            net: Option<Network>,
         ) -> (u32, Action) {
             let norm_host = host.map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase());
             let mut cur_ip: Option<IpAddr> = None;
@@ -220,6 +255,14 @@ mod reference {
                             return (prio, self.resolve_action(target));
                         }
                     }
+                    SourceRule::Complex { expr, target } => {
+                        if cur_ip.is_none() && resolving(expr) {
+                            cur_ip = resolved_ip;
+                        }
+                        if eval(expr, norm_host.as_deref(), cur_ip, port, net) {
+                            return (prio, self.resolve_action(target));
+                        }
+                    }
                     SourceRule::Final { target } => {
                         return (prio, self.resolve_action(target));
                     }
@@ -227,6 +270,44 @@ mod reference {
                 }
             }
             (NO_PRIORITY, Action::Direct)
+        }
+    }
+
+    fn resolving(expr: &RuleExpr) -> bool {
+        match expr {
+            RuleExpr::And(c) | RuleExpr::Or(c) => c.iter().any(resolving),
+            RuleExpr::Not(e) => resolving(e),
+            RuleExpr::IpCidr { no_resolve, .. } => !no_resolve,
+            _ => false,
+        }
+    }
+
+    /// mihomo semantics: an unknown field makes its leaf false.
+    fn eval(
+        expr: &RuleExpr,
+        host: Option<&str>,
+        ip: Option<IpAddr>,
+        port: Option<u16>,
+        net: Option<Network>,
+    ) -> bool {
+        match expr {
+            RuleExpr::And(c) => c.iter().all(|e| eval(e, host, ip, port, net)),
+            RuleExpr::Or(c) => c.iter().any(|e| eval(e, host, ip, port, net)),
+            RuleExpr::Not(e) => !eval(e, host, ip, port, net),
+            RuleExpr::Domain(d) => host == Some(d.as_str()),
+            RuleExpr::DomainSuffix(sfx) => host.is_some_and(|h| {
+                h == sfx || (h.ends_with(sfx.as_str()) && h[..h.len() - sfx.len()].ends_with('.'))
+            }),
+            RuleExpr::DomainKeyword(k) => host.is_some_and(|h| h.contains(k.as_str())),
+            RuleExpr::IpCidr { cidr, .. } => ip.is_some_and(|a| cidr_contains(cidr, a)),
+            RuleExpr::DstPort(r) => {
+                port.is_some_and(|p| r.iter().any(|&(lo, hi)| lo <= p && p <= hi))
+            }
+            RuleExpr::Network(n) => net == Some(*n),
+            RuleExpr::DomainRegex(p) => {
+                host.is_some_and(|h| regex_lite::Regex::new(p).unwrap().is_match(h))
+            }
+            other => panic!("oracle does not model {other:?}"),
         }
     }
 
@@ -308,8 +389,53 @@ fn arb_v6_cidr() -> impl Strategy<Value = String> {
         .prop_map(|(b, c, p)| format!("2001:{b:x}:{c:x}::/{p}"))
 }
 
+fn arb_leaf() -> impl Strategy<Value = RuleExpr> {
+    prop_oneof![
+        arb_domain().prop_map(RuleExpr::Domain),
+        arb_domain().prop_map(RuleExpr::DomainSuffix),
+        arb_keyword().prop_map(RuleExpr::DomainKeyword),
+        (arb_v4_cidr(), any::<bool>())
+            .prop_map(|(cidr, no_resolve)| RuleExpr::IpCidr { cidr, no_resolve }),
+        (arb_v6_cidr(), any::<bool>())
+            .prop_map(|(cidr, no_resolve)| RuleExpr::IpCidr { cidr, no_resolve }),
+        prop::collection::vec(arb_port_range(), 1..3).prop_map(RuleExpr::DstPort),
+        prop_oneof![Just(Network::Tcp), Just(Network::Udp)].prop_map(RuleExpr::Network),
+        prop_oneof![
+            Just(r"^www\."),
+            Just(r"example\.com$"),
+            Just(r"^ads?\."),
+            Just(r"(^|\.)foo\.test$"),
+            Just(r"api|ads"),
+            Just(r"^[a-z]+\.example\.com$"),
+            Just(r"\.d\.test$"),
+            Just(r"notexample"),
+        ]
+        .prop_map(|p| RuleExpr::DomainRegex(p.to_string())),
+    ]
+}
+
+fn arb_port_range() -> impl Strategy<Value = (u16, u16)> {
+    prop_oneof![
+        Just((443, 443)),
+        Just((80, 80)),
+        Just((8000, 8999)),
+        Just((22, 25))
+    ]
+}
+
+fn arb_expr() -> impl Strategy<Value = RuleExpr> {
+    arb_leaf().prop_recursive(3, 12, 3, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 1..4).prop_map(RuleExpr::And),
+            prop::collection::vec(inner.clone(), 1..4).prop_map(RuleExpr::Or),
+            inner.prop_map(|e| RuleExpr::Not(Box::new(e))),
+        ]
+    })
+}
+
 fn arb_rule() -> impl Strategy<Value = SourceRule> {
     prop_oneof![
+        (arb_expr(), arb_target()).prop_map(|(expr, target)| SourceRule::Complex { expr, target }),
         (arb_domain(), arb_target())
             .prop_map(|(domain, target)| SourceRule::DomainExact { domain, target }),
         (arb_domain(), arb_target())
@@ -352,7 +478,7 @@ fn arb_ip() -> impl Strategy<Value = IpAddr> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
     fn compiled_matcher_equals_naive_oracle(
@@ -360,7 +486,13 @@ proptest! {
         has_final in any::<bool>(),
         final_target in arb_target(),
         queries in prop::collection::vec(
-            (prop::option::of(arb_domain()), prop::option::of(arb_ip()), prop::option::of(arb_ip())),
+            (
+                prop::option::of(arb_domain()),
+                prop::option::of(arb_ip()),
+                prop::option::of(arb_ip()),
+                prop::option::of(prop_oneof![Just(443u16), Just(80u16), Just(8080u16), Just(23u16), Just(53u16)]),
+                prop::option::of(prop_oneof![Just(Network::Tcp), Just(Network::Udp)]),
+            ),
             1..20
         ),
     ) {
@@ -377,10 +509,17 @@ proptest! {
         let matcher = RuleMatcher::from_bytes(compiled.bytes, Some(1)).expect("load");
         let oracle = reference::NaiveMatcher::new(rules, groups);
 
-        for (host, dst_ip, resolved_ip) in queries {
+        for (host, dst_ip, resolved_ip, port, net) in queries {
             let host_ref = host.as_deref();
-            let actual = matcher.decide(host_ref, dst_ip);
-            let expected = oracle.decide(host_ref, dst_ip);
+            let input = MatchInput {
+                host: host_ref,
+                dst_ip,
+                dst_port: port,
+                network: net,
+                ..Default::default()
+            };
+            let actual = matcher.decide_input(&input);
+            let expected = oracle.decide(host_ref, dst_ip, port, net);
 
             match (actual, expected) {
                 (
@@ -397,8 +536,9 @@ proptest! {
                     prop_assert_eq!(hit.priority, pre_priority);
                     prop_assert_eq!(hit.action, pre_action);
 
-                    let after = matcher.decide_after_resolve(hit, resolved_ip);
-                    let (exp_p, exp_a) = oracle.decide_full_with_resolution(host_ref, resolved_ip);
+                    let after = matcher.decide_after_resolve_input(&input, hit, resolved_ip);
+                    let (exp_p, exp_a) =
+                        oracle.decide_full_with_resolution(host_ref, resolved_ip, port, net);
                     prop_assert_eq!(after.priority, exp_p);
                     prop_assert_eq!(after.action, exp_a);
                 }
