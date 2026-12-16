@@ -178,6 +178,23 @@ fn decide_route(
         );
     };
 
+    // Loop guard: connections targeting any configured proxy node's own server
+    // (e.g. latency probes or subscription refreshes) MUST always go DIRECT.
+    let targets_proxy_server = loaded.profile.nodes.iter().any(|n| {
+        host.is_some_and(|h| n.server.eq_ignore_ascii_case(h))
+            || n.server.parse::<IpAddr>().ok() == Some(dst_ip)
+    });
+    if targets_proxy_server {
+        return (
+            loaded.generation,
+            RouteDecision::Outbound {
+                outbound: Arc::new(DirectOutbound),
+                chain: vec!["DIRECT".to_string()],
+                rule_priority: None,
+            },
+        );
+    }
+
     let ip_for_match = if is_fake_ip(dst_ip) {
         None
     } else {

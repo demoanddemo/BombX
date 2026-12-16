@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use aether_runtime::{ProtocolConfig, RuntimeProfile};
 use async_trait::async_trait;
@@ -89,8 +90,85 @@ pub trait Outbound: Send + Sync {
 }
 
 /// Built-in `DIRECT` outbound using OS TCP/UDP sockets.
+///
+/// Resolves domain names via direct UDP DNS (`223.5.5.5` / `119.29.29.29` / `1.1.1.1` / `8.8.8.8`)
+/// before calling `TcpStream::connect` so that inside an iOS `NEPacketTunnelProvider` with
+/// Fake-IP enabled, `DirectOutbound` NEVER queries `mDNSResponder` and NEVER loops into `198.18.0.0/15`.
 #[derive(Debug, Default)]
 pub struct DirectOutbound;
+
+fn direct_dns_cache() -> &'static Mutex<HashMap<String, (IpAddr, Instant)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (IpAddr, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn resolve_domain_direct(host: &str) -> Result<IpAddr, EngineError> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if crate::dns::is_fake_ip(ip) {
+            return Err(EngineError::OutboundFailed(format!(
+                "refusing to dial Fake-IP {ip} directly"
+            )));
+        }
+        return Ok(ip);
+    }
+
+    let key = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if key == "localhost" {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+
+    if let Ok(guard) = direct_dns_cache().lock()
+        && let Some((ip, exp)) = guard.get(&key)
+        && Instant::now() < *exp
+    {
+        return Ok(*ip);
+    }
+
+    // Query real upstream UDP DNS directly (bypasses iOS mDNSResponder Fake-IP).
+    if let Some(query) = crate::dns::build_query(0xA37E, &key, crate::dns::QTYPE_A) {
+        let upstreams: [&str; 4] = [
+            "223.5.5.5:53",
+            "119.29.29.29:53",
+            "1.1.1.1:53",
+            "8.8.8.8:53",
+        ];
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
+            let mut buf = [0u8; 1500];
+            for srv in upstreams {
+                if sock.send_to(&query, srv).await.is_ok()
+                    && let Ok(Ok((n, _))) =
+                        tokio::time::timeout(Duration::from_millis(1200), sock.recv_from(&mut buf))
+                            .await
+                {
+                    for ip in crate::dns::extract_answer_ips(&buf[..n]) {
+                        if !crate::dns::is_fake_ip(ip) {
+                            if let Ok(mut guard) = direct_dns_cache().lock() {
+                                if guard.len() > 1024 {
+                                    guard.clear();
+                                }
+                                guard.insert(key, (ip, Instant::now() + Duration::from_secs(60)));
+                            }
+                            return Ok(ip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback to OS resolver (e.g. local /etc/hosts in tests), strictly rejecting Fake-IPs.
+    if let Ok(addrs) = tokio::net::lookup_host((host, 0)).await {
+        for sa in addrs {
+            if !crate::dns::is_fake_ip(sa.ip()) {
+                return Ok(sa.ip());
+            }
+        }
+    }
+
+    Err(EngineError::OutboundFailed(format!(
+        "direct DNS resolution failed for '{host}'"
+    )))
+}
 
 struct DirectUdpSocket {
     socket: UdpSocket,
@@ -102,7 +180,10 @@ impl UdpOutboundSocket for DirectUdpSocket {
         let n = match target {
             TargetAddr::Ip(sa) => self.socket.send_to(payload, sa).await?,
             TargetAddr::Domain(host, port) => {
-                self.socket.send_to(payload, (host.as_str(), *port)).await?
+                let ip = resolve_domain_direct(host).await?;
+                self.socket
+                    .send_to(payload, SocketAddr::new(ip, *port))
+                    .await?
             }
         };
         Ok(n)
@@ -128,10 +209,22 @@ impl Outbound for DirectOutbound {
         if let Some(stream) = via {
             return Ok(stream);
         }
-        let stream = match target {
-            TargetAddr::Ip(sa) => TcpStream::connect(sa).await?,
-            TargetAddr::Domain(host, port) => TcpStream::connect((host.as_str(), *port)).await?,
+        let sa = match target {
+            TargetAddr::Ip(sa) => {
+                if crate::dns::is_fake_ip(sa.ip()) {
+                    return Err(EngineError::OutboundFailed(format!(
+                        "refusing to dial Fake-IP {} directly",
+                        sa.ip()
+                    )));
+                }
+                *sa
+            }
+            TargetAddr::Domain(host, port) => {
+                let ip = resolve_domain_direct(host).await?;
+                SocketAddr::new(ip, *port)
+            }
         };
+        let stream = TcpStream::connect(sa).await?;
         let _ = stream.set_nodelay(true);
         Ok(Box::new(stream))
     }
