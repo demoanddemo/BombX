@@ -50,6 +50,8 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Added & passed automated end-to-end PRD P1–P4 acceptance suite (`crates/aether-facade/tests/prd_p1_p4_e2e.rs`, verifying simulator/audit/exporters, per-domain pin in compiled `runtime.bin`+`rules.arule`, module SHA-256 tamper detection, AI redaction/apply/rollback/diagnosis, and live TCP HTTP calls to LAN Web Dashboard); `baseline.sh` 11/11 PASS (exit 0).
+- 2026-12-16 — Shipped TestFlight Build 26 (`#49820959663` PASS, 9m13s) containing PRD Phase P3 + P4.
 - 2026-12-16 — Completed PRD Phase P4 (Build 26): upgraded `wifi_upload.rs` into a full LAN Web Dashboard Family Console (`GET /`, `/api/state`, `/api/mode`, `/api/select`, `/api/probe`, `/upload`), wired live `DashboardHooks` in `aether-facade`, and upgraded `WifiUploadSubView` in `ConfigTabView.swift`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed PRD Phase P3 (Build 26): pure-Rust `ai_assistant.rs` (BYOK OpenAI-compatible TLS client, default `LogRedactor` credential redaction, natural-language rule edit with structured diff preview & 1-tap rollback, offline fallback, and AI diagnosis), UniFFI/FRB/`FACADE_INDEX.md`, and `AiAssistantView.swift`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Shipped TestFlight Build 25 (`#49805219219` PASS, 7m45s) containing PRD Phase P1 + P2.
