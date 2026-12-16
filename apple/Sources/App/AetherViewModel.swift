@@ -930,8 +930,7 @@ final class AetherViewModel: ObservableObject {
     func pinDomainNode(domain: String, nodeName: String) {
         guard let facade else { return }
         do {
-            let summary = try facade.pinDomainNode(domain: domain, nodeName: nodeName)
-            self.lastGeneration = summary.generation
+            _ = try facade.pinDomainNode(domain: domain, nodeName: nodeName)
             self.domainPins = (try? facade.listDomainPins()) ?? []
             self.routeExplanation = try? facade.explainSmartRoute(domain: domain)
             self.lastError = nil
@@ -943,8 +942,7 @@ final class AetherViewModel: ObservableObject {
     func unpinDomainNode(domain: String) {
         guard let facade else { return }
         do {
-            let summary = try facade.unpinDomainNode(domain: domain)
-            self.lastGeneration = summary.generation
+            _ = try facade.unpinDomainNode(domain: domain)
             self.domainPins = (try? facade.listDomainPins()) ?? []
             if self.routeExplanation?.domain == domain {
                 self.routeExplanation = try? facade.explainSmartRoute(domain: domain)
