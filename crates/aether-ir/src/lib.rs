@@ -21,9 +21,9 @@ pub mod uri;
 pub mod util;
 
 pub use model::{
-    DetectedFormat, IrError, IrGroup, IrNode, IrRule, ParseOutcome, ParseWarning, ParseWarningCode,
-    ProfileIR, RuleTarget, WarningScope, check_detour_cycles, parse_builtin_target,
-    resolve_detours, to_runtime_profile,
+    DetectedFormat, IrError, IrGroup, IrNetwork, IrNode, IrRule, IrRuleExpr, ParseOutcome,
+    ParseWarning, ParseWarningCode, ProfileIR, RuleTarget, WarningScope, check_detour_cycles,
+    parse_builtin_target, resolve_detours, to_runtime_profile,
 };
 pub use region::extract_region_tag;
 

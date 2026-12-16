@@ -5,10 +5,103 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use aether_rules::format::NO_PRIORITY;
-use aether_rules::{Action, CompileOptions, MatchDecision, RuleMatcher, SourceRule, compile_rules};
+use aether_rules::{
+    Action, CompileOptions, MatchDecision, MatchInput, Network, RuleExpr, RuleMatcher, SourceRule,
+    compile_rules,
+};
 use serde_json::Value;
 
+/// Index of the `)` closing the `(` at byte 0.
+fn close_paren(s: &str) -> usize {
+    let mut depth = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced parentheses in '{s}'")
+}
+
+/// `((A),(B))` -> `["A", "B"]` (test-local, independent of aether-ir).
+fn split_group(group: &str) -> Vec<&str> {
+    let inner = &group[1..group.len() - 1];
+    let mut out = Vec::new();
+    let mut rest = inner.trim();
+    while !rest.is_empty() {
+        let end = close_paren(rest);
+        out.push(&rest[1..end]);
+        rest = rest[end + 1..].trim_start_matches(',').trim();
+    }
+    out
+}
+
+fn parse_ports(v: &str) -> Vec<(u16, u16)> {
+    v.split('/')
+        .map(|p| match p.split_once('-') {
+            Some((a, b)) => (a.parse().unwrap(), b.parse().unwrap()),
+            None => (p.parse().unwrap(), p.parse().unwrap()),
+        })
+        .collect()
+}
+
+/// One condition of a logical rule, e.g. `DOMAIN,a.example` or `AND,((..),(..))`.
+fn parse_cond(text: &str) -> RuleExpr {
+    let (kind, rest) = text.split_once(',').expect("condition");
+    let rest = rest.trim();
+    match kind.trim().to_ascii_uppercase().as_str() {
+        "AND" => RuleExpr::And(split_group(rest).into_iter().map(parse_cond).collect()),
+        "OR" => RuleExpr::Or(split_group(rest).into_iter().map(parse_cond).collect()),
+        "NOT" => {
+            let mut c = split_group(rest);
+            assert_eq!(c.len(), 1);
+            RuleExpr::Not(Box::new(parse_cond(c.remove(0))))
+        }
+        "DOMAIN" => RuleExpr::Domain(rest.to_string()),
+        "DOMAIN-SUFFIX" => RuleExpr::DomainSuffix(rest.to_string()),
+        "DOMAIN-KEYWORD" => RuleExpr::DomainKeyword(rest.to_string()),
+        "DOMAIN-REGEX" => RuleExpr::DomainRegex(rest.to_string()),
+        "IP-CIDR" | "IP-CIDR6" => {
+            let mut it = rest.split(',').map(str::trim);
+            RuleExpr::IpCidr {
+                cidr: it.next().unwrap().to_string(),
+                no_resolve: it.any(|o| o.eq_ignore_ascii_case("no-resolve")),
+            }
+        }
+        "DST-PORT" => RuleExpr::DstPort(parse_ports(rest)),
+        "NETWORK" => RuleExpr::Network(if rest.eq_ignore_ascii_case("udp") {
+            Network::Udp
+        } else {
+            Network::Tcp
+        }),
+        other => panic!("unexpected condition kind in priority_vectors.json: {other}"),
+    }
+}
+
 fn parse_vector_rule(line: &str) -> SourceRule {
+    let upper = line.to_ascii_uppercase();
+    if ["AND,", "OR,", "NOT,"].iter().any(|k| upper.starts_with(k)) {
+        let (kind, rest) = line.split_once(',').unwrap();
+        let end = close_paren(rest);
+        let target = rest[end + 1..].trim_start_matches(',').trim();
+        return SourceRule::Complex {
+            expr: parse_cond(&format!("{kind},{}", &rest[..=end])),
+            target: target.to_string(),
+        };
+    }
+    if upper.starts_with("DST-PORT,") || upper.starts_with("NETWORK,") {
+        let (cond, target) = line.rsplit_once(',').unwrap();
+        return SourceRule::Complex {
+            expr: parse_cond(cond),
+            target: target.trim().to_string(),
+        };
+    }
     let parts: Vec<&str> = line.split(',').map(str::trim).collect();
     match parts[0].to_ascii_uppercase().as_str() {
         "DOMAIN" => SourceRule::DomainExact {
@@ -153,7 +246,24 @@ fn priority_vectors_match_normative_spec() {
                 .as_str()
                 .map(|s| s.parse().expect("valid dst_ip"));
 
-            let decision = matcher.decide(host, dst_ip);
+            // Optional M4.6 fields: `dst_port` (number) and `network` ("tcp" / "udp").
+            let dst_port = case["dst_port"].as_u64().map(|p| p as u16);
+            let network = case["network"].as_str().map(|n| {
+                if n.eq_ignore_ascii_case("udp") {
+                    Network::Udp
+                } else {
+                    Network::Tcp
+                }
+            });
+            let input = MatchInput {
+                host,
+                dst_ip,
+                dst_port,
+                network,
+                ..Default::default()
+            };
+
+            let decision = matcher.decide_input(&input);
             let exp = &case["expect"];
             match exp["decision"].as_str().expect("expect.decision") {
                 "Decided" => {
@@ -185,7 +295,7 @@ fn priority_vectors_match_normative_spec() {
                     let resolved_ip: Option<IpAddr> = after["resolved_ip"]
                         .as_str()
                         .map(|s| s.parse().expect("valid resolved_ip"));
-                    let final_hit = matcher.decide_after_resolve(best, resolved_ip);
+                    let final_hit = matcher.decide_after_resolve_input(&input, best, resolved_ip);
                     assert_eq!(
                         final_hit.priority,
                         json_priority(&after["priority"]),

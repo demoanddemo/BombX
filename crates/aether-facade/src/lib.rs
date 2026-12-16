@@ -2446,13 +2446,43 @@ mod control_plane_impl {
                 name: name.clone(),
                 target: rule_target_to_string(target),
             },
-            IrRule::ProcessName { name, .. } => SourceRule::Unsupported {
-                raw: format!("PROCESS-NAME,{name}"),
+            IrRule::ProcessName { name, target } => SourceRule::Complex {
+                expr: aether_rules::RuleExpr::ProcessName(name.clone()),
+                target: rule_target_to_string(target),
             },
             IrRule::Final { target } => SourceRule::Final {
                 target: rule_target_to_string(target),
             },
             IrRule::Unsupported { raw, .. } => SourceRule::Unsupported { raw: raw.clone() },
+            IrRule::Complex { expr, target } => SourceRule::Complex {
+                expr: ir_expr_to_rule_expr(expr),
+                target: rule_target_to_string(target),
+            },
+        }
+    }
+
+    /// Maps an IR logical expression to the compiler's (ADR-0012).
+    pub(crate) fn ir_expr_to_rule_expr(expr: &aether_ir::IrRuleExpr) -> aether_rules::RuleExpr {
+        use aether_ir::{IrNetwork, IrRuleExpr as I};
+        use aether_rules::{Network, RuleExpr as R};
+        let all = |v: &[I]| v.iter().map(ir_expr_to_rule_expr).collect::<Vec<_>>();
+        match expr {
+            I::And(c) => R::And(all(c)),
+            I::Or(c) => R::Or(all(c)),
+            I::Not(e) => R::Not(Box::new(ir_expr_to_rule_expr(e))),
+            I::Domain(d) => R::Domain(d.clone()),
+            I::DomainSuffix(d) => R::DomainSuffix(d.clone()),
+            I::DomainKeyword(k) => R::DomainKeyword(k.clone()),
+            I::DomainRegex(r) => R::DomainRegex(r.clone()),
+            I::IpCidr { cidr, no_resolve } => R::IpCidr {
+                cidr: cidr.clone(),
+                no_resolve: *no_resolve,
+            },
+            I::DstPort(p) => R::DstPort(p.clone()),
+            I::Network(IrNetwork::Tcp) => R::Network(Network::Tcp),
+            I::Network(IrNetwork::Udp) => R::Network(Network::Udp),
+            I::ProcessName(p) => R::ProcessName(p.clone()),
+            I::UserAgent(u) => R::UserAgent(u.clone()),
         }
     }
 
@@ -2511,8 +2541,9 @@ mod control_plane_impl {
                 target,
                 no_resolve: true,
             }),
-            "ProcessName" => Some(SourceRule::Unsupported {
-                raw: format!("PROCESS-NAME,{}", ov.pattern),
+            "ProcessName" => Some(SourceRule::Complex {
+                expr: aether_rules::RuleExpr::ProcessName(ov.pattern.clone()),
+                target,
             }),
             _ => None,
         }
@@ -3243,6 +3274,12 @@ mod control_plane_impl {
                     ),
                     IrRule::Unsupported { raw, .. } => {
                         ("RAW".to_string(), raw.clone(), "SKIP".to_string())
+                    }
+                    IrRule::Complex { expr, target } => {
+                        // `AND,((DOMAIN,a),(NETWORK,udp))` -> kind `AND`, pattern `((...))`.
+                        let text = crate::rule_debug::format_rule_expr(&ir_expr_to_rule_expr(expr));
+                        let (k, p) = text.split_once(',').unwrap_or((text.as_str(), ""));
+                        (k.to_string(), p.to_string(), rule_target_to_string(target))
                     }
                 };
                 out.push(RuleView {

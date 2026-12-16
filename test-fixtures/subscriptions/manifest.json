@@ -264,18 +264,11 @@
             "code": "GeoDataUnavailable"
           },
           {
-            "rule_index": 8,
-            "code": "UnsupportedRuleType"
-          },
-          {
-            "rule_index": 9,
-            "code": "UnsupportedRuleType"
-          },
-          {
             "rule_index": 11,
             "code": "DeadRuleAfterMatch"
           }
-        ]
+        ],
+        "note": "M4.6 (ADR-0012): DST-PORT and AND/OR/NOT compile into the COMPLEX section; before M4.6 rules 8 and 9 warned UnsupportedRuleType."
       }
     },
     {
@@ -692,6 +685,132 @@
           "region_tag": "US"
         }
       ]
+    },
+    {
+      "file": "clash/rules_logical.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 1,
+        "rules": 10,
+        "warnings": [
+          {
+            "scope": "Rule",
+            "index": 9,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 10,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 11,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 12,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 13,
+            "code": "MalformedRule"
+          }
+        ]
+      },
+      "compile_expect": {
+        "result": "ok",
+        "environment": "no GEO data",
+        "first_resolving_ip_priority": null,
+        "final_priority": 9,
+        "warnings": [
+          {
+            "rule_index": 8,
+            "code": "UnsupportedRuleType"
+          }
+        ]
+      }
+    },
+    {
+      "file": "shadowrocket/rules_logical.conf",
+      "detected_format": "ShadowrocketConf",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 1,
+        "rules": 8,
+        "warnings": [
+          {
+            "scope": "Rule",
+            "index": 7,
+            "code": "MalformedRule"
+          }
+        ]
+      },
+      "compile_expect": {
+        "result": "ok",
+        "environment": "no GEO data",
+        "first_resolving_ip_priority": null,
+        "final_priority": 7,
+        "warnings": [
+          {
+            "rule_index": 6,
+            "code": "UnsupportedRuleType"
+          }
+        ]
+      }
+    },
+    {
+      "file": "singbox/rules_logical.json",
+      "detected_format": "SingBox",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 1,
+        "rules": 8,
+        "warnings": [
+          {
+            "scope": "Rule",
+            "index": 7,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 8,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 9,
+            "code": "MalformedRule"
+          },
+          {
+            "scope": "Rule",
+            "index": 10,
+            "code": "MalformedRule"
+          }
+        ]
+      },
+      "compile_expect": {
+        "result": "ok",
+        "environment": "no GEO data",
+        "first_resolving_ip_priority": null,
+        "final_priority": 7,
+        "warnings": [
+          {
+            "rule_index": 5,
+            "code": "UnsupportedRuleType"
+          },
+          {
+            "rule_index": 6,
+            "code": "UnsupportedRuleType"
+          }
+        ]
+      }
     }
   ]
 }

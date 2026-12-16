@@ -1,4 +1,4 @@
-//! sing-box JSON (`outbounds`) subscription parser (SPEC §5.1).
+//! sing-box JSON (`outbounds`, `route`) subscription parser (SPEC §5.1).
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,10 +10,12 @@ use serde_json::{Map, Value};
 
 use crate::{
     model::{
-        DetectedFormat, IrError, IrGroup, IrNode, ParseOutcome, ParseWarning, ParseWarningCode,
-        ProfileIR, WarningScope, parse_builtin_target, resolve_detours,
+        DetectedFormat, IrError, IrGroup, IrNode, IrRule, IrRuleExpr, ParseOutcome, ParseWarning,
+        ParseWarningCode, ProfileIR, RuleTarget, WarningScope, parse_builtin_target,
+        resolve_detours,
     },
     region::extract_region_tag,
+    rule_parse::{is_valid_cidr, parse_network, parse_ports},
     util::{is_supported_ss_method, is_valid_host},
 };
 
@@ -191,13 +193,15 @@ pub fn parse_singbox(root: &Value) -> Result<ParseOutcome, IrError> {
         });
     }
 
+    let rules = parse_route(root, &builtin_tags, &mut warnings);
+
     Ok(ParseOutcome {
         detected_format: DetectedFormat::SingBox,
         profile: ProfileIR {
             profile_id: String::new(),
             nodes,
             groups,
-            rules: Vec::new(),
+            rules,
             dns: Default::default(),
         },
         warnings,
@@ -564,4 +568,254 @@ fn parse_duration_secs(s: &str) -> Option<u32> {
         return sec.parse::<u32>().ok();
     }
     s.parse::<u32>().ok()
+}
+
+/// `route.rules` + `route.final` (M4.6). Field semantics follow the sing-box
+/// route-rule docs: destination fields (`domain*`, `ip_cidr`) are OR-ed,
+/// `port` / `port_range` are OR-ed, `network` and `process_name` are their
+/// own groups, and the groups are AND-ed; `invert` negates the whole rule.
+/// `ip_cidr` never triggers resolution in sing-box, so it maps to
+/// `no-resolve`. Conditions the compiler cannot express (`geoip`, `rule_set`,
+/// `source_*`, ...) keep the rule as `Unsupported`.
+fn parse_route(
+    root: &Value,
+    builtin_tags: &HashMap<String, BuiltInTarget>,
+    warnings: &mut Vec<ParseWarning>,
+) -> Vec<IrRule> {
+    let mut rules = Vec::new();
+    let Some(route) = root.get("route").and_then(Value::as_object) else {
+        return rules;
+    };
+    let target_of = |tag: &str| -> RuleTarget {
+        if let Some(&b) = builtin_tags.get(tag) {
+            RuleTarget::BuiltIn(b)
+        } else if let Some(b) = parse_builtin_target(tag) {
+            RuleTarget::BuiltIn(b)
+        } else {
+            RuleTarget::GroupOrNode(tag.to_string())
+        }
+    };
+    if let Some(list) = route.get("rules").and_then(Value::as_array) {
+        for (idx, item) in list.iter().enumerate() {
+            let malformed = |detail: String| ParseWarning {
+                scope: WarningScope::Rule,
+                index: idx as u32,
+                raw_name: None,
+                code: ParseWarningCode::MalformedRule,
+                detail,
+            };
+            let Some(obj) = item.as_object() else {
+                warnings.push(malformed("route rule must be an object".to_string()));
+                continue;
+            };
+            let target = match json_str(obj, "action").unwrap_or("route") {
+                "route" => match json_str(obj, "outbound") {
+                    Some(tag) if !tag.trim().is_empty() => target_of(tag.trim()),
+                    _ => {
+                        warnings.push(malformed("route rule missing 'outbound'".to_string()));
+                        continue;
+                    }
+                },
+                "reject" => RuleTarget::BuiltIn(BuiltInTarget::Reject),
+                _ => {
+                    // sniff / resolve / hijack-dns / ...: not a routing decision.
+                    rules.push(IrRule::Unsupported {
+                        raw: item.to_string(),
+                        target: None,
+                    });
+                    continue;
+                }
+            };
+            match singbox_rule_expr(obj, 0) {
+                Ok(Some(expr)) => rules.push(IrRule::Complex { expr, target }),
+                Ok(None) => rules.push(IrRule::Unsupported {
+                    raw: item.to_string(),
+                    target: Some(target),
+                }),
+                Err(detail) => warnings.push(malformed(detail)),
+            }
+        }
+    }
+    if let Some(tag) = json_str(route, "final")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        rules.push(IrRule::Final {
+            target: target_of(tag),
+        });
+    }
+    rules
+}
+
+/// Fields of a default sing-box route rule this parser understands; any
+/// other key (except the action ones) makes the rule unsupported.
+const SINGBOX_KNOWN_KEYS: &[&str] = &[
+    "type",
+    "mode",
+    "rules",
+    "invert",
+    "action",
+    "outbound",
+    "domain",
+    "domain_suffix",
+    "domain_keyword",
+    "domain_regex",
+    "ip_cidr",
+    "port",
+    "port_range",
+    "network",
+    "process_name",
+];
+
+fn singbox_strings(v: &Value) -> Result<Vec<String>, String> {
+    match v {
+        Value::String(s) => Ok(vec![s.trim().to_string()]),
+        Value::Array(a) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(|s| s.trim().to_string())
+                    .ok_or_else(|| "expected a string".to_string())
+            })
+            .collect(),
+        _ => Err("expected a string or an array of strings".to_string()),
+    }
+}
+
+fn any_of(mut items: Vec<IrRuleExpr>) -> Option<IrRuleExpr> {
+    match items.len() {
+        0 => None,
+        1 => items.pop(),
+        _ => Some(IrRuleExpr::Or(items)),
+    }
+}
+
+fn singbox_rule_expr(obj: &Map<String, Value>, depth: usize) -> Result<Option<IrRuleExpr>, String> {
+    if depth > 8 {
+        return Err("logical rule nested too deeply".to_string());
+    }
+    if obj
+        .keys()
+        .any(|k| !SINGBOX_KNOWN_KEYS.contains(&k.as_str()))
+    {
+        return Ok(None);
+    }
+    let invert = obj.get("invert").and_then(Value::as_bool).unwrap_or(false);
+    let expr = if json_str(obj, "type") == Some("logical") {
+        let and = match json_str(obj, "mode") {
+            Some("and") => true,
+            Some("or") => false,
+            _ => return Err("logical rule needs mode 'and' or 'or'".to_string()),
+        };
+        let Some(children) = obj.get("rules").and_then(Value::as_array) else {
+            return Err("logical rule missing 'rules'".to_string());
+        };
+        let mut out = Vec::with_capacity(children.len());
+        for c in children {
+            let Some(co) = c.as_object() else {
+                return Err("logical sub-rule must be an object".to_string());
+            };
+            match singbox_rule_expr(co, depth + 1)? {
+                Some(e) => out.push(e),
+                None => return Ok(None),
+            }
+        }
+        if out.is_empty() {
+            return Err("logical rule has no sub-rules".to_string());
+        }
+        if and {
+            IrRuleExpr::And(out)
+        } else {
+            IrRuleExpr::Or(out)
+        }
+    } else {
+        let field = |k: &str| obj.get(k).map(singbox_strings).transpose();
+        let mut dest = Vec::new();
+        for d in field("domain")?.unwrap_or_default() {
+            dest.push(IrRuleExpr::Domain(d.to_ascii_lowercase()));
+        }
+        for d in field("domain_suffix")?.unwrap_or_default() {
+            dest.push(IrRuleExpr::DomainSuffix(
+                d.trim_start_matches('.').to_ascii_lowercase(),
+            ));
+        }
+        for d in field("domain_keyword")?.unwrap_or_default() {
+            dest.push(IrRuleExpr::DomainKeyword(d.to_ascii_lowercase()));
+        }
+        for d in field("domain_regex")?.unwrap_or_default() {
+            dest.push(IrRuleExpr::DomainRegex(d));
+        }
+        for c in field("ip_cidr")?.unwrap_or_default() {
+            // sing-box also accepts a bare address.
+            let cidr = if c.contains('/') {
+                c
+            } else if c.contains(':') {
+                format!("{c}/128")
+            } else {
+                format!("{c}/32")
+            };
+            if !is_valid_cidr(&cidr, false) {
+                return Err(format!("invalid ip_cidr '{cidr}'"));
+            }
+            dest.push(IrRuleExpr::IpCidr {
+                cidr,
+                no_resolve: true,
+            });
+        }
+        let mut ports = Vec::new();
+        match obj.get("port") {
+            None => {}
+            Some(Value::Number(n)) => ports.push(n.to_string()),
+            Some(Value::Array(a)) => {
+                for p in a {
+                    match p {
+                        Value::Number(n) => ports.push(n.to_string()),
+                        _ => return Err("port must be a number".to_string()),
+                    }
+                }
+            }
+            Some(_) => return Err("port must be a number or an array".to_string()),
+        }
+        for r in field("port_range")?.unwrap_or_default() {
+            // `1000:2000`, `:3000`, `4000:`
+            let fixed = match r.split_once(':') {
+                Some(("", hi)) => format!("0:{hi}"),
+                Some((lo, "")) => format!("{lo}:65535"),
+                _ => r,
+            };
+            ports.push(fixed);
+        }
+        let port_expr = if ports.is_empty() {
+            None
+        } else {
+            Some(IrRuleExpr::DstPort(parse_ports(&ports.join("/"))?))
+        };
+        let mut nets = Vec::new();
+        for n in field("network")?.unwrap_or_default() {
+            nets.push(IrRuleExpr::Network(parse_network(&n)?));
+        }
+        let procs: Vec<IrRuleExpr> = field("process_name")?
+            .unwrap_or_default()
+            .into_iter()
+            .map(IrRuleExpr::ProcessName)
+            .collect();
+
+        let mut groups: Vec<IrRuleExpr> = Vec::new();
+        groups.extend(any_of(dest));
+        groups.extend(port_expr);
+        groups.extend(any_of(nets));
+        groups.extend(any_of(procs));
+        match groups.len() {
+            0 => return Err("route rule has no conditions".to_string()),
+            1 => groups
+                .pop()
+                .ok_or_else(|| "route rule has no conditions".to_string())?,
+            _ => IrRuleExpr::And(groups),
+        }
+    };
+    Ok(Some(if invert {
+        IrRuleExpr::Not(Box::new(expr))
+    } else {
+        expr
+    }))
 }

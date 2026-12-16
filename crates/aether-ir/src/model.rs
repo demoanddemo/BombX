@@ -128,6 +128,42 @@ pub enum IrRule {
         raw: String,
         target: Option<RuleTarget>,
     },
+    /// `AND` / `OR` / `NOT`, `DST-PORT`, `NETWORK`, `DOMAIN-REGEX`,
+    /// `USER-AGENT` (top level or nested), compiled into the `rules.arule` v2
+    /// `COMPLEX` section (ADR-0012). Appended last so existing serialized
+    /// variant indices stay stable.
+    Complex {
+        expr: IrRuleExpr,
+        target: RuleTarget,
+    },
+}
+
+/// Transport for `NETWORK` conditions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IrNetwork {
+    Tcp,
+    Udp,
+}
+
+/// Boolean expression of an [`IrRule::Complex`] rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IrRuleExpr {
+    And(Vec<IrRuleExpr>),
+    Or(Vec<IrRuleExpr>),
+    Not(Box<IrRuleExpr>),
+    Domain(String),
+    DomainSuffix(String),
+    DomainKeyword(String),
+    DomainRegex(String),
+    IpCidr {
+        cidr: String,
+        no_resolve: bool,
+    },
+    /// Inclusive `(lo, hi)` ranges.
+    DstPort(Vec<(u16, u16)>),
+    Network(IrNetwork),
+    ProcessName(String),
+    UserAgent(String),
 }
 
 /// Canonical IR node entry.

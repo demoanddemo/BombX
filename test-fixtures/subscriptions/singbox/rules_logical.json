@@ -1,0 +1,39 @@
+{
+  "outbounds": [
+    { "type": "selector", "tag": "Proxy", "outbounds": ["HK SS", "direct"] },
+    {
+      "type": "shadowsocks",
+      "tag": "HK SS",
+      "server": "198.51.100.21",
+      "server_port": 8388,
+      "method": "aes-256-gcm",
+      "password": "fixture-ss-pass"
+    },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": {
+    "rules": [
+      { "domain_suffix": ["video.example.com"], "network": "udp", "port": 443, "outbound": "block" },
+      { "domain": ["a.example.org"], "domain_keyword": ["cdn"], "ip_cidr": ["192.0.2.0/24", "198.51.100.7"], "outbound": "Proxy" },
+      { "port_range": ["8000:8999", ":21"], "invert": true, "action": "route", "outbound": "direct" },
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          { "domain_regex": "^ad[0-9]+\\.example\\.com$" },
+          { "type": "logical", "mode": "and", "rules": [ { "network": ["tcp"] }, { "port": [25, 465] } ] }
+        ],
+        "outbound": "block"
+      },
+      { "process_name": ["Telegram"], "action": "reject" },
+      { "geoip": ["cn"], "outbound": "direct" },
+      { "action": "sniff" },
+      { "domain": "b.example.org" },
+      { "port": "not-a-number", "outbound": "Proxy" },
+      "not-an-object",
+      { "type": "logical", "mode": "xor", "rules": [], "outbound": "Proxy" }
+    ],
+    "final": "Proxy"
+  }
+}

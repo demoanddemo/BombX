@@ -1,0 +1,28 @@
+# Aether fixture: logical / port / network / regex rules (M4.6 T4, ADR-0012)
+proxies:
+  - name: "HK SS"
+    type: ss
+    server: 198.51.100.21
+    port: 8388
+    cipher: aes-256-gcm
+    password: fixture-ss-pass
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: ["HK SS", DIRECT]
+rules:
+  - AND,((DOMAIN-SUFFIX,video.example.com),(NETWORK,UDP),(DST-PORT,443)),REJECT
+  - OR,((DOMAIN,a.example.org),(AND,((DOMAIN-KEYWORD,cdn),(NOT,((NETWORK,TCP)))))),Proxy
+  - NOT,((DST-PORT,80/443/8000-8999)),DIRECT
+  - DST-PORT,22,DIRECT
+  - NETWORK,udp,Proxy
+  - DOMAIN-REGEX,^ad[0-9]+\.example\.com$,REJECT
+  - USER-AGENT,*MicroMessenger*,Proxy
+  - AND,((IP-CIDR,192.0.2.0/24,no-resolve),(DST-PORT,445)),DIRECT
+  - AND,((GEOIP,CN),(NETWORK,UDP)),DIRECT
+  - AND,((DOMAIN,x.example.com),(NETWORK,UDP),REJECT
+  - NOT,((DOMAIN,a.example.com),(DOMAIN,b.example.com)),DIRECT
+  - DST-PORT,70000,DIRECT
+  - NETWORK,icmp,DIRECT
+  - AND,((DOMAIN,y.example.com))
+  - MATCH,Proxy

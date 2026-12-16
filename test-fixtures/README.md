@@ -42,8 +42,8 @@
 
 `docs/ARULE_FORMAT.md` §4 的规范性用例，包含多个规则集（`sets`），每个规则集包括：
 
-- `rules`：Clash 语法的规则，**优先级就是下标**。
+- `rules`：Clash 语法的规则，**优先级就是下标**。可以是 `AND` / `OR` / `NOT`、`DST-PORT`、`NETWORK` 这类复杂规则（集合 `complex-rules`）。
 - `expected_header`、`expected_sections`：编译后的表头字段和 IP 区间表。区间是闭区间，按起点排序。
-- `cases`：`decision` 为 `Decided` 时直接比较 `priority` / `action`；为 `NeedResolve` 时先比较 `priority_before_resolve`，再用 `after_resolve.resolved_ip` 调用 `decide_after_resolve` 比较最终结果。`resolved_ip: null` 表示解析失败。
+- `cases`：可选的 `dst_port`（数字）和 `network`（`tcp` / `udp`）填进 `MatchInput`（M4.6，ADR-0012）。`decision` 为 `Decided` 时直接比较 `priority` / `action`；为 `NeedResolve` 时先比较 `priority_before_resolve`，再用 `after_resolve.resolved_ip` 调用 `decide_after_resolve` 比较最终结果。`resolved_ip: null` 表示解析失败。
 
 这些用例已经用两个互相独立的实现交叉验证过：一个按 mihomo 语义逐条求值的朴素实现，一个按 §4 写的编译后算法。验证还包括 3000 组随机规则的差分测试。M1 的 `oracle_equivalence` 测试应该在 Rust 中做同样的事。

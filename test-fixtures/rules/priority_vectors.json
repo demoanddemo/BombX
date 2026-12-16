@@ -340,6 +340,178 @@
           }
         }
       ]
+    },
+    {
+      "name": "complex-rules",
+      "doc": "rules.arule v2 COMPLEX section (ADR-0012, ARULE_FORMAT §4.2). Complex rules before p_r are evaluated in the first stage without an IP (an IP leaf with unknown IP is false); complex rules at or after p_r are evaluated in the second stage, also when resolution fails. Cases may carry dst_port / network (MatchInput).",
+      "groups": [
+        "GroupA",
+        "GroupB"
+      ],
+      "rules": [
+        "AND,((DOMAIN-SUFFIX,video.example.com),(NETWORK,UDP)),REJECT",
+        "DOMAIN-SUFFIX,example.com,GroupA",
+        "OR,((DST-PORT,22),(DOMAIN-KEYWORD,ssh)),DIRECT",
+        "AND,((IP-CIDR,198.51.100.0/24,no-resolve),(DST-PORT,443)),GroupB",
+        "IP-CIDR,203.0.113.0/24,GroupB",
+        "AND,((IP-CIDR,192.0.2.0/24),(NOT,((NETWORK,TCP)))),REJECT",
+        "NOT,((DST-PORT,80/443)),DIRECT",
+        "MATCH,GroupA"
+      ],
+      "expected_header": {
+        "first_resolving_ip_priority": 4,
+        "final_priority": 7
+      },
+      "cases": [
+        {
+          "id": "and-domain-network",
+          "host": "video.example.com",
+          "dst_ip": null,
+          "dst_port": 443,
+          "network": "udp",
+          "expect": {
+            "decision": "Decided",
+            "priority": 0,
+            "action": "REJECT"
+          }
+        },
+        {
+          "id": "and-fails-falls-to-suffix",
+          "host": "video.example.com",
+          "dst_ip": null,
+          "dst_port": 443,
+          "network": "tcp",
+          "expect": {
+            "decision": "Decided",
+            "priority": 1,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "or-port-before-p_r",
+          "host": "x.test",
+          "dst_ip": null,
+          "dst_port": 22,
+          "network": "tcp",
+          "expect": {
+            "decision": "Decided",
+            "priority": 2,
+            "action": "DIRECT"
+          }
+        },
+        {
+          "id": "or-keyword-before-p_r",
+          "host": "sshgate.test",
+          "dst_ip": null,
+          "dst_port": 443,
+          "network": "tcp",
+          "expect": {
+            "decision": "Decided",
+            "priority": 2,
+            "action": "DIRECT"
+          }
+        },
+        {
+          "id": "no-resolve-ip-leaf-with-raw-ip",
+          "host": null,
+          "dst_ip": "198.51.100.9",
+          "dst_port": 443,
+          "network": "tcp",
+          "expect": {
+            "decision": "Decided",
+            "priority": 3,
+            "action": "GroupB"
+          }
+        },
+        {
+          "id": "raw-ip-falls-through-to-match",
+          "host": null,
+          "dst_ip": "198.51.100.9",
+          "dst_port": 80,
+          "network": "tcp",
+          "expect": {
+            "decision": "Decided",
+            "priority": 7,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "raw-ip-resolving-complex",
+          "host": null,
+          "dst_ip": "192.0.2.7",
+          "dst_port": 53,
+          "network": "udp",
+          "expect": {
+            "decision": "Decided",
+            "priority": 5,
+            "action": "REJECT"
+          }
+        },
+        {
+          "id": "resolve-then-nothing",
+          "host": "other.test",
+          "dst_ip": null,
+          "dst_port": 443,
+          "network": "tcp",
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 7
+          },
+          "after_resolve": {
+            "resolved_ip": "192.0.2.7",
+            "priority": 7,
+            "action": "GroupA"
+          }
+        },
+        {
+          "id": "resolve-then-complex-ip",
+          "host": "other.test",
+          "dst_ip": null,
+          "dst_port": 443,
+          "network": "udp",
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 7
+          },
+          "after_resolve": {
+            "resolved_ip": "192.0.2.7",
+            "priority": 5,
+            "action": "REJECT"
+          }
+        },
+        {
+          "id": "resolve-fails-complex-still-evaluated",
+          "host": "other.test",
+          "dst_ip": null,
+          "dst_port": 8080,
+          "network": "tcp",
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 7
+          },
+          "after_resolve": {
+            "resolved_ip": null,
+            "priority": 6,
+            "action": "DIRECT"
+          }
+        },
+        {
+          "id": "resolve-then-plain-ip-wins",
+          "host": "other.test",
+          "dst_ip": null,
+          "dst_port": 8080,
+          "network": "tcp",
+          "expect": {
+            "decision": "NeedResolve",
+            "priority_before_resolve": 7
+          },
+          "after_resolve": {
+            "resolved_ip": "203.0.113.5",
+            "priority": 4,
+            "action": "GroupB"
+          }
+        }
+      ]
     }
   ]
 }
