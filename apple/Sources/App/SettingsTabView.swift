@@ -120,7 +120,7 @@ struct SettingsTabView: View {
                     }
 
                     NavigationLink {
-                        TailscaleSettingsSubView()
+                        TailscaleSettingsSubView(vm: vm)
                     } label: {
                         Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted")
                     }
@@ -581,6 +581,7 @@ private struct TunnelAdvancedSubView: View {
 }
 
 private struct TailscaleSettingsSubView: View {
+    @ObservedObject var vm: AetherViewModel
     @AppStorage("ts_enabled", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var enabled: Bool = false
     @AppStorage("ts_low_power", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
@@ -600,13 +601,112 @@ private struct TailscaleSettingsSubView: View {
 
     @State private var showKey = false
     @State private var showResetAlert = false
+    @State private var savedNotice = false
+
+    private func syncToEngine() {
+        vm.saveTailscaleConfig(
+            enabled: enabled,
+            authKey: authKey,
+            controlUrl: controlUrl,
+            exitNode: exitNode,
+            alwaysDerp: alwaysDerp,
+            useSubnets: useSubnets,
+            deviceId: deviceId
+        )
+        savedNotice = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            vm.refreshTailscaleStatus()
+        }
+    }
 
     var body: some View {
         Form {
             Section {
+                HStack {
+                    Text("运行状态")
+                    Spacer()
+                    if let st = vm.tailscaleStatus {
+                        Text(st.connected ? "已连接" : (st.state == "connecting" ? "连接中..." : (st.state == "error" ? "连接异常" : "未连接")))
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background((st.connected ? Color.green : (st.state == "error" ? Color.red : Color.secondary)).opacity(0.15))
+                            .foregroundStyle(st.connected ? Color.green : (st.state == "error" ? Color.red : Color.secondary))
+                            .clipShape(Capsule())
+                    } else {
+                        Text("未启用")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let st = vm.tailscaleStatus {
+                    if !st.selfIp.isEmpty {
+                        LabeledContent("本机 Tailnet IP", value: st.selfIp)
+                    }
+                    if st.derpRegion > 0 {
+                        LabeledContent("DERP 中继区", value: "Region \(st.derpRegion)")
+                    }
+                    if !st.advertisedSubnets.isEmpty {
+                        LabeledContent("可用内网子网", value: st.advertisedSubnets.joined(separator: ", "))
+                    }
+                    if let err = st.lastError, !err.isEmpty {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(Color.red)
+                    }
+                }
+                HStack {
+                    Button {
+                        syncToEngine()
+                    } label: {
+                        Label(savedNotice ? "已同步到隧道引擎" : "保存并同步到隧道", systemImage: "checkmark.circle")
+                    }
+                    Spacer()
+                    Button("刷新状态") {
+                        vm.refreshTailscaleStatus()
+                    }
+                    .font(.caption)
+                }
+            } header: {
+                Text("Tailnet 实时状态")
+            }
+
+            if let st = vm.tailscaleStatus, !st.peers.isEmpty {
+                Section("在线设备与软路由（\(st.peers.count)）") {
+                    ForEach(st.peers, id: \.name) { peer in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(peer.name).font(.subheadline.weight(.medium))
+                                Spacer()
+                                Text(peer.tailscaleIp)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !peer.subnets.isEmpty {
+                                Text("子网：\(peer.subnets.joined(separator: ", "))")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            if peer.isExitNode {
+                                Button("设为出口节点") {
+                                    exitNode = peer.tailscaleIp
+                                    syncToEngine()
+                                }
+                                .font(.caption2)
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
+            Section {
                 Toggle("启用", isOn: $enabled)
+                    .onChange(of: enabled) { _, _ in syncToEngine() }
             } footer: {
-                Text("启用 Tailscale 作为处理 tailnet 流量的全局模块。当设置变更时，数据包 tunnel 将重新加载此模块。")
+                Text("启用 Tailscale 作为处理 tailnet 流量与家庭软路由子网的原生模块。开启主 VPN 开关后自动连接。")
             }
 
             Section {
@@ -712,9 +812,15 @@ private struct TailscaleSettingsSubView: View {
             Button("取消", role: .cancel) {}
             Button("重置", role: .destructive) {
                 deviceId = UUID().uuidString
+                syncToEngine()
             }
         } message: {
             Text("已为当前设备生成新的 Tailscale 标识（\(deviceId.prefix(8))...）。")
         }
+        .onAppear {
+            vm.refreshTailscaleStatus()
+        }
+        .onChange(of: alwaysDerp) { _, _ in syncToEngine() }
+        .onChange(of: useSubnets) { _, _ in syncToEngine() }
     }
 }

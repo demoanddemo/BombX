@@ -1081,6 +1081,56 @@ impl From<aether_facade::AiDiagnosisReport> for AiDiagnosisReport {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TailscalePeerView {
+    pub name: String,
+    pub tailscale_ip: String,
+    pub subnets: Vec<String>,
+    pub is_exit_node: bool,
+    pub home_derp: u16,
+}
+
+impl From<aether_facade::TailscalePeerView> for TailscalePeerView {
+    fn from(v: aether_facade::TailscalePeerView) -> Self {
+        Self {
+            name: v.name,
+            tailscale_ip: v.tailscale_ip,
+            subnets: v.subnets,
+            is_exit_node: v.is_exit_node,
+            home_derp: v.home_derp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TailscaleStatusView {
+    pub connected: bool,
+    pub state: String,
+    pub self_ip: String,
+    pub self_name: String,
+    pub derp_region: u16,
+    pub peers: Vec<TailscalePeerView>,
+    pub advertised_subnets: Vec<String>,
+    pub last_error: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+impl From<aether_facade::TailscaleStatusView> for TailscaleStatusView {
+    fn from(v: aether_facade::TailscaleStatusView) -> Self {
+        Self {
+            connected: v.connected,
+            state: v.state,
+            self_ip: v.self_ip,
+            self_name: v.self_name,
+            derp_region: v.derp_region,
+            peers: v.peers.into_iter().map(Into::into).collect(),
+            advertised_subnets: v.advertised_subnets,
+            last_error: v.last_error,
+            updated_at_ms: v.updated_at_ms,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Callback Interface
 // ---------------------------------------------------------------------------
@@ -1673,6 +1723,37 @@ impl ControlPlaneFacade {
     ) -> Result<AiDiagnosisReport, AetherError> {
         self.inner
             .ai_diagnose_issue(symptom, target_host)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_tailscale_config(
+        &self,
+        enabled: bool,
+        auth_key: String,
+        control_url: String,
+        exit_node: String,
+        always_derp: bool,
+        use_subnets: bool,
+        device_id: String,
+    ) -> Result<(), AetherError> {
+        self.inner
+            .save_tailscale_config(
+                enabled,
+                auth_key,
+                control_url,
+                exit_node,
+                always_derp,
+                use_subnets,
+                device_id,
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError> {
+        self.inner
+            .get_tailscale_status()
             .map(Into::into)
             .map_err(Into::into)
     }

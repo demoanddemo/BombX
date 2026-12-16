@@ -7,7 +7,8 @@ use aether_facade::{
     LocalProxyConfig, MemoryPressureLevel, ModuleAuditReport, ModuleView, NodeView,
     RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleAuditReport, RuleMatchKind,
     RuleSimulationReport, RuleTestResult, RuleView, SpeedtestResult, SubscriptionImportOptions,
-    SubscriptionView, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
+    SubscriptionView, TailscaleStatusView, TelemetryEvent, TelemetrySink, TrafficTick,
+    UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -412,6 +413,32 @@ impl FrbControlPlane {
         target_host: Option<String>,
     ) -> Result<AiDiagnosisReport, AetherError> {
         self.inner.ai_diagnose_issue(symptom, target_host)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_tailscale_config(
+        &self,
+        enabled: bool,
+        auth_key: String,
+        control_url: String,
+        exit_node: String,
+        always_derp: bool,
+        use_subnets: bool,
+        device_id: String,
+    ) -> Result<(), AetherError> {
+        self.inner.save_tailscale_config(
+            enabled,
+            auth_key,
+            control_url,
+            exit_node,
+            always_derp,
+            use_subnets,
+            device_id,
+        )
+    }
+
+    pub fn get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError> {
+        self.inner.get_tailscale_status()
     }
 }
 

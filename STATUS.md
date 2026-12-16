@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **PRD Phase P3 + P4 Complete — AI Configuration Assistant + LAN Web Dashboard Family Console (Build 26)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 26)** to TestFlight
-- **Task**: Upgraded pure-Rust `wifi_upload.rs` into a full LAN Web Dashboard Family Console (`GET /` responsive SPA, `GET /api/state`, `POST /api/mode`, `POST /api/select`, `POST /api/probe`, `POST /upload`), wired live `DashboardHooks` in `aether-facade`, and upgraded `WifiUploadSubView` in `ConfigTabView.swift`
+- **Milestone**: **Native Pure-Rust Tailscale / Headscale Engine (ADR-0011, Build 27)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 27)** to TestFlight
+- **Task**: Implemented pure-Rust Tailscale/Headscale client in `aether-engine/src/tailscale/` (`keys.rs` X25519 identity, `noise_ts2021.rs` `Noise_IK_25519_ChaChaPoly_BLAKE2s`, `control.rs` HTTP/2 `/machine/register` & `/machine/map`, `derp.rs` DERP-over-TLS NaCl Box relay, `mod.rs` multi-peer `boringtun` WireGuard + `smoltcp` subnet/Exit-Node router), wired into `tun/pump.rs`, `DataPlaneFacade`, `ControlPlaneFacade`, UniFFI/FRB/`FACADE_INDEX.md`, and live status UI in `SettingsTabView.swift`
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Native Pure-Rust Tailscale/Headscale ADR-0011 in `aether-engine` + `aether-facade` + UniFFI/FRB + `SettingsTabView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P4 LAN Web Dashboard Family Console `wifi_upload.rs` + `ConfigTabView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P3 `ai_assistant.rs` + UniFFI/FRB + `AiAssistantView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P2 `smart_explain.rs` + `module_audit.rs` + UniFFI/FRB + `SmartRoutingExplainView.swift` + `ModulesSubView` security audit; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -50,6 +51,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Implemented Native Pure-Rust Tailscale / Headscale Client (ADR-0011, Build 27): `aether-engine/src/tailscale/` (`keys.rs`, `noise_ts2021.rs`, `control.rs`, `derp.rs`, `mod.rs`), wired into `tun/pump.rs` + `DataPlaneFacade` + `ControlPlaneFacade` + UniFFI/FRB/`FACADE_INDEX.md` + live Peers/Subnets status in `SettingsTabView.swift`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Added & passed automated end-to-end PRD P1–P4 acceptance suite (`crates/aether-facade/tests/prd_p1_p4_e2e.rs`, verifying simulator/audit/exporters, per-domain pin in compiled `runtime.bin`+`rules.arule`, module SHA-256 tamper detection, AI redaction/apply/rollback/diagnosis, and live TCP HTTP calls to LAN Web Dashboard); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Shipped TestFlight Build 26 (`#49820959663` PASS, 9m13s) containing PRD Phase P3 + P4.
 - 2026-12-16 — Completed PRD Phase P4 (Build 26): upgraded `wifi_upload.rs` into a full LAN Web Dashboard Family Console (`GET /`, `/api/state`, `/api/mode`, `/api/select`, `/api/probe`, `/upload`), wired live `DashboardHooks` in `aether-facade`, and upgraded `WifiUploadSubView` in `ConfigTabView.swift`; `baseline.sh` 11/11 PASS (exit 0).

@@ -95,6 +95,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `apply_ai_rule_proposal(&self, added_rules: Vec<String>) -> Result<AiApplyResult, AetherError>`
 - `rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError>`
 - `ai_diagnose_issue(&self, symptom: String, target_host: Option<String>) -> Result<AiDiagnosisReport, AetherError>`
+- `save_tailscale_config(&self, enabled: bool, auth_key: String, control_url: String, exit_node: String, always_derp: bool, use_subnets: bool, device_id: String) -> Result<(), AetherError>`
+- `get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -157,5 +159,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `AiRuleProposal` | `used_llm: bool`, `explanation: String`, `added_rules: Vec<String>`, `diff_preview: String`, `redacted_prompt_preview: String` |
 | struct | `AiApplyResult` | `applied_count: u32`, `generation: u64`, `can_rollback: bool` |
 | struct | `AiDiagnosisReport` | `used_llm: bool`, `summary: String`, `root_cause: String`, `suggested_steps: Vec<String>`, `suggested_rule: Option<String>`, `redacted_context_preview: String` |
+| struct | `TailscalePeerView` | `name: String`, `tailscale_ip: String`, `subnets: Vec<String>`, `is_exit_node: bool`, `home_derp: u16` |
+| struct | `TailscaleStatusView` | `connected: bool`, `state: String`, `self_ip: String`, `self_name: String`, `derp_region: u16`, `peers: Vec<TailscalePeerView>`, `advertised_subnets: Vec<String>`, `last_error: Option<String>`, `updated_at_ms: u64` |
 | struct | `ControlPlaneFacade` |  |
 | struct | `DataPlaneFacade` |  |

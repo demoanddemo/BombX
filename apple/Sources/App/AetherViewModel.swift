@@ -62,6 +62,7 @@ final class AetherViewModel: ObservableObject {
     @Published var isAiWorking: Bool = false
     @Published var canRollbackAiEdit: Bool = false
     @Published var aiStatusBanner: String? = nil
+    @Published var tailscaleStatus: TailscaleStatusView? = nil
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -1085,6 +1086,37 @@ final class AetherViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    func saveTailscaleConfig(
+        enabled: Bool,
+        authKey: String,
+        controlUrl: String,
+        exitNode: String,
+        alwaysDerp: Bool,
+        useSubnets: Bool,
+        deviceId: String
+    ) {
+        guard let facade else { return }
+        do {
+            try facade.saveTailscaleConfig(
+                enabled: enabled,
+                authKey: authKey,
+                controlUrl: controlUrl,
+                exitNode: exitNode,
+                alwaysDerp: alwaysDerp,
+                useSubnets: useSubnets,
+                deviceId: deviceId
+            )
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func refreshTailscaleStatus() {
+        guard let facade else { return }
+        self.tailscaleStatus = try? facade.getTailscaleStatus()
     }
 
     func toggleTunnel() {

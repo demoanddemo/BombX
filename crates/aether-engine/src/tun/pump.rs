@@ -206,9 +206,30 @@ fn decide_route(
     generations: &GenerationStore,
     selections: &SelectionStore,
     registry_cache: &mut Option<CachedRegistry>,
+    tailscale: Option<&Arc<crate::tailscale::TailscaleManager>>,
     host: Option<&str>,
     dst_ip: IpAddr,
 ) -> (u64, RouteDecision) {
+    // Native Tailscale / Headscale routing (100.64.0.0/10, advertised subnets like
+    // 192.168.x.0/24, *.ts.net MagicDNS, or configured Exit Node) takes precedence
+    // over normal proxy rules so home soft routers & tailnet peers always work alongside
+    // overseas proxy nodes (ADR-0011).
+    if let Some(ts) = tailscale
+        && (ts.should_route_ip(dst_ip)
+            || host.is_some_and(|h| h.to_ascii_lowercase().ends_with(".ts.net")))
+    {
+        let gen_id = generations.current().map_or(0, |g| g.generation);
+        return (
+            gen_id,
+            RouteDecision::Outbound {
+                outbound: Arc::new(crate::tailscale::TailscaleOutbound(Arc::clone(ts))),
+                fallback: None,
+                chain: vec!["Tailscale".to_string()],
+                rule_priority: None,
+            },
+        );
+    }
+
     let Some(loaded) = generations.current() else {
         return (
             0,
@@ -279,12 +300,36 @@ fn decide_route(
 /// Works identically on iOS/macOS/Linux (bridged to a real TUN/utun fd by
 /// [`spawn_tun_fd_pump`]) and in cross-platform unit tests on Windows.
 pub async fn run_tun_pump(
+    rx_from_tun: mpsc::Receiver<Vec<u8>>,
+    tx_to_tun: mpsc::Sender<Vec<u8>>,
+    tcp_stack: Arc<Mutex<TunTcpStack>>,
+    generations: Arc<GenerationStore>,
+    selections: Arc<SelectionStore>,
+    telemetry_hub: Arc<TelemetryHub>,
+    stop_rx: oneshot::Receiver<()>,
+) {
+    run_tun_pump_with_tailscale(
+        rx_from_tun,
+        tx_to_tun,
+        tcp_stack,
+        generations,
+        selections,
+        telemetry_hub,
+        None,
+        stop_rx,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_tun_pump_with_tailscale(
     mut rx_from_tun: mpsc::Receiver<Vec<u8>>,
     tx_to_tun: mpsc::Sender<Vec<u8>>,
     tcp_stack: Arc<Mutex<TunTcpStack>>,
     generations: Arc<GenerationStore>,
     selections: Arc<SelectionStore>,
     telemetry_hub: Arc<TelemetryHub>,
+    tailscale: Option<Arc<crate::tailscale::TailscaleManager>>,
     mut stop_rx: oneshot::Receiver<()>,
 ) {
     let dns_engine = Arc::new(DnsEngine::new());
@@ -423,6 +468,7 @@ pub async fn run_tun_pump(
                             &generations,
                             &selections,
                             &mut registry_cache,
+                            tailscale.as_ref(),
                             domain.as_deref(),
                             flow.dst.ip(),
                         );
@@ -688,6 +734,7 @@ pub async fn run_tun_pump(
                         &generations,
                         &selections,
                         &mut registry_cache,
+                        tailscale.as_ref(),
                         domain.as_deref(),
                         dst_sa.ip(),
                     );
@@ -843,6 +890,7 @@ pub fn spawn_tun_fd_pump(
     generations: Arc<GenerationStore>,
     selections: Arc<SelectionStore>,
     telemetry_hub: Arc<TelemetryHub>,
+    tailscale: Option<Arc<crate::tailscale::TailscaleManager>>,
 ) -> TunPumpHandle {
     let (stop_tx, stop_rx) = oneshot::channel();
 
@@ -922,13 +970,14 @@ pub fn spawn_tun_fd_pump(
                 }
             });
 
-        runtime.spawn(run_tun_pump(
+        runtime.spawn(run_tun_pump_with_tailscale(
             rx_from_tun,
             tx_to_tun,
             tcp_stack,
             generations,
             selections,
             telemetry_hub,
+            tailscale,
             stop_rx,
         ));
     } else {
@@ -938,6 +987,7 @@ pub fn spawn_tun_fd_pump(
             generations,
             selections,
             telemetry_hub,
+            tailscale,
             stop_rx,
         );
     }
@@ -951,6 +1001,7 @@ pub fn spawn_tun_fd_pump(
             generations,
             selections,
             telemetry_hub,
+            tailscale,
             stop_rx,
         );
     }

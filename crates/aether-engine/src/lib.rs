@@ -17,6 +17,7 @@ pub mod ring;
 pub mod runtime;
 pub mod smart_router;
 pub mod ss2022;
+pub mod tailscale;
 pub mod transport;
 pub mod trojan;
 pub mod tuic;

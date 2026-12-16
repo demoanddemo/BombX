@@ -595,6 +595,30 @@ pub struct AiDiagnosisReport {
     pub redacted_context_preview: String,
 }
 
+/// Tailscale peer summary returned by [`ControlPlaneFacade::get_tailscale_status`] (ADR-0011).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TailscalePeerView {
+    pub name: String,
+    pub tailscale_ip: String,
+    pub subnets: Vec<String>,
+    pub is_exit_node: bool,
+    pub home_derp: u16,
+}
+
+/// Live Tailscale status snapshot read from `shared/state/tailscale_status.json` (ADR-0011).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TailscaleStatusView {
+    pub connected: bool,
+    pub state: String,
+    pub self_ip: String,
+    pub self_name: String,
+    pub derp_region: u16,
+    pub peers: Vec<TailscalePeerView>,
+    pub advertised_subnets: Vec<String>,
+    pub last_error: Option<String>,
+    pub updated_at_ms: u64,
+}
+
 /// Smoke-test helper for Milestone 0 cross-language binding verification.
 pub fn hello_facade() -> String {
     format!("aether-facade v{}", env!("CARGO_PKG_VERSION"))
@@ -5885,6 +5909,65 @@ impl ControlPlaneFacade {
         })?;
         control_plane_impl::ai_diagnose_issue(&guard, &symptom, target_host.as_deref())
     }
+
+    /// Atomically publishes native Tailscale / Headscale configuration to
+    /// `shared/state/tailscale.conf` so `PacketTunnel` / daemon reloads it live (ADR-0011).
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_tailscale_config(
+        &self,
+        enabled: bool,
+        auth_key: String,
+        control_url: String,
+        exit_node: String,
+        always_derp: bool,
+        use_subnets: bool,
+        device_id: String,
+    ) -> Result<(), AetherError> {
+        let state_dir = std::path::Path::new(&self.shared_dir).join("state");
+        std::fs::create_dir_all(&state_dir)
+            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
+        let conf = format!(
+            "enabled={enabled}\nauth_key={}\ncontrol_url={}\nexit_node={}\nalways_derp={always_derp}\nuse_subnets={use_subnets}\ndevice_id={}\n",
+            auth_key.trim().replace('\n', ""),
+            control_url.trim().replace('\n', ""),
+            exit_node.trim().replace('\n', ""),
+            device_id.trim().replace('\n', ""),
+        );
+        let tmp = state_dir.join("tailscale.conf.tmp");
+        let final_path = state_dir.join("tailscale.conf");
+        std::fs::write(&tmp, conf.as_bytes())
+            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
+        std::fs::rename(&tmp, &final_path)
+            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
+        Ok(())
+    }
+
+    /// Reads the latest Tailscale runtime status snapshot written by `DataPlaneFacade`.
+    pub fn get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError> {
+        let status_path = std::path::Path::new(&self.shared_dir)
+            .join("state")
+            .join("tailscale_status.json");
+        let Ok(raw) = std::fs::read_to_string(&status_path) else {
+            return Ok(TailscaleStatusView {
+                connected: false,
+                state: "disabled".to_string(),
+                self_ip: String::new(),
+                self_name: String::new(),
+                derp_region: 0,
+                peers: Vec::new(),
+                advertised_subnets: Vec::new(),
+                last_error: None,
+                updated_at_ms: 0,
+            });
+        };
+        serde_json::from_str::<TailscaleStatusView>(&raw).map_err(|e| {
+            AetherError::new(
+                ErrorCode::ParseFailed,
+                format!("invalid tailscale_status.json: {e}"),
+                true,
+            )
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6145,6 +6228,10 @@ impl DataPlaneFacade {
             let _ = aether_ipc::server::run_server(ep_clone, handler, hub_clone, shutdown_rx).await;
         });
 
+        let tailscale_mgr =
+            aether_engine::tailscale::TailscaleManager::new(std::path::PathBuf::from(&shared_dir));
+        tailscale_mgr.spawn_background(runtime.handle());
+
         let tcp_stack = std::sync::Arc::new(std::sync::Mutex::new(
             aether_engine::tun::TunTcpStack::new(1500, false),
         ));
@@ -6155,6 +6242,7 @@ impl DataPlaneFacade {
             std::sync::Arc::clone(&generations),
             std::sync::Arc::clone(&selections),
             std::sync::Arc::clone(&telemetry_hub),
+            Some(tailscale_mgr),
         );
 
         let inbound_handle = {
