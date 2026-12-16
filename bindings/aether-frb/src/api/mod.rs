@@ -171,6 +171,18 @@ impl FrbControlPlane {
     pub fn get_daily_traffic(&self, days: u32) -> Result<Vec<DailyTrafficView>, AetherError> {
         self.inner.get_daily_traffic(days)
     }
+
+    pub fn export_encrypted_backup(&self, passphrase: String) -> Result<String, AetherError> {
+        self.inner.export_encrypted_backup(passphrase)
+    }
+
+    pub fn import_encrypted_backup(
+        &self,
+        passphrase: String,
+        payload: String,
+    ) -> Result<u32, AetherError> {
+        self.inner.import_encrypted_backup(passphrase, payload)
+    }
 }
 
 /// Adapter that converts [`TelemetrySink`] callbacks into [`TelemetryEvent`]s.

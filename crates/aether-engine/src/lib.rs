@@ -4,19 +4,23 @@
 
 #![deny(unsafe_code)]
 
+pub mod anytls;
 pub mod dns;
 pub mod error;
 pub mod generation;
 pub mod hysteria2;
 pub mod outbound;
+pub mod proxy_basic;
 pub mod ring;
 pub mod runtime;
 pub mod smart_router;
 pub mod ss2022;
 pub mod transport;
 pub mod trojan;
+pub mod tuic;
 pub mod tun;
 pub mod vless;
+pub mod vmess;
 pub mod wireguard;
 
 pub use error::EngineError;

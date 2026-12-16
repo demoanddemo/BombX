@@ -11,10 +11,14 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::EngineError;
+use crate::anytls::AnyTlsOutbound;
 use crate::hysteria2::Hysteria2Outbound;
+use crate::proxy_basic::{HttpProxyOutbound, Socks5Outbound};
 use crate::ss2022::Ss2022Outbound;
 use crate::trojan::TrojanOutbound;
+use crate::tuic::TuicOutbound;
 use crate::vless::VlessOutbound;
+use crate::vmess::VmessOutbound;
 use crate::wireguard::{WireGuardConfig, WireGuardOutbound};
 
 /// Destination address for an outbound connection.
@@ -379,7 +383,64 @@ impl OutboundRegistry {
                         reg.register(Arc::new(ob));
                     }
                 }
-                _ => {}
+                ProtocolConfig::Vmess { uuid, security, .. } => {
+                    if let Ok(ob) = VmessOutbound::new(
+                        node.id.clone(),
+                        server,
+                        uuid,
+                        security,
+                        node.transport.clone(),
+                        node.tls.clone(),
+                        node.detour_node_id.clone(),
+                    ) {
+                        reg.register(Arc::new(ob));
+                    }
+                }
+                ProtocolConfig::Tuic { uuid, password, .. } => {
+                    let tls = node.tls.clone().unwrap_or_default();
+                    if let Ok(ob) = TuicOutbound::new(
+                        node.id.clone(),
+                        server,
+                        uuid,
+                        password.clone(),
+                        tls,
+                        node.detour_node_id.clone(),
+                    ) {
+                        reg.register(Arc::new(ob));
+                    }
+                }
+                ProtocolConfig::AnyTls { password, .. } => {
+                    let tls = node.tls.clone().unwrap_or_default();
+                    let ob = AnyTlsOutbound::new(
+                        node.id.clone(),
+                        server,
+                        password,
+                        tls,
+                        node.detour_node_id.clone(),
+                    );
+                    reg.register(Arc::new(ob));
+                }
+                ProtocolConfig::Socks5 { username, password } => {
+                    let ob = Socks5Outbound::new(
+                        node.id.clone(),
+                        server,
+                        username.clone(),
+                        password.clone(),
+                        node.detour_node_id.clone(),
+                    );
+                    reg.register(Arc::new(ob));
+                }
+                ProtocolConfig::Http { username, password } => {
+                    let ob = HttpProxyOutbound::new(
+                        node.id.clone(),
+                        server,
+                        username.clone(),
+                        password.clone(),
+                        node.tls.clone(),
+                        node.detour_node_id.clone(),
+                    );
+                    reg.register(Arc::new(ob));
+                }
             }
         }
         reg
@@ -562,6 +623,6 @@ mod tests {
             Some(TargetAddr::Domain("vless.example.com".into(), 443))
         );
 
-        assert!(reg.get("unsupported-socks").is_none());
+        assert!(reg.get("unsupported-socks").is_some());
     }
 }

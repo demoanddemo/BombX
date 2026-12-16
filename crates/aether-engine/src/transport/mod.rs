@@ -6,10 +6,9 @@ pub mod utls;
 pub mod ws;
 
 use aether_runtime::{TlsConfig, TransportConfig};
-use tokio::net::TcpStream;
 
 use crate::EngineError;
-use crate::outbound::{BoxedStream, TargetAddr};
+use crate::outbound::{BoxedStream, DirectOutbound, Outbound, TargetAddr};
 
 pub use reality::{RealityStream, connect_reality};
 pub use tls::{build_tls_client_config, wrap_tls};
@@ -24,16 +23,7 @@ pub async fn dial_transport(
 ) -> Result<BoxedStream, EngineError> {
     let mut stream: BoxedStream = match via {
         Some(s) => s,
-        None => {
-            let tcp = match server {
-                TargetAddr::Ip(sa) => TcpStream::connect(sa).await?,
-                TargetAddr::Domain(host, port) => {
-                    TcpStream::connect((host.as_str(), *port)).await?
-                }
-            };
-            let _ = tcp.set_nodelay(true);
-            Box::new(tcp)
-        }
+        None => DirectOutbound.dial_tcp(server, None).await?,
     };
 
     let server_host = match server {

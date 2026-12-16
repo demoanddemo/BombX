@@ -23,6 +23,8 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("sync crypto error: {0}")]
+    Crypto(String),
 }
 
 /// Persisted subscription snapshot.

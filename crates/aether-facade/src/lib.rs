@@ -563,7 +563,10 @@ mod control_plane_impl {
     }
 
     pub fn map_storage_err(e: StorageError) -> AetherError {
-        AetherError::new(ErrorCode::StorageError, e.to_string(), true)
+        match e {
+            StorageError::Crypto(msg) => AetherError::new(ErrorCode::SyncCryptoFailed, msg, false),
+            other => AetherError::new(ErrorCode::StorageError, other.to_string(), true),
+        }
     }
 
     fn now_ms() -> i64 {
@@ -2205,6 +2208,104 @@ mod control_plane_impl {
             .collect())
     }
 
+    pub fn export_encrypted_backup(
+        state: &ControlPlaneState,
+        passphrase: &str,
+    ) -> Result<String, AetherError> {
+        let Some(store) = &state.storage else {
+            return Err(AetherError::new(
+                ErrorCode::StorageError,
+                "storage not initialized",
+                false,
+            ));
+        };
+        let subs = store.list_subscriptions().map_err(map_storage_err)?;
+        let sync_subs = subs
+            .into_iter()
+            .map(|s| aether_storage::SyncSubscription {
+                profile_id: s.profile_id,
+                name: s.name,
+                source_url: s.source_url,
+                user_agent: s.user_agent,
+                raw_content: s.raw_content,
+            })
+            .collect();
+        let snap = aether_storage::SyncSnapshot {
+            version: 1,
+            routing_mode: routing_mode_to_str(state.routing_mode).to_string(),
+            subscriptions: sync_subs,
+            user_override_rules: store.list_user_override_rules().map_err(map_storage_err)?,
+            selections: store.list_selections().map_err(map_storage_err)?,
+            detours: store.list_detours().map_err(map_storage_err)?,
+            hosts: store.list_host_mappings().map_err(map_storage_err)?,
+        };
+        aether_storage::encrypt_snapshot(passphrase, &snap).map_err(map_storage_err)
+    }
+
+    pub fn import_encrypted_backup(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        passphrase: &str,
+        payload: &str,
+    ) -> Result<u32, AetherError> {
+        let snap =
+            aether_storage::decrypt_snapshot(passphrase, payload).map_err(map_storage_err)?;
+        let mut restored: u32 = 0;
+
+        if let Some(store) = &state.storage {
+            store
+                .set_setting("routing_mode", &snap.routing_mode)
+                .map_err(map_storage_err)?;
+            for sub in &snap.subscriptions {
+                let stored = StoredSubscription {
+                    profile_id: sub.profile_id.clone(),
+                    name: sub.name.clone(),
+                    source_url: sub.source_url.clone(),
+                    user_agent: sub.user_agent.clone(),
+                    updated_at_ms: now_ms(),
+                    ir_json: "{}".to_string(),
+                    raw_content: sub.raw_content.clone(),
+                    upload_bytes: None,
+                    download_bytes: None,
+                    total_bytes: None,
+                    expire_unix: None,
+                };
+                store
+                    .save_subscription_full(&stored)
+                    .map_err(map_storage_err)?;
+                restored = restored.saturating_add(1);
+            }
+            for rule in &snap.user_override_rules {
+                store
+                    .insert_user_override_rule(rule)
+                    .map_err(map_storage_err)?;
+                restored = restored.saturating_add(1);
+            }
+            for (g, n) in &snap.selections {
+                store
+                    .set_selection(g, n, now_ms())
+                    .map_err(map_storage_err)?;
+                state.selections.insert(g.clone(), n.clone());
+            }
+            for (n, d) in &snap.detours {
+                store.set_detour(n, Some(d)).map_err(map_storage_err)?;
+            }
+            for (d, ip) in &snap.hosts {
+                store.set_host_mapping(d, ip).map_err(map_storage_err)?;
+                restored = restored.saturating_add(1);
+            }
+        }
+
+        state.profiles.clear();
+        state.subscription_views.clear();
+        hydrate_from_storage(state, shared_dir)?;
+        if let Some(active_id) = state.active_profile_id.clone() {
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &active_id)?;
+        }
+        Ok(restored)
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -2751,6 +2852,42 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::get_daily_traffic(&guard, days)
+    }
+
+    /// Exports an XChaCha20-Poly1305 E2EE encrypted backup of all subscriptions,
+    /// user rules, selections, detours, routing mode, and `[Host]` mappings.
+    pub fn export_encrypted_backup(&self, passphrase: String) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::export_encrypted_backup(&guard, &passphrase)
+    }
+
+    /// Decrypts and restores an E2EE backup created by [`Self::export_encrypted_backup`],
+    /// returning the count of restored items (subscriptions + user rules + hosts).
+    pub fn import_encrypted_backup(
+        &self,
+        passphrase: String,
+        payload: String,
+    ) -> Result<u32, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::import_encrypted_backup(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &passphrase,
+            &payload,
+        )
     }
 }
 

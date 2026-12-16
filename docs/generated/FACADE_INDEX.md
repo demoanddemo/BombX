@@ -50,6 +50,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `delete_host_mapping(&self, domain: String) -> Result<(), AetherError>`
 - `dns_lookup(&self, domain: String, server: Option<String>) -> Result<DnsLookupResult, AetherError>`
 - `get_daily_traffic(&self, days: u32) -> Result<Vec<DailyTrafficView>, AetherError>`
+- `export_encrypted_backup(&self, passphrase: String) -> Result<String, AetherError>`
+- `import_encrypted_backup(&self, passphrase: String, payload: String) -> Result<u32, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 

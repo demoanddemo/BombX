@@ -37,6 +37,7 @@ final class AetherViewModel: ObservableObject {
     @Published var memoryWarning: String? = nil
     @Published var lastError: String? = nil
     @Published var diagnosticsText: String? = nil
+    @Published var backupMessage: String? = nil
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -394,6 +395,31 @@ final class AetherViewModel: ObservableObject {
         do {
             self.diagnosticsText = try facade.exportRedactedDiagnostics()
             self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func exportEncryptedBackup(passphrase: String) -> String? {
+        guard let facade else { return nil }
+        do {
+            let blob = try facade.exportEncryptedBackup(passphrase: passphrase)
+            self.backupMessage = "Encrypted backup generated (\(blob.count) chars)"
+            self.lastError = nil
+            return blob
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    func importEncryptedBackup(passphrase: String, payload: String) {
+        guard let facade else { return }
+        do {
+            let count = try facade.importEncryptedBackup(passphrase: passphrase, payload: payload)
+            self.backupMessage = "Restored \(count) encrypted items"
+            self.lastError = nil
+            refreshViews()
         } catch {
             self.lastError = describeError(error)
         }

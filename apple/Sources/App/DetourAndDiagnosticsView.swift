@@ -1,8 +1,13 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
-/// Track 2: Visual `detour` chain orchestration & redacted diagnostics export.
+/// Track 2: Visual `detour` chain orchestration, E2EE encrypted sync, & redacted diagnostics export.
 struct DetourAndDiagnosticsView: View {
     @ObservedObject var vm: AetherViewModel
+    @State private var syncPassphrase = ""
+    @State private var syncPayload = ""
 
     var body: some View {
         NavigationStack {
@@ -34,6 +39,37 @@ struct DetourAndDiagnosticsView: View {
                                 }
                             }
                         }
+                    }
+                }
+
+                Section("E2EE Encrypted Backup & Sync") {
+                    SecureField("Sync Passphrase (min 4 chars)", text: $syncPassphrase)
+                    HStack(spacing: 12) {
+                        Button("Export & Copy") {
+                            if let blob = vm.exportEncryptedBackup(passphrase: syncPassphrase) {
+                                syncPayload = blob
+                                #if os(iOS)
+                                UIPasteboard.general.string = blob
+                                #endif
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(syncPassphrase.count < 4)
+
+                        Button("Restore") {
+                            vm.importEncryptedBackup(passphrase: syncPassphrase, payload: syncPayload)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(syncPassphrase.count < 4 || syncPayload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    TextField("Encrypted backup payload (paste here to restore)", text: $syncPayload)
+                        .font(.system(.caption2, design: .monospaced))
+                    if let msg = vm.backupMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(.green)
                     }
                 }
 

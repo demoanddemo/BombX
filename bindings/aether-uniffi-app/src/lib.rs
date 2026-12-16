@@ -883,6 +883,22 @@ impl ControlPlaneFacade {
             .map(|v| v.into_iter().map(Into::into).collect())
             .map_err(Into::into)
     }
+
+    pub fn export_encrypted_backup(&self, passphrase: String) -> Result<String, AetherError> {
+        self.inner
+            .export_encrypted_backup(passphrase)
+            .map_err(Into::into)
+    }
+
+    pub fn import_encrypted_backup(
+        &self,
+        passphrase: String,
+        payload: String,
+    ) -> Result<u32, AetherError> {
+        self.inner
+            .import_encrypted_backup(passphrase, payload)
+            .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]
