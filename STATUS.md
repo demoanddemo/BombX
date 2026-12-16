@@ -4,13 +4,15 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade**（`docs/plans/M4.7.md`, Approved 2026-12-17）, started 2026-12-17 on the owner's explicit go ("开始吧") before M4.6 sign-off; M4.6 code complete, awaiting gate copy + `[H]`
-- **Task**: M4.7 T6 done — parser/export gaps: Clash `ws-opts.v2ray-http-upgrade` → HTTPUpgrade, extra `ws-opts.headers` kept, `h2-opts.host` as string; sing-box `httpupgrade.headers` (Host + others), `http.host` as string; vmess:// `net=httpupgrade`, gRPC without `path` no longer becomes service `/` (regression); Shadowrocket `obfs=websocket|grpc|h2|httpupgrade` + `obfs-host` / `obfs-uri` and Surge `ws=true` / `ws-path` / `ws-headers` (VLESS / VMess / Trojan lines previously had no transport). Exporters: Clash / sing-box write the transports back (round trip tested), Surge skips gRPC / H2 / HTTPUpgrade nodes with a comment and writes WS. Fixtures `*/transports.*` ×4 + manifest; tests `aether-ir` `transport_fields` 4/4, `aether-facade` `m47_transport_export` 2/2. Earlier: T5 (`609dbc4`, not run: no Docker), T4 (`e6800bc`), T3 (`beaac3c`), T2 (`c0cde7a`), T1 (`26d728a`). M4.6: code complete, owner to copy gate + sign `[H]`.
+- **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade**（`docs/plans/M4.7.md`, Approved 2026-12-17）, started 2026-12-17 on the owner's explicit go ("开始吧") before M4.6 sign-off. **M4.7 code complete (T1–T7)**, awaiting gate copy, a Docker interop run, and `[H]`. M4.6 code complete, awaiting gate copy + `[H]`
+- **Task**: M4.7 T7 done — `baseline.sh` PASS, `check_feature_isolation.sh` PASS, gate proposal self-test: all 18 runnable `[A]` PASS, 1 SKIP (`interop_m47`, no Docker) → `INCOMPLETE`, exit 2. Commits: T1 `26d728a`, T2 `c0cde7a`, T3 `beaac3c`, T4 `e6800bc`, T5 `609dbc4`, T6 `aec8447`.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `docs/plans/M4.7/gate_proposal.sh` (scratch copy, absolute `source` paths) | 2 | `RESULT: INCOMPLETE (1 skipped) — not a pass` (all 18 runnable `[A]` PASS; SKIP `interop_m47`: no Docker daemon) |
+| 2026-12-17 | `scripts/check_feature_isolation.sh` | 0 | PASS after M4.7 |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T6 parser/export gaps; `transport_fields` 4/4, `m47_transport_export` 2/2) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T5 interop test; `interop_m47` compiles, 2 ignored, not run: no Docker) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T4 H2 transport; `h2_transport_loopback` 3/3) |
@@ -51,7 +53,8 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- M4.7 T7 (full regression + gate proposal self-test).
+- Owner (M4.7): copy `docs/plans/M4.7/gate_proposal.sh` into `scripts/gates/m4_7.sh`; run `interop_m47` on a Docker host (or with local `sing-box` / `xray` binaries via `AETHER_INTEROP_SINGBOX_BIN` / `AETHER_INTEROP_XRAY_BIN`); run the two `[H]` checks (real gRPC + H2 node on iPhone; 20 gRPC nodes × 50 streams memory), sign.
+- Next milestone per `docs/MILESTONES.md` after sign-offs.
 - Owner (M4.6): copy `docs/plans/M4.6/gate_proposal.sh` into `scripts/gates/m4_6.sh`, run the two `[H]` checks, sign.
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
@@ -68,6 +71,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Completed M4.7 T7 (feature isolation PASS; gate proposal self-test INCOMPLETE with only the Docker interop skipped); M4.7 code complete.
 - 2026-12-17 — Completed M4.7 T6 (transport parsing in all four formats + exporters); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T5 (interop test written, ignored; not run: no Docker); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T4 (H2 transport); `baseline.sh` 11/11 PASS (exit 0).
