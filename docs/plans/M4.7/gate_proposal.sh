@@ -28,11 +28,14 @@ step "[A]" "aether-facade regression incl. export of gRPC / H2 / HTTPUpgrade nod
 step "[A]" "data-plane clippy" \
   cargo clippy -p aether-facade --no-default-features --features data-plane --all-targets -- -D warnings
 
-if have docker && docker info >/dev/null 2>&1; then
+if [ -n "${AETHER_INTEROP_SINGBOX_BIN:-}" ] && [ -n "${AETHER_INTEROP_XRAY_BIN:-}" ]; then
+  step "[A]" "Interop vs local official xray + sing-box binaries: VLESS/VMess/Trojan x gRPC/H2/HTTPUpgrade x TCP/UDP, VLESS REALITY + gRPC" \
+    cargo test -p aether-engine --test interop_m47 -- --ignored --test-threads=1
+elif have docker && docker info >/dev/null 2>&1; then
   step "[A]" "Docker interop vs official xray + sing-box: VLESS/VMess/Trojan x gRPC/H2/HTTPUpgrade x TCP/UDP, VLESS REALITY + gRPC" \
-    cargo test -p aether-engine --test interop_m47 -- --ignored
+    cargo test -p aether-engine --test interop_m47 -- --ignored --test-threads=1
 else
-  skip "[A]" "Docker interop interop_m47" "requires a running Docker daemon"
+  skip "[A]" "interop_m47" "requires a running Docker daemon or AETHER_INTEROP_SINGBOX_BIN + AETHER_INTEROP_XRAY_BIN"
 fi
 
 human "Real device: browse + Network Lab speedtest through one real gRPC node and one real H2 node; connection list shows the expected node"

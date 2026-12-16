@@ -1,6 +1,6 @@
 # 0014 — REALITY 客户端发送 X25519MLKEM768 混合密钥
 
-- **状态**：Proposed（代码已按此实现，标记 provisional，等维护者批准）
+- **状态**：Accepted（2026-12-17 维护者批准："同意"）
 - **日期**：2026-12-17
 - **提出者**：agent
 - **关联**：ADR-0008（REALITY TLS 栈）；`aether-engine/src/transport/{utls,reality}.rs`；`docs/plans/M4.7.md` T5
@@ -17,7 +17,7 @@ M4.7 T5 在本机用 Homebrew 版 xray（`Xray 26.11.9`）跑互通测试时，V
 | B. 只发 X25519 | 无新依赖 | 新版 REALITY 服务端一律拒绝，等于该协议不可用 |
 | C. 自己实现 ML-KEM | 无新依赖 | 自写后量子密码学，风险不可接受 |
 
-## 决策（建议）
+## 决策
 选 A：
 1. `ClientHelloParams.mlkem768_encap_key`：给定时在 `supported_groups` 里把 `0x11ec` 插到 X25519 前面，key_share 依次为 GREASE（若模板有）、`X25519MLKEM768`（`ek || x25519_pub`）、`X25519`；两处共用同一把 X25519 临时密钥，REALITY 的 AuthKey 由它与服务端公钥求得。
 2. REALITY 每次握手用 `getrandom` 生成 64 字节种子，`DecapsulationKey::from_seed` 派生 ML-KEM-768 密钥对。

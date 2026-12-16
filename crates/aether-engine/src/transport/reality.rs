@@ -284,7 +284,7 @@ pub async fn connect_reality(
     let client_pub = PublicKey::from(&client_secret);
 
     // 1b. Ephemeral ML-KEM-768 key for the hybrid `X25519MLKEM768` share
-    // (provisional, ADR-0014): REALITY servers since 2025 reject a hello
+    // (ADR-0014): REALITY servers since 2025 reject a hello
     // without it, and real browsers send it.
     let mut mlkem_seed = [0u8; 64];
     getrandom::getrandom(&mut mlkem_seed)
