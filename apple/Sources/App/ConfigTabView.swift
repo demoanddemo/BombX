@@ -56,7 +56,13 @@ struct ConfigTabView: View {
                     NavigationLink {
                         WifiUploadSubView(vm: vm)
                     } label: {
-                        Label("Wi-Fi 上传", systemImage: "wifi")
+                        HStack {
+                            Label("家庭控制台 & Wi-Fi 上传", systemImage: "wifi.router")
+                            Spacer()
+                            Text("Web 遥控 • 上传")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     NavigationLink {
@@ -281,7 +287,7 @@ private struct IdentifiableConfig: Identifiable {
     var id: String { cfg.profileId }
 }
 
-/// Shadowrocket-style "Wi-Fi 上传" subpage.
+/// PRD Phase P4 LAN Web Dashboard Family Console + Shadowrocket "Wi-Fi 上传".
 struct WifiUploadSubView: View {
     @ObservedObject var vm: AetherViewModel
 
@@ -297,9 +303,9 @@ struct WifiUploadSubView: View {
                         Circle()
                             .fill(Color.accentColor.opacity(0.35))
                             .frame(width: 46, height: 46)
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 22, height: 22)
+                        Image(systemName: "wifi.router.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.accentColor)
                     }
                     Spacer()
                 }
@@ -307,11 +313,12 @@ struct WifiUploadSubView: View {
                 .padding(.vertical, 12)
             }
 
-            Section {
-                Text("1: 连接到同一个 Wi-Fi")
+            Section("局域网家庭控制台（Web Dashboard）") {
+                Text("1: 确保电脑、iPad、电视或家人手机与本机在同一 Wi-Fi 下")
                 if let url = vm.wifiUploadUrl {
                     HStack {
-                        Text("2: 在计算机打开 \(url)")
+                        Text("2: 浏览器打开 \(url)")
+                            .font(.system(.subheadline, design: .monospaced))
                             .textSelection(.enabled)
                         #if os(iOS)
                         Spacer()
@@ -322,14 +329,25 @@ struct WifiUploadSubView: View {
                         }
                         #endif
                     }
+                    ShareLink(item: url) {
+                        Label("分享控制台地址给同局域网设备", systemImage: "square.and.arrow.up")
+                    }
                 } else {
-                    Text("2: 正在启动本地上传服务...")
+                    Text("2: 正在启动局域网 Web 控制台...")
                         .foregroundStyle(.secondary)
                 }
-                Text("3: 上传时请不要离开此页或锁定手机")
+                Text("3: 使用期间请保持此页面开启，退出页面自动关闭局域网服务")
             }
+
+            Section("Web 控制台支持的能力") {
+                Label("远程一键切换全局路由模式（规则 / 全局 / 直连）", systemImage: "arrow.triangle.branch")
+                Label("实时节点延迟测速与点击切换节点", systemImage: "bolt.horizontal.circle")
+                Label("查看已固定站点专属出口", systemImage: "pin.circle")
+                Label("直接拖拽上传 .conf / .yaml / .json 配置文件", systemImage: "arrow.up.doc")
+            }
+            .font(.footnote)
         }
-        .navigationTitle("Wi-Fi 上传")
+        .navigationTitle("家庭控制台")
         .onAppear { vm.startWifiUpload(port: 8080) }
         .onDisappear { vm.stopWifiUpload() }
     }

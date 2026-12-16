@@ -5346,28 +5346,165 @@ impl ControlPlaneFacade {
         )
     }
 
-    /// Starts the temporary LAN Wi-Fi Upload HTTP server (default port 8080) and returns its URL.
+    /// Starts the LAN Web Dashboard Family Console & Wi-Fi Upload HTTP server
+    /// (default port 8080) and returns its LAN URL.
     pub fn start_wifi_upload(&self, port: u16) -> Result<String, AetherError> {
-        let state_arc = std::sync::Arc::clone(&self.state);
-        let shared_dir = self.shared_dir.clone();
-        let ipc_endpoint = self.ipc_endpoint.clone();
+        let state_upload = std::sync::Arc::clone(&self.state);
+        let shared_upload = self.shared_dir.clone();
+        let ipc_upload = self.ipc_endpoint.clone();
 
-        let srv = wifi_upload::start_wifi_upload_server(port, move |filename, content| {
-            let mut guard = state_arc
-                .lock()
-                .map_err(|_| "control-plane state lock poisoned".to_string())?;
-            let report =
-                control_plane_impl::import_subscription(&mut guard, &content, Some(&filename))
+        let state_get = std::sync::Arc::clone(&self.state);
+
+        let state_mode = std::sync::Arc::clone(&self.state);
+        let shared_mode = self.shared_dir.clone();
+        let ipc_mode = self.ipc_endpoint.clone();
+
+        let state_sel = std::sync::Arc::clone(&self.state);
+        let shared_sel = self.shared_dir.clone();
+        let ipc_sel = self.ipc_endpoint.clone();
+
+        let state_probe = std::sync::Arc::clone(&self.state);
+        let ipc_probe = self.ipc_endpoint.clone();
+
+        let hooks = wifi_upload::DashboardHooks {
+            on_upload: Box::new(move |filename, content| {
+                let mut guard = state_upload
+                    .lock()
+                    .map_err(|_| "control-plane state lock poisoned".to_string())?;
+                let report =
+                    control_plane_impl::import_subscription(&mut guard, &content, Some(&filename))
+                        .map_err(|e| e.message)?;
+                let _ = control_plane_impl::compile_and_activate(
+                    &mut guard,
+                    &shared_upload,
+                    &ipc_upload,
+                    &report.profile_id,
+                )
+                .map_err(|e| e.message)?;
+                Ok(format!("{} ({} nodes)", filename, report.imported_nodes))
+            }),
+            on_get_state: Box::new(move || {
+                let guard = state_get
+                    .lock()
+                    .map_err(|_| "control-plane state lock poisoned".to_string())?;
+                let groups = control_plane_impl::list_groups(&guard);
+                let default_group = groups
+                    .first()
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| "Proxy".to_string());
+                let active_node_id = groups.first().and_then(|g| g.active_node_id.clone());
+                let nodes = control_plane_impl::list_nodes(&guard, None);
+                let active_node_name = active_node_id.as_deref().and_then(|aid| {
+                    nodes
+                        .iter()
+                        .find(|n| n.id == aid || n.name == aid)
+                        .map(|n| n.name.clone())
+                });
+                let pins = control_plane_impl::list_domain_pins(&guard).unwrap_or_default();
+                let mode_str = match guard.routing_mode {
+                    RoutingMode::Rule => "rule",
+                    RoutingMode::Global => "global",
+                    RoutingMode::Direct => "direct",
+                };
+                let nodes_json: Vec<serde_json::Value> = nodes
+                    .iter()
+                    .map(|n| {
+                        let sel = active_node_id
+                            .as_deref()
+                            .is_some_and(|aid| aid == n.id || aid == n.name);
+                        serde_json::json!({
+                            "id": n.id,
+                            "name": n.name,
+                            "protocol": format!("{:?}", n.protocol),
+                            "latency_ms": n.rtt_ms,
+                            "selected": sel,
+                        })
+                    })
+                    .collect();
+                let pins_json: Vec<serde_json::Value> = pins
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "domain": p.domain,
+                            "node_name": p.node_name,
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!({
+                    "routing_mode": mode_str,
+                    "generation": guard.next_generation,
+                    "default_group": default_group,
+                    "active_node_id": active_node_id,
+                    "active_node_name": active_node_name,
+                    "nodes": nodes_json,
+                    "domain_pins": pins_json,
+                })
+                .to_string())
+            }),
+            on_set_mode: Box::new(move |mode| {
+                let parsed = match mode.to_ascii_lowercase().as_str() {
+                    "global" => RoutingMode::Global,
+                    "direct" => RoutingMode::Direct,
+                    _ => RoutingMode::Rule,
+                };
+                let mut guard = state_mode
+                    .lock()
+                    .map_err(|_| "control-plane state lock poisoned".to_string())?;
+                control_plane_impl::set_routing_mode(&mut guard, &shared_mode, &ipc_mode, parsed)
                     .map_err(|e| e.message)?;
-            let _ = control_plane_impl::compile_and_activate(
-                &mut guard,
-                &shared_dir,
-                &ipc_endpoint,
-                &report.profile_id,
-            )
-            .map_err(|e| e.message)?;
-            Ok(format!("{} ({} nodes)", filename, report.imported_nodes))
-        })?;
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "generation": guard.next_generation,
+                })
+                .to_string())
+            }),
+            on_select_node: Box::new(move |group_id, node_id| {
+                let mut guard = state_sel
+                    .lock()
+                    .map_err(|_| "control-plane state lock poisoned".to_string())?;
+                control_plane_impl::select_node(
+                    &mut guard,
+                    &shared_sel,
+                    &ipc_sel,
+                    group_id,
+                    node_id,
+                )
+                .map_err(|e| e.message)?;
+                Ok(serde_json::json!({ "ok": true }).to_string())
+            }),
+            on_probe_all: Box::new(move || {
+                let rtts =
+                    if let Some(ipc_rtts) = control_plane_impl::probe_nodes_via_ipc(&ipc_probe) {
+                        ipc_rtts
+                    } else {
+                        let targets: Vec<(String, String, u16)> = {
+                            let guard = state_probe
+                                .lock()
+                                .map_err(|_| "control-plane state lock poisoned".to_string())?;
+                            control_plane_impl::list_nodes(&guard, None)
+                                .into_iter()
+                                .map(|n| (n.id, n.server, n.port))
+                                .collect()
+                        };
+                        control_plane_impl::probe_nodes_tcp(targets)
+                    };
+                let mut guard = state_probe
+                    .lock()
+                    .map_err(|_| "control-plane state lock poisoned".to_string())?;
+                guard.node_rtts.clear();
+                let count = rtts.len();
+                for (id, ms) in rtts {
+                    guard.node_rtts.insert(id, ms);
+                }
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "probed": count,
+                })
+                .to_string())
+            }),
+        };
+
+        let srv = wifi_upload::start_dashboard_server(port, hooks)?;
 
         let url = srv.url.clone();
         let mut guard = self.state.lock().map_err(|_| {
