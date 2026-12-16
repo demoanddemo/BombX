@@ -122,7 +122,7 @@ struct AiAssistantView: View {
                     Spacer()
                     Text(vm.aiConfig?.apiKeySet == true ? "BYOK 云端模型" : "离线本地引擎")
                         .font(.caption2.bold())
-                        .foregroundStyle(vm.aiConfig?.apiKeySet == true ? .green : .secondary)
+                        .foregroundStyle(vm.aiConfig?.apiKeySet == true ? Color.green : Color.secondary)
                 }
             } footer: {
                 Text("所有变更必须先经结构化 Diff 预览确认后才会生效，且自动保存快照支持随时一键回滚。")
@@ -137,7 +137,7 @@ struct AiAssistantView: View {
                 Section("结构化 Diff 预览（\(prop.addedRules.count) 条新增规则）") {
                     Text(prop.diffPreview)
                         .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(prop.addedRules.isEmpty ? .secondary : .green)
+                        .foregroundStyle(prop.addedRules.isEmpty ? Color.secondary : Color.green)
                         .textSelection(.enabled)
 
                     if !prop.addedRules.isEmpty {
