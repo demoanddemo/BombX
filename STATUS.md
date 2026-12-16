@@ -4,8 +4,8 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Native Pure-Rust Tailscale / Headscale Engine (ADR-0011, Build 27)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 27)** to TestFlight
-- **Task**: Implemented pure-Rust Tailscale/Headscale client in `aether-engine/src/tailscale/` (`keys.rs` X25519 identity, `noise_ts2021.rs` `Noise_IK_25519_ChaChaPoly_BLAKE2s`, `control.rs` HTTP/2 `/machine/register` & `/machine/map`, `derp.rs` DERP-over-TLS NaCl Box relay, `mod.rs` multi-peer `boringtun` WireGuard + `smoltcp` subnet/Exit-Node router), wired into `tun/pump.rs`, `DataPlaneFacade`, `ControlPlaneFacade`, UniFFI/FRB/`FACADE_INDEX.md`, and live status UI in `SettingsTabView.swift`
+- **Milestone**: **Native Tailscale `ts2021` Live Handshake Fix (Build 28)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 28)** to TestFlight
+- **Task**: Fixed Tailscale `POST /ts2021` `400 Bad Request` by sending base64 `X-Tailscale-Handshake` + `Content-Length: 0`, fixed `controlbase` big-endian 64-bit Noise transport nonce (`to_be_bytes()`), and live-verified `GET /key` -> `POST /ts2021` (101) -> Noise_IK -> HTTP/2 `POST /machine/register` against official `controlplane.tailscale.com`
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
@@ -51,6 +51,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Fixed Tailscale `ts2021` `400 Bad Request` & AEAD nonce endianness (`X-Tailscale-Handshake` base64 header + `Content-Length: 0` + big-endian record nonce `to_be_bytes()`); live-verified `/key` + `/ts2021` + Noise_IK + HTTP/2 `/machine/register` against official `controlplane.tailscale.com`; shipping Build 28.
 - 2026-12-17 — Implemented Native Pure-Rust Tailscale / Headscale Client (ADR-0011, Build 27): `aether-engine/src/tailscale/` (`keys.rs`, `noise_ts2021.rs`, `control.rs`, `derp.rs`, `mod.rs`), wired into `tun/pump.rs` + `DataPlaneFacade` + `ControlPlaneFacade` + UniFFI/FRB/`FACADE_INDEX.md` + live Peers/Subnets status in `SettingsTabView.swift`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Added & passed automated end-to-end PRD P1–P4 acceptance suite (`crates/aether-facade/tests/prd_p1_p4_e2e.rs`, verifying simulator/audit/exporters, per-domain pin in compiled `runtime.bin`+`rules.arule`, module SHA-256 tamper detection, AI redaction/apply/rollback/diagnosis, and live TCP HTTP calls to LAN Web Dashboard); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Shipped TestFlight Build 26 (`#49820959663` PASS, 9m13s) containing PRD Phase P3 + P4.

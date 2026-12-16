@@ -73,8 +73,9 @@ fn hkdf2(chaining_key: &[u8; 32], ikm: &[u8]) -> ([u8; 32], [u8; 32]) {
 }
 
 fn noise_nonce(n: u64) -> [u8; 12] {
+    // Tailscale `controlbase` uses big-endian 64-bit nonce counter in bytes 4..12.
     let mut out = [0u8; 12];
-    out[4..12].copy_from_slice(&n.to_le_bytes());
+    out[4..12].copy_from_slice(&n.to_be_bytes());
     out
 }
 
@@ -188,8 +189,158 @@ impl CipherState {
     }
 }
 
+/// Initiator state for Tailscale `ts2021` `Noise_IK_25519_ChaChaPoly_BLAKE2s`.
+///
+/// Split into `prepare()` (produces the `init_frame` sent base64-encoded in the
+/// `X-Tailscale-Handshake` HTTP header on `POST /ts2021`) and `finish(stream)`
+/// (reads the server's `msgTypeResponse` immediately after `101 Switching Protocols`).
+pub struct PendingClientHandshake {
+    ss: SymmetricState,
+    eph_priv: StaticSecret,
+    s_priv: StaticSecret,
+    pub init_frame: Vec<u8>,
+}
+
+impl PendingClientHandshake {
+    pub fn prepare(
+        client_static_priv: [u8; 32],
+        server_static_pub: [u8; 32],
+    ) -> Result<Self, EngineError> {
+        let mut ss = SymmetricState::new(PROTOCOL_NAME);
+        ss.mix_hash(PROLOGUE_V1);
+        // IK pre-message: <- s (responder static public key)
+        ss.mix_hash(&server_static_pub);
+
+        let mut eph_priv_bytes = [0u8; 32];
+        getrandom::getrandom(&mut eph_priv_bytes)
+            .map_err(|e| EngineError::Io(std::io::Error::other(e.to_string())))?;
+        let eph_priv = StaticSecret::from(eph_priv_bytes);
+        let eph_pub = *PublicKey::from(&eph_priv).as_bytes();
+
+        let s_priv = StaticSecret::from(client_static_priv);
+        let s_pub = *PublicKey::from(&s_priv).as_bytes();
+        let rs_pub = PublicKey::from(server_static_pub);
+
+        // -> e, es, s, ss
+        let mut init_msg = Vec::with_capacity(96);
+        init_msg.extend_from_slice(&eph_pub);
+        ss.mix_hash(&eph_pub);
+
+        let es = eph_priv.diffie_hellman(&rs_pub);
+        ss.mix_key(es.as_bytes());
+
+        let enc_s = ss.encrypt_and_hash(&s_pub)?;
+        init_msg.extend_from_slice(&enc_s);
+
+        let ss_dh = s_priv.diffie_hellman(&rs_pub);
+        ss.mix_key(ss_dh.as_bytes());
+
+        let enc_payload = ss.encrypt_and_hash(&[])?;
+        init_msg.extend_from_slice(&enc_payload);
+
+        // ts2021 initHeader: [ver_hi, ver_lo, msgTypeInitiation(1), len_hi, len_lo]
+        let mut init_frame = Vec::with_capacity(5 + init_msg.len());
+        init_frame.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+        init_frame.push(MSG_TYPE_INITIATION);
+        init_frame.extend_from_slice(&(init_msg.len() as u16).to_be_bytes());
+        init_frame.extend_from_slice(&init_msg);
+
+        Ok(Self {
+            ss,
+            eph_priv,
+            s_priv,
+            init_frame,
+        })
+    }
+
+    pub fn init_frame_base64(&self) -> String {
+        base64_std_encode(&self.init_frame)
+    }
+
+    pub async fn finish<S>(mut self, mut stream: S) -> Result<NoiseStream<S>, EngineError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        // Read server response: [msgTypeResponse(2), len_hi, len_lo, payload...]
+        let mut hdr = [0u8; 3];
+        stream.read_exact(&mut hdr).await.map_err(EngineError::Io)?;
+        if hdr[0] != MSG_TYPE_RESPONSE {
+            return Err(EngineError::OutboundFailed(format!(
+                "expected ts2021 handshake response (2), got {}",
+                hdr[0]
+            )));
+        }
+        let resp_len = u16::from_be_bytes([hdr[1], hdr[2]]) as usize;
+        if resp_len < 48 {
+            return Err(EngineError::OutboundFailed(
+                "ts2021 response too short".into(),
+            ));
+        }
+        let mut resp = vec![0u8; resp_len];
+        stream
+            .read_exact(&mut resp)
+            .await
+            .map_err(EngineError::Io)?;
+
+        // <- e, ee, se
+        let mut re_bytes = [0u8; 32];
+        re_bytes.copy_from_slice(&resp[..32]);
+        let re_pub = PublicKey::from(re_bytes);
+        self.ss.mix_hash(&re_bytes);
+
+        let ee = self.eph_priv.diffie_hellman(&re_pub);
+        self.ss.mix_key(ee.as_bytes());
+
+        let se = self.s_priv.diffie_hellman(&re_pub);
+        self.ss.mix_key(se.as_bytes());
+
+        let _server_payload = self.ss.decrypt_and_hash(&resp[32..])?;
+        let (tx, rx) = self.ss.split();
+
+        Ok(NoiseStream {
+            inner: stream,
+            tx,
+            rx,
+            read_plain_buf: Vec::new(),
+            read_plain_pos: 0,
+            read_frame_hdr: [0u8; 3],
+            read_frame_hdr_pos: 0,
+            read_frame_body: Vec::new(),
+            read_frame_body_pos: 0,
+            write_frame_buf: Vec::new(),
+            write_frame_pos: 0,
+            pending_plain_len: 0,
+        })
+    }
+}
+
+fn base64_std_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 /// Performs the client side of Tailscale `ts2021` `Noise_IK_25519_ChaChaPoly_BLAKE2s`
-/// over an already-upgraded stream (`POST /ts2021` -> `101 Switching Protocols`).
+/// over a raw stream (sends `init_frame` directly, then finishes).
+#[allow(dead_code)]
 pub async fn client_handshake<S>(
     mut stream: S,
     client_static_priv: [u8; 32],
@@ -198,97 +349,13 @@ pub async fn client_handshake<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut ss = SymmetricState::new(PROTOCOL_NAME);
-    ss.mix_hash(PROLOGUE_V1);
-    // IK pre-message: <- s (responder static public key)
-    ss.mix_hash(&server_static_pub);
-
-    let mut eph_priv_bytes = [0u8; 32];
-    getrandom::getrandom(&mut eph_priv_bytes)
-        .map_err(|e| EngineError::Io(std::io::Error::other(e.to_string())))?;
-    let eph_priv = StaticSecret::from(eph_priv_bytes);
-    let eph_pub = *PublicKey::from(&eph_priv).as_bytes();
-
-    let s_priv = StaticSecret::from(client_static_priv);
-    let s_pub = *PublicKey::from(&s_priv).as_bytes();
-    let rs_pub = PublicKey::from(server_static_pub);
-
-    // -> e, es, s, ss
-    let mut init_msg = Vec::with_capacity(96);
-    init_msg.extend_from_slice(&eph_pub);
-    ss.mix_hash(&eph_pub);
-
-    let es = eph_priv.diffie_hellman(&rs_pub);
-    ss.mix_key(es.as_bytes());
-
-    let enc_s = ss.encrypt_and_hash(&s_pub)?;
-    init_msg.extend_from_slice(&enc_s);
-
-    let ss_dh = s_priv.diffie_hellman(&rs_pub);
-    ss.mix_key(ss_dh.as_bytes());
-
-    let enc_payload = ss.encrypt_and_hash(&[])?;
-    init_msg.extend_from_slice(&enc_payload);
-
-    // ts2021 initHeader: [ver_hi, ver_lo, msgTypeInitiation(1), len_hi, len_lo]
-    let mut frame = Vec::with_capacity(5 + init_msg.len());
-    frame.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
-    frame.push(MSG_TYPE_INITIATION);
-    frame.extend_from_slice(&(init_msg.len() as u16).to_be_bytes());
-    frame.extend_from_slice(&init_msg);
-    stream.write_all(&frame).await.map_err(EngineError::Io)?;
-    stream.flush().await.map_err(EngineError::Io)?;
-
-    // Read server response: [msgTypeResponse(2), len_hi, len_lo, payload...]
-    let mut hdr = [0u8; 3];
-    stream.read_exact(&mut hdr).await.map_err(EngineError::Io)?;
-    if hdr[0] != MSG_TYPE_RESPONSE {
-        return Err(EngineError::OutboundFailed(format!(
-            "expected ts2021 handshake response (2), got {}",
-            hdr[0]
-        )));
-    }
-    let resp_len = u16::from_be_bytes([hdr[1], hdr[2]]) as usize;
-    if resp_len < 48 {
-        return Err(EngineError::OutboundFailed(
-            "ts2021 response too short".into(),
-        ));
-    }
-    let mut resp = vec![0u8; resp_len];
+    let pending = PendingClientHandshake::prepare(client_static_priv, server_static_pub)?;
     stream
-        .read_exact(&mut resp)
+        .write_all(&pending.init_frame)
         .await
         .map_err(EngineError::Io)?;
-
-    // <- e, ee, se
-    let mut re_bytes = [0u8; 32];
-    re_bytes.copy_from_slice(&resp[..32]);
-    let re_pub = PublicKey::from(re_bytes);
-    ss.mix_hash(&re_bytes);
-
-    let ee = eph_priv.diffie_hellman(&re_pub);
-    ss.mix_key(ee.as_bytes());
-
-    let se = s_priv.diffie_hellman(&re_pub);
-    ss.mix_key(se.as_bytes());
-
-    let _server_payload = ss.decrypt_and_hash(&resp[32..])?;
-    let (tx, rx) = ss.split();
-
-    Ok(NoiseStream {
-        inner: stream,
-        tx,
-        rx,
-        read_plain_buf: Vec::new(),
-        read_plain_pos: 0,
-        read_frame_hdr: [0u8; 3],
-        read_frame_hdr_pos: 0,
-        read_frame_body: Vec::new(),
-        read_frame_body_pos: 0,
-        write_frame_buf: Vec::new(),
-        write_frame_pos: 0,
-        pending_plain_len: 0,
-    })
+    stream.flush().await.map_err(EngineError::Io)?;
+    pending.finish(stream).await
 }
 
 /// Encrypted `AsyncRead + AsyncWrite` stream speaking Tailscale `ts2021` Noise records,

@@ -19,7 +19,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::EngineError;
 use crate::tailscale::keys::{TailscaleIdentity, parse_tailscale_key};
-use crate::tailscale::noise_ts2021::{NoiseStream, client_handshake};
+use crate::tailscale::noise_ts2021::{NoiseStream, PendingClientHandshake};
 
 pub const DEFAULT_CONTROL_URL: &str = "https://controlplane.tailscale.com";
 const CAPABILITY_VERSION: u32 = 105;
@@ -276,18 +276,23 @@ async fn open_ts2021_noise(
     machine_priv: [u8; 32],
     server_pub: [u8; 32],
 ) -> Result<NoiseStream<ControlTransport>, EngineError> {
+    let pending = PendingClientHandshake::prepare(machine_priv, server_pub)?;
+    let hs_b64 = pending.init_frame_base64();
     let mut stream = connect_transport(is_https, host, port).await?;
     let req = format!(
         "POST /ts2021 HTTP/1.1\r\n\
          Host: {host}\r\n\
          Upgrade: tailscale-control-protocol\r\n\
          Connection: Upgrade\r\n\
+         X-Tailscale-Handshake: {hs_b64}\r\n\
+         Content-Length: 0\r\n\
          User-Agent: BombX-Tailscale/1.0\r\n\r\n"
     );
     stream
         .write_all(req.as_bytes())
         .await
         .map_err(EngineError::Io)?;
+    stream.flush().await.map_err(EngineError::Io)?;
 
     // Read HTTP 101 Switching Protocols response byte-by-byte up to \r\n\r\n so we
     // never over-read into Noise handshake bytes.
@@ -316,7 +321,7 @@ async fn open_ts2021_noise(
         )));
     }
 
-    client_handshake(stream, machine_priv, server_pub).await
+    pending.finish(stream).await
 }
 
 async fn h2_post_json(
@@ -595,5 +600,45 @@ mod tests {
         assert!(parsed.peers[0].is_exit_node);
         assert_eq!(parsed.peers[0].home_derp, 20);
         assert!(parsed.derp_regions.contains_key(&20));
+    }
+
+    #[tokio::test]
+    #[ignore = "live network check against controlplane.tailscale.com"]
+    async fn live_ts2021_handshake_against_official_tailscale() {
+        let id = TailscaleIdentity::generate("live-probe".into()).unwrap();
+        let (is_https, host, port) = parse_control_endpoint(DEFAULT_CONTROL_URL).unwrap();
+        let srv_pub = fetch_server_public_key(is_https, &host, port)
+            .await
+            .unwrap();
+        let noise = open_ts2021_noise(is_https, &host, port, id.machine_secret().unwrap(), srv_pub)
+            .await
+            .unwrap();
+        let (mut send_req, conn) = h2::client::handshake(noise).await.unwrap();
+        let conn_task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let reg_payload = serde_json::json!({
+            "Version": CAPABILITY_VERSION,
+            "NodeKey": id.node_key_str().unwrap(),
+            "Hostinfo": { "Hostname": "BombX-LiveProbe", "OS": "iOS" },
+            "Followup": "",
+        });
+        let reg_bytes = h2_post_json(
+            &mut send_req,
+            &host,
+            "/machine/register",
+            reg_payload,
+            false,
+        )
+        .await
+        .unwrap();
+        let reg_resp: RegisterResponse = serde_json::from_slice(&reg_bytes).unwrap();
+        assert!(
+            !reg_resp.auth_url.is_empty()
+                || !reg_resp.error.is_empty()
+                || reg_resp.machine_authorized,
+            "expected valid RegisterResponse from official Tailscale controlplane"
+        );
+        conn_task.abort();
     }
 }
