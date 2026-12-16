@@ -5,12 +5,13 @@
 
 ## Current
 - **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade**（`docs/plans/M4.7.md`, Approved 2026-12-17）, started 2026-12-17 on the owner's explicit go ("开始吧") before M4.6 sign-off; M4.6 code complete, awaiting gate copy + `[H]`
-- **Task**: M4.7 T4 done — H2 transport (`transport/h2.rs`): `PUT <path>` (empty → `/`), `:authority` picked at random per stream from `hosts` (server name when empty), raw body both ways on the shared pool (`Framing::Raw`). Test `h2_transport_loopback` 3/3 (request shape, 768 KiB echo with half-close twice on one TCP connection, non-200 → read error). Earlier: T3 gRPC gun (`beaac3c`), T2 `h2pool` (`c0cde7a`), T1 HTTPUpgrade (`26d728a`). M4.6: code complete, owner to copy gate + sign `[H]`.
+- **Task**: M4.7 T5 done — `aether-engine/tests/interop_m47.rs` (`#[ignore]`): sing-box VLESS / Trojan (TCP+UDP) and VMess (TCP; our VMess UDP is not implemented) × gRPC / H2 / HTTPUpgrade, xray VLESS gRPC + VLESS REALITY gRPC + Trojan HTTPUpgrade (xray dropped H2). Compiles; **not run on this Mac (no Docker)**: run on a Docker host, or set `AETHER_INTEROP_SINGBOX_BIN` / `AETHER_INTEROP_XRAY_BIN` to local official binaries. Earlier: T4 H2 (`e6800bc`), T3 gRPC (`beaac3c`), T2 `h2pool` (`c0cde7a`), T1 HTTPUpgrade (`26d728a`). M4.6: code complete, owner to copy gate + sign `[H]`.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T5 interop test; `interop_m47` compiles, 2 ignored, not run: no Docker) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T4 H2 transport; `h2_transport_loopback` 3/3) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T3 gRPC gun; `grpc_loopback` 4/4) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T2 `h2pool`; `transport::h2pool` 3/3) |
@@ -43,12 +44,13 @@
 | 2026-12-16 | `scripts/gates/m0.sh` | 2 | `RESULT: INCOMPLETE (4 skipped) — not a pass` (14/14 `[A]` PASS on `P:\tools` MSVC toolchain; 4 `[A-mac]` SKIP on Windows) |
 
 ## Known failures / blockers
+- M4.7 `interop_m47` not run locally (no Docker on the Mac mini); needs a Docker host or local `sing-box` / `xray` binaries.
 - M0/M3 `[A-mac]` steps (XCFramework + XcodeGen + `xcodebuild` SwiftUI App & PacketTunnel) need a macOS runner / owner Mac execution.
 - M0/M1/M2a–e/M3 `[H]` real-device sign-offs (signed tunnel, private corpus, 200-node iOS memory load script, Smart Router failover & Inspector one-click rule on iOS) pending owner execution on Mac / real iOS device.
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- M4.7 T5 Docker interop, T6 parser/export gaps, T7.
+- M4.7 T6 parser/export gaps, T7.
 - Owner (M4.6): copy `docs/plans/M4.6/gate_proposal.sh` into `scripts/gates/m4_6.sh`, run the two `[H]` checks, sign.
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
@@ -65,6 +67,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Completed M4.7 T5 (interop test written, ignored; not run: no Docker); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T4 (H2 transport); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T3 (gRPC gun transport on the shared pool); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T2 (shared HTTP/2 pool + `limits::H2_*`); `baseline.sh` 11/11 PASS (exit 0).
