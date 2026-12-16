@@ -4,8 +4,8 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Shadowrocket Add Node & Type Picker Parity complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 14)** to TestFlight
-- **Task**: Implemented Shadowrocket-style `添加节点` (`AddNodeView.swift`) + `类型` (`NodeTypePickerView`) + `过滤` (`SubscriptionFilterEditorView`) + Rust `SubscriptionImportOptions` (`add_subscription_with_options`: filter pattern, max nodes cap, allow_insecure override, UDP/TFO flags) and direct `+` navigation from `HomeDashboardView`
+- **Milestone**: **Shadowrocket Global Routing / Groups / Scenes & Home UI Polish complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 15)** to TestFlight
+- **Task**: Implemented `GlobalRoutingView.swift` (`全局路由` + `启用回退` + `配置/代理/直连/场景`, `分组` + `简单模式` + `添加分组...` with collapsible local/subscription cards & regex/node picker, `场景` + `添加场景...` with Wi-Fi SSID / Cellular / Default + Route + Node/Group + Config + Remark) and polished `HomeDashboardView.swift` with Shadowrocket-style switch, `全局路由` row, `连通性测试`, country flags, `PROTOCOL / UDP` subtitles, and collapsible subscription cards
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
@@ -28,7 +28,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Verify **BombX 1.0.0 (Build 14)** on TestFlight (Shadowrocket-style `+` Add Node page, Type Picker, Subscribe options with filter/max-nodes/TLS override, structured forms for all 10 supported protocols, QR scan & file/text import).
+- Verify **BombX 1.0.0 (Build 15)** on TestFlight (polished Shadowrocket Home UI with flags & collapsible subscription cards, Global Routing, Groups & Simple Mode, and Wi-Fi/Cellular Scenes).
 - Optional next steps: M5 desktop/Android Flutter UI, or App Store Connect release submission.
 
 ## Provisional decisions in effect
@@ -43,6 +43,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Polished Shadowrocket UI (`GlobalRoutingView.swift` + `HomeDashboardView.swift`): `全局路由` (`启用回退`, `配置/代理/直连/场景`), `分组` + `简单模式` + `添加分组...`, `场景` + `添加场景...` (Wi-Fi SSID / Cellular / Default), and Home tab collapsible subscription cards with country flags & `PROTOCOL / UDP` subtitles; shipping Build 15.
 - 2026-12-16 — Implemented Shadowrocket-style `+` Add Node page (`AddNodeView.swift`), Type Picker (`NodeTypePickerView`), Subscription Filter editor, structured forms for all 10 supported proxy protocols, and Rust `add_subscription_with_options` (filter, max_nodes, allow_insecure override, persisted across refresh); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed Phase S2–S3 (Shadowrocket Data & Settings full parity): batch node import/export/delete, proxy/DNS log split, iCloud E2EE backup, TCP vs HTTP 204 URL-Test probe, native iOS `NEOnDemandRule`, IPv6/MTU/route flags in `PacketTunnelProvider`, `refresh_all_subscriptions`, and complete `SettingsTabView`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed Phase S1 (Shadowrocket Config/Wi-Fi Upload/Modules/4-Tab UI): SQLite `modules`, LAN Wi-Fi Upload HTTP server, local config manager & default.conf reset, UniFFI/FRB/SwiftUI 4-Tab redesign; `baseline.sh` 11/11 PASS (exit 0).
