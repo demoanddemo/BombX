@@ -82,6 +82,13 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `simulate_rule(&self, url_or_domain: String, ip: Option<String>, port: Option<u16>) -> Result<RuleSimulationReport, AetherError>`
 - `audit_rules(&self) -> Result<RuleAuditReport, AetherError>`
 - `export_config_format(&self, format: String) -> Result<String, AetherError>`
+- `explain_smart_route(&self, domain: String) -> Result<DomainRouteExplanation, AetherError>`
+- `pin_domain_node(&self, domain: String, node_name: String) -> Result<CompileSummary, AetherError>`
+- `unpin_domain_node(&self, domain: String) -> Result<CompileSummary, AetherError>`
+- `list_domain_pins(&self) -> Result<Vec<DomainPinEntry>, AetherError>`
+- `audit_module_content(&self, name: String, raw_content: String, module_id: Option<String>) -> Result<ModuleAuditReport, AetherError>`
+- `lock_module_hash(&self, module_id: String) -> Result<String, AetherError>`
+- `verify_all_modules_integrity(&self) -> Result<Vec<ModuleAuditReport>, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -135,5 +142,10 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `TrafficTick` | `timestamp_ms: u64`, `upload_bps: u64`, `download_bps: u64`, `total_upload_bytes: u64`, `total_download_bytes: u64`, `active_connections: u32`, `memory_footprint_bytes: u64`, `active_group_score: u8` |
 | struct | `ConnectionSummary` | `conn_id: u64`, `started_at_ms: u64`, `host: String`, `dst_ip: Option<String>`, `dst_port: u16`, `network: TransportKind`, `dns_ms: u32`, `handshake_ms: u32`, `matched_rule: String`, `outbound_chain: Vec<String>`, `upload_bytes: u64`, `download_bytes: u64`, `is_active: bool`, `error_reason: Option<String>` |
 | enum | `TelemetryEvent` | `Tick { … }`, `Connections { … }`, `MemoryWarning { … }`, `Disconnected { … }` |
+| struct | `DomainPinEntry` | `domain: String`, `node_name: String`, `updated_at_ms: u64` |
+| struct | `NodeRouteCandidate` | `node_id: String`, `node_name: String`, `latency_ms: Option<u32>`, `score: u8`, `status: String`, `summary: String` |
+| struct | `DomainRouteExplanation` | `domain: String`, `recommended_node: String`, `pinned_node: Option<String>`, `reason: String`, `matched_rule_summary: String`, `latency_ms: Option<u32>`, `candidates: Vec<NodeRouteCandidate>` |
+| struct | `ModulePermissionItem` | `kind: String`, `risk_level: String`, `summary: String`, `targets: Vec<String>` |
+| struct | `ModuleAuditReport` | `module_id: Option<String>`, `name: String`, `sha256_hex: String`, `pinned_sha256: Option<String>`, `hash_locked: bool`, `hash_mismatch: bool`, `overall_risk: String`, `summary: String`, `permissions: Vec<ModulePermissionItem>` |
 | struct | `ControlPlaneFacade` |  |
 | struct | `DataPlaneFacade` |  |

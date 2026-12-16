@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **PRD Phase P1 — Rule Debugger, Rule Health Audit, Multi-Format Exporter & Dual Mode (Build 25)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 25)** to TestFlight
-- **Task**: Implemented pure-Rust `rule_debug.rs` (`simulate_rule` multi-dimension trace + skipped rules, `audit_rules` duplicate/shadowed/dead/unknown-target health check, `export_config_format` Surge `.conf` / Clash YAML / sing-box JSON), exposed via `ControlPlaneFacade` + UniFFI + FRB + `FACADE_INDEX.md`, built 3-segment `RuleDebuggerView.swift`, and added Beginner/Expert Dual Mode (`app_beginner_mode`) in `BombXApp.swift` & `SettingsTabView.swift`
+- **Milestone**: **PRD Phase P1 + P2 — Rule Debugger, Audit, Exporter, Dual Mode, Explainable Smart Routing & Secure Module SHA-256 Lock (Build 25)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 25)** to TestFlight
+- **Task**: Implemented PRD Phase P2: `smart_explain.rs` (explainable node scoring + per-domain node pinning synthesized into high-priority runtime rules & dedicated groups), `module_audit.rs` (real SHA-256 hash lock + MITM/Script/Rewrite/DNS/Rule permission scanner + tamper detection), exposed via UniFFI/FRB/`FACADE_INDEX.md`, built `SmartRoutingExplainView.swift`, and upgraded `ModulesSubView` in `ConfigTabView.swift`
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P2 `smart_explain.rs` + `module_audit.rs` + UniFFI/FRB + `SmartRoutingExplainView.swift` + `ModulesSubView` security audit; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P1 `rule_debug.rs` + UniFFI/FRB + `RuleDebuggerView.swift` + Dual Mode; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PacketTunnel OOM/stability fixes + RULE-SET auto-fetch + Proxy Group merge + General/TUN sync; `feature isolation` PASS) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after `save_config_raw_content` + `ConfigFileDetailView`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -32,8 +33,8 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Verify **BombX 1.0.0 (Build 25)** on TestFlight (`配置 -> 规则调试器 & 体检` for Simulator / Health Audit / Surge·Clash·sing-box Exporter, and `设置 -> 界面模式` for Beginner/Expert Dual Mode).
-- Proceed to **PRD Phase P2**: Explainable Smart Routing (per-site selection rationale & node pin) + Secure Module Audit (permission manifest scan + SHA-256 hash lock).
+- Verify **BombX 1.0.0 (Build 25)** on TestFlight (`配置 -> 规则调试器 & 体检`, `配置 -> 智能路由解释 & 固定`, `配置 -> 模块` 权限审计与 SHA-256 锁定, `设置 -> 界面模式`).
+- Proceed to **PRD Phase P3**: Built-in AI Configuration Assistant (BYOK OpenAI/Claude/Gemini compatible HTTPS client with credential redaction, natural-language rule edit with diff preview & rollback, failed-connection AI diagnosis).
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
@@ -47,6 +48,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Completed PRD Phase P2 (Build 25): pure-Rust `smart_explain.rs` (explainable smart routing + per-domain node pinning compiled into runtime rules) & `module_audit.rs` (SHA-256 hash lock + MITM/Script/Rewrite/DNS permission scanner + tamper detection), UniFFI/FRB/`FACADE_INDEX.md`, `SmartRoutingExplainView.swift`, and upgraded `ModulesSubView`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed PRD Phase P1 (Build 25): pure-Rust `rule_debug.rs` (`simulate_rule` + `audit_rules` + `export_config_format` for Surge/Clash/sing-box), UniFFI/FRB bindings + `FACADE_INDEX.md`, SwiftUI `RuleDebuggerView.swift`, and Beginner/Expert Dual Mode (`BombXApp.swift` + `SettingsTabView.swift`); fixed `m3_inspector_e2e` mock telemetry loop duration; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Shipped Build 24: upgraded `按需求连接` (Always On / `disconnectOnSleep` / Rules), `延迟测试方法` (TCP/ICMP/CONNECT + URL Test settings), `诊断` (logs, routes, memory pressure monitor), and `捷径` with real working `bombx://` iOS Shortcuts URL scheme (`connect`, `disconnect`, `toggle`, `smart-select`, `route`).
 - 2026-12-16 — Shipped Build 23: custom 1024x1024 flagship BombX App Icon (`AppIcon.png`), fixed Network Lab 1-Tap Presets activation + instant visual/haptic/alert feedback, added full `Tailscale` settings UI (`SettingsTabView.swift`), and dynamic version string.

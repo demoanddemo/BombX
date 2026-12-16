@@ -2,9 +2,10 @@
 
 use aether_facade::{
     AetherError, CompileSummary, ConfigFileView, ConnectionSummary, ControlPlaneFacade,
-    DailyTrafficView, DnsLookupResult, GroupView, HostMappingView, ImportReport, LocalProxyConfig,
-    MemoryPressureLevel, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
-    RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
+    DailyTrafficView, DnsLookupResult, DomainPinEntry, DomainRouteExplanation, GroupView,
+    HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel, ModuleAuditReport,
+    ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
+    RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
     SpeedtestResult, SubscriptionImportOptions, SubscriptionView, TelemetryEvent, TelemetrySink,
     TrafficTick, UnlockCheckReport,
 };
@@ -332,6 +333,47 @@ impl FrbControlPlane {
 
     pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
         self.inner.export_config_format(format)
+    }
+
+    pub fn explain_smart_route(
+        &self,
+        domain: String,
+    ) -> Result<DomainRouteExplanation, AetherError> {
+        self.inner.explain_smart_route(domain)
+    }
+
+    pub fn pin_domain_node(
+        &self,
+        domain: String,
+        node_name: String,
+    ) -> Result<CompileSummary, AetherError> {
+        self.inner.pin_domain_node(domain, node_name)
+    }
+
+    pub fn unpin_domain_node(&self, domain: String) -> Result<CompileSummary, AetherError> {
+        self.inner.unpin_domain_node(domain)
+    }
+
+    pub fn list_domain_pins(&self) -> Result<Vec<DomainPinEntry>, AetherError> {
+        self.inner.list_domain_pins()
+    }
+
+    pub fn audit_module_content(
+        &self,
+        name: String,
+        raw_content: String,
+        module_id: Option<String>,
+    ) -> Result<ModuleAuditReport, AetherError> {
+        self.inner
+            .audit_module_content(name, raw_content, module_id)
+    }
+
+    pub fn lock_module_hash(&self, module_id: String) -> Result<String, AetherError> {
+        self.inner.lock_module_hash(module_id)
+    }
+
+    pub fn verify_all_modules_integrity(&self) -> Result<Vec<ModuleAuditReport>, AetherError> {
+        self.inner.verify_all_modules_integrity()
     }
 }
 

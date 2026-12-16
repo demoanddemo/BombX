@@ -24,7 +24,11 @@ use thiserror::Error;
 #[cfg(feature = "control-plane")]
 mod dns_tool;
 #[cfg(feature = "control-plane")]
+mod module_audit;
+#[cfg(feature = "control-plane")]
 mod rule_debug;
+#[cfg(feature = "control-plane")]
+mod smart_explain;
 #[cfg(feature = "control-plane")]
 mod sub_fetch;
 #[cfg(feature = "control-plane")]
@@ -492,6 +496,64 @@ pub trait TelemetrySink: Send + Sync {
     fn on_disconnected(&self, reason: String);
 }
 
+/// Per-domain pinned node preference (PRD Phase P2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainPinEntry {
+    pub domain: String,
+    pub node_name: String,
+    pub updated_at_ms: u64,
+}
+
+/// Candidate node scored by Explainable Smart Routing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeRouteCandidate {
+    pub node_id: String,
+    pub node_name: String,
+    pub latency_ms: Option<u32>,
+    pub score: u8,
+    pub status: String,
+    pub summary: String,
+}
+
+/// Explainable smart routing decision report for a domain (PRD Phase P2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainRouteExplanation {
+    pub domain: String,
+    pub recommended_node: String,
+    pub pinned_node: Option<String>,
+    pub reason: String,
+    pub matched_rule_summary: String,
+    pub latency_ms: Option<u32>,
+    pub candidates: Vec<NodeRouteCandidate>,
+}
+
+/// Single capability / permission detected inside a `.sgmodule` (PRD Phase P2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModulePermissionItem {
+    /// `"mitm_decrypt"`, `"http_script"`, `"body_rewrite"`, `"url_rewrite"`,
+    /// `"header_rewrite"`, `"map_local"`, `"dns_override"`, `"rule_inject"`, `"host_mapping"`.
+    pub kind: String,
+    /// `"high"`, `"medium"`, or `"low"`.
+    pub risk_level: String,
+    pub summary: String,
+    pub targets: Vec<String>,
+}
+
+/// Security audit & SHA-256 hash-lock report for a module (PRD Phase P2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleAuditReport {
+    pub module_id: Option<String>,
+    pub name: String,
+    pub sha256_hex: String,
+    pub pinned_sha256: Option<String>,
+    pub hash_locked: bool,
+    pub hash_mismatch: bool,
+    /// `"high"`, `"medium"`, or `"low"`.
+    pub overall_risk: String,
+    pub summary: String,
+    pub permissions: Vec<ModulePermissionItem>,
+}
+
 /// Smoke-test helper for Milestone 0 cross-language binding verification.
 pub fn hello_facade() -> String {
     format!("aether-facade v{}", env!("CARGO_PKG_VERSION"))
@@ -797,6 +859,154 @@ mod control_plane_impl {
             group_names.extend(p.groups.iter().map(|g| g.name.clone()));
         }
         Ok(crate::rule_debug::audit_rules(&tagged, &group_names))
+    }
+
+    pub fn explain_smart_route(
+        state: &ControlPlaneState,
+        domain: &str,
+    ) -> Result<crate::DomainRouteExplanation, AetherError> {
+        let active_profile = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id));
+        let default_group = active_profile
+            .and_then(|p| p.groups.first())
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| "Proxy".to_string());
+        let active_node_id = state
+            .selections
+            .get(&default_group)
+            .or_else(|| state.selections.get("Proxy"))
+            .map(String::as_str);
+        let pins = state
+            .storage
+            .as_ref()
+            .map(crate::smart_explain::load_domain_pins)
+            .unwrap_or_default();
+        let sim = simulate_rule(state, domain, None, None).ok();
+        Ok(crate::smart_explain::explain_route(
+            domain,
+            active_profile,
+            &state.node_rtts,
+            active_node_id,
+            &pins,
+            sim.as_ref(),
+        ))
+    }
+
+    pub fn pin_domain_node(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        domain: &str,
+        node_name: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        let store = state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
+        })?;
+        crate::smart_explain::upsert_domain_pin(store, domain, node_name)?;
+        if let Some(pid) = state.active_profile_id.clone() {
+            compile_and_activate(state, shared_dir, ipc_endpoint, &pid)
+        } else {
+            Ok(CompileSummary {
+                generation: state.next_generation,
+                runtime_bytes: 0,
+                rule_blob_bytes: 0,
+                rule_count: 0,
+                compile_ms: 0,
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    pub fn unpin_domain_node(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        domain: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        let store = state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
+        })?;
+        crate::smart_explain::remove_domain_pin(store, domain)?;
+        if let Some(pid) = state.active_profile_id.clone() {
+            compile_and_activate(state, shared_dir, ipc_endpoint, &pid)
+        } else {
+            Ok(CompileSummary {
+                generation: state.next_generation,
+                runtime_bytes: 0,
+                rule_blob_bytes: 0,
+                rule_count: 0,
+                compile_ms: 0,
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    pub fn list_domain_pins(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<crate::DomainPinEntry>, AetherError> {
+        Ok(state
+            .storage
+            .as_ref()
+            .map(crate::smart_explain::load_domain_pins)
+            .unwrap_or_default())
+    }
+
+    pub fn audit_module_content(
+        state: &ControlPlaneState,
+        name: &str,
+        raw_content: &str,
+        module_id: Option<&str>,
+    ) -> Result<crate::ModuleAuditReport, AetherError> {
+        let pinned = module_id.and_then(|mid| {
+            state
+                .storage
+                .as_ref()
+                .and_then(|s| crate::module_audit::get_locked_hash(s, mid))
+        });
+        Ok(crate::module_audit::audit_module(
+            module_id,
+            name,
+            raw_content,
+            pinned,
+        ))
+    }
+
+    pub fn lock_module_hash(
+        state: &ControlPlaneState,
+        module_id: &str,
+    ) -> Result<String, AetherError> {
+        let store = state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
+        })?;
+        let modules = store.list_modules().map_err(map_storage_err)?;
+        let Some(m) = modules.into_iter().find(|m| m.id == module_id) else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("module '{module_id}' not found"),
+                false,
+            ));
+        };
+        let digest = crate::module_audit::sha256_hex(&m.raw_content);
+        crate::module_audit::set_locked_hash(store, module_id, &digest)?;
+        Ok(digest)
+    }
+
+    pub fn verify_all_modules_integrity(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<crate::ModuleAuditReport>, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(Vec::new());
+        };
+        let modules = store.list_modules().map_err(map_storage_err)?;
+        Ok(modules
+            .into_iter()
+            .map(|m| {
+                let pinned = crate::module_audit::get_locked_hash(store, &m.id);
+                crate::module_audit::audit_module(Some(&m.id), &m.name, &m.raw_content, pinned)
+            })
+            .collect())
     }
 
     pub fn export_config_format(
@@ -1259,6 +1469,34 @@ mod control_plane_impl {
             }
         }
 
+        // Synthesize dedicated 1-node groups for per-domain pinned nodes (PRD Phase P2).
+        let mut pin_rules: Vec<SourceRule> = Vec::new();
+        if let Some(store) = &state.storage {
+            for pin in crate::smart_explain::load_domain_pins(store) {
+                if let Some(node) = profile
+                    .nodes
+                    .iter()
+                    .find(|n| n.name.eq_ignore_ascii_case(&pin.node_name) || n.id == pin.node_name)
+                {
+                    let grp_name = format!("__pin_{}", node.id);
+                    if !profile.groups.iter().any(|g| g.name == grp_name) {
+                        profile.groups.push(aether_ir::IrGroup {
+                            id: grp_name.clone(),
+                            name: grp_name.clone(),
+                            strategy: RtGroupStrategy::Manual,
+                            members: vec![GroupMember::Node(node.id.clone())],
+                            test_url: None,
+                            interval_secs: None,
+                        });
+                    }
+                    pin_rules.push(SourceRule::DomainSuffix {
+                        suffix: pin.domain,
+                        target: grp_name,
+                    });
+                }
+            }
+        }
+
         let start = Instant::now();
         let disk_max = scan_max_generation(shared_dir);
         let generation = state.next_generation.max(disk_max).saturating_add(1);
@@ -1280,9 +1518,9 @@ mod control_plane_impl {
                 }]
             }
             RoutingMode::Rule => {
-                // Prepend user override rules & enabled modules ahead of active `.conf` rules
-                // and subscription rules (SPEC §5.2 & §5.8).
-                let mut rules = Vec::new();
+                // Prepend per-domain pinned node rules, user override rules & enabled modules
+                // ahead of active `.conf` rules and subscription rules (SPEC §5.2 & §5.8).
+                let mut rules = pin_rules;
                 if let Some(store) = &state.storage {
                     let overrides = store.list_user_override_rules().map_err(map_storage_err)?;
                     for ov in overrides {
@@ -4929,6 +5167,114 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::export_config_format(&guard, &format)
+    }
+
+    /// Explains why a particular node is recommended for `domain`, including
+    /// per-domain pin status, matched rule, and ranked candidate nodes.
+    pub fn explain_smart_route(
+        &self,
+        domain: String,
+    ) -> Result<DomainRouteExplanation, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::explain_smart_route(&guard, &domain)
+    }
+
+    /// Pins `domain` to `node_name`, recompiling and hot-reloading runtime rules.
+    pub fn pin_domain_node(
+        &self,
+        domain: String,
+        node_name: String,
+    ) -> Result<CompileSummary, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::pin_domain_node(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &domain,
+            &node_name,
+        )
+    }
+
+    /// Removes a per-domain node pin and recompiles runtime rules.
+    pub fn unpin_domain_node(&self, domain: String) -> Result<CompileSummary, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::unpin_domain_node(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &domain,
+        )
+    }
+
+    /// Lists all active per-domain node pins.
+    pub fn list_domain_pins(&self) -> Result<Vec<DomainPinEntry>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_domain_pins(&guard)
+    }
+
+    /// Audits raw module content for MITM/Script/Rewrite/DNS/Rule permissions and SHA-256 hash.
+    pub fn audit_module_content(
+        &self,
+        name: String,
+        raw_content: String,
+        module_id: Option<String>,
+    ) -> Result<ModuleAuditReport, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::audit_module_content(&guard, &name, &raw_content, module_id.as_deref())
+    }
+
+    /// Locks the current SHA-256 fingerprint of an installed module in SQLite.
+    pub fn lock_module_hash(&self, module_id: String) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::lock_module_hash(&guard, &module_id)
+    }
+
+    /// Audits all installed modules and checks their SHA-256 hash locks.
+    pub fn verify_all_modules_integrity(&self) -> Result<Vec<ModuleAuditReport>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::verify_all_modules_integrity(&guard)
     }
 }
 

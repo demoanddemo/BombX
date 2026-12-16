@@ -86,6 +86,18 @@ struct ConfigTabView: View {
                     }
 
                     NavigationLink {
+                        SmartRoutingExplainView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("智能路由解释 & 固定", systemImage: "sparkles.rectangle.stack")
+                            Spacer()
+                            Text("解释 • 站点固定")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
                         RulesAndToolsView(vm: vm)
                     } label: {
                         Label("规则 / 重写 / DNS 工具箱", systemImage: "slider.horizontal.3")
@@ -311,13 +323,18 @@ struct WifiUploadSubView: View {
     }
 }
 
-/// Shadowrocket-style "模块" subpage.
+/// Shadowrocket-style "模块" subpage with PRD P2 Security Audit & SHA-256 Hash Lock.
 struct ModulesSubView: View {
     @ObservedObject var vm: AetherViewModel
     @State private var showNewSheet = false
     @State private var showUrlSheet = false
     @State private var moduleContent = "#!name=My Module\n#!desc=Custom rules override\n\n[Rule]\nDOMAIN-SUFFIX,ads.example.com,REJECT\n"
     @State private var moduleUrl = ""
+    @State private var selectedAudit: IdentifiableModuleAudit? = nil
+
+    private func auditFor(_ moduleId: String) -> ModuleAuditReport? {
+        vm.moduleAudits.first { $0.moduleId == moduleId }
+    }
 
     var body: some View {
         List {
@@ -334,8 +351,14 @@ struct ModulesSubView: View {
                     Label("从 URL 导入模块", systemImage: "arrow.down.circle")
                         .foregroundStyle(.primary)
                 }
+                Button {
+                    vm.verifyAllModulesIntegrity()
+                } label: {
+                    Label("重新校验全部模块 SHA-256", systemImage: "checkmark.shield")
+                        .foregroundStyle(Color.accentColor)
+                }
             } footer: {
-                Text("模块的语法与配置相同。你可以在模块文件中添加元数据：\n#!name=Name Here\n#!desc=Description Here")
+                Text("所有模块在启用前都会进行权限审计（MITM/脚本/重写/DNS），支持锁定 SHA-256 指纹防止远程篡改。")
             }
 
             Section {
@@ -345,22 +368,66 @@ struct ModulesSubView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(vm.modules, id: \.id) { mod in
-                        Toggle(isOn: Binding(
-                            get: { mod.enabled },
-                            set: { vm.setModuleEnabled(moduleId: mod.id, enabled: $0) }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(mod.name).font(.body)
-                                if !mod.description.isEmpty {
-                                    Text(mod.description)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                        let audit = auditFor(mod.id)
+                        HStack(spacing: 10) {
+                            Toggle(isOn: Binding(
+                                get: { mod.enabled },
+                                set: { vm.setModuleEnabled(moduleId: mod.id, enabled: $0) }
+                            )) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(mod.name).font(.body)
+                                        if let audit {
+                                            Text(riskLabel(audit.overallRisk))
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(riskColor(audit.overallRisk).opacity(0.15))
+                                                .foregroundStyle(riskColor(audit.overallRisk))
+                                                .clipShape(Capsule())
+                                            if audit.hashMismatch {
+                                                Image(systemName: "exclamationmark.shield.fill")
+                                                    .foregroundStyle(.red)
+                                                    .font(.caption)
+                                            } else if audit.hashLocked {
+                                                Image(systemName: "lock.shield.fill")
+                                                    .foregroundStyle(.green)
+                                                    .font(.caption)
+                                            }
+                                        }
+                                    }
+                                    if !mod.description.isEmpty {
+                                        Text(mod.description)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if let audit, audit.hashMismatch {
+                                        Text("SHA-256 指纹不一致，疑似被修改！")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.red)
+                                    }
                                 }
                             }
+
+                            Button {
+                                if let audit {
+                                    selectedAudit = IdentifiableModuleAudit(report: audit)
+                                } else {
+                                    vm.verifyAllModulesIntegrity()
+                                    if let fresh = auditFor(mod.id) {
+                                        selectedAudit = IdentifiableModuleAudit(report: fresh)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "shield.lefthalf.filled")
+                                    .foregroundStyle(audit?.hashMismatch == true ? .red : .accentColor)
+                            }
+                            .buttonStyle(.borderless)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
                                 vm.deleteModule(moduleId: mod.id)
+                                vm.verifyAllModulesIntegrity()
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
@@ -371,11 +438,15 @@ struct ModulesSubView: View {
                 Text("已安装模块")
             }
         }
-        .navigationTitle("模块")
+        .navigationTitle("安全模块")
+        .onAppear { vm.verifyAllModulesIntegrity() }
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 Button { showNewSheet = true } label: { Image(systemName: "plus") }
             }
+        }
+        .sheet(item: $selectedAudit) { wrapper in
+            ModuleAuditSheetView(vm: vm, report: wrapper.report)
         }
         .sheet(isPresented: $showNewSheet) {
             NavigationStack {
@@ -387,9 +458,21 @@ struct ModulesSubView: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("取消") { showNewSheet = false }
                         }
+                        ToolbarItem(placement: .automatic) {
+                            Button("安全预审") {
+                                if let rep = vm.auditModuleContent(
+                                    name: "新建模块预览",
+                                    rawContent: moduleContent,
+                                    moduleId: nil
+                                ) {
+                                    selectedAudit = IdentifiableModuleAudit(report: rep)
+                                }
+                            }
+                        }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("保存") {
                                 vm.saveModule(name: nil, rawContent: moduleContent)
+                                vm.verifyAllModulesIntegrity()
                                 showNewSheet = false
                             }
                         }
@@ -416,9 +499,113 @@ struct ModulesSubView: View {
                             vm.fetchModuleUrl(url: moduleUrl)
                             moduleUrl = ""
                             showUrlSheet = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                vm.verifyAllModulesIntegrity()
+                            }
                         }
                         .disabled(moduleUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                }
+            }
+        }
+    }
+
+    private func riskLabel(_ level: String) -> String {
+        switch level {
+        case "high": return "高风险"
+        case "medium": return "中风险"
+        default: return "低风险"
+        }
+    }
+
+    private func riskColor(_ level: String) -> Color {
+        switch level {
+        case "high": return .red
+        case "medium": return .orange
+        default: return .green
+        }
+    }
+}
+
+private struct IdentifiableModuleAudit: Identifiable {
+    let id = UUID()
+    let report: ModuleAuditReport
+}
+
+private struct ModuleAuditSheetView: View {
+    @ObservedObject var vm: AetherViewModel
+    let report: ModuleAuditReport
+    @Environment(\.dismiss) private var dismiss
+    @State private var lockedFeedback = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("安全评估摘要") {
+                    HStack {
+                        Image(systemName: report.hashMismatch ? "exclamationmark.triangle.fill" : "shield.checkered")
+                            .foregroundStyle(report.overallRisk == "high" ? .red : (report.overallRisk == "medium" ? .orange : .green))
+                        Text(report.summary)
+                            .font(.subheadline)
+                    }
+                }
+
+                Section("SHA-256 完整性指纹") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(report.sha256Hex)
+                            .font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                        if let pinned = report.pinnedSha256 {
+                            Text("已锁定指纹：\(pinned)")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(report.hashMismatch ? .red : .green)
+                        }
+                    }
+
+                    if let mid = report.moduleId {
+                        Button {
+                            vm.lockModuleHash(moduleId: mid)
+                            lockedFeedback = true
+                        } label: {
+                            Label(
+                                lockedFeedback ? "已锁定当前 SHA-256 指纹" : (report.hashLocked ? "重新锁定当前 SHA-256 指纹" : "锁定当前 SHA-256 指纹"),
+                                systemImage: "lock.shield"
+                            )
+                        }
+                    }
+                }
+
+                Section("权限声明清单（\(report.permissions.count)）") {
+                    if report.permissions.isEmpty {
+                        Text("未检测到敏感权限声明。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(report.permissions.enumerated()), id: \.offset) { _, perm in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(perm.summary).font(.subheadline.weight(.medium))
+                                    Spacer()
+                                    Text(perm.riskLevel.uppercased())
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(perm.riskLevel == "high" ? .red : (perm.riskLevel == "medium" ? .orange : .green))
+                                }
+                                ForEach(perm.targets, id: \.self) { t in
+                                    Text("• \(t)")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(report.name)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
             }
         }

@@ -886,6 +886,119 @@ impl From<aether_facade::ConnectionSummary> for ConnectionSummary {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DomainPinEntry {
+    pub domain: String,
+    pub node_name: String,
+    pub updated_at_ms: u64,
+}
+
+impl From<aether_facade::DomainPinEntry> for DomainPinEntry {
+    fn from(v: aether_facade::DomainPinEntry) -> Self {
+        Self {
+            domain: v.domain,
+            node_name: v.node_name,
+            updated_at_ms: v.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NodeRouteCandidate {
+    pub node_id: String,
+    pub node_name: String,
+    pub latency_ms: Option<u32>,
+    pub score: u8,
+    pub status: String,
+    pub summary: String,
+}
+
+impl From<aether_facade::NodeRouteCandidate> for NodeRouteCandidate {
+    fn from(v: aether_facade::NodeRouteCandidate) -> Self {
+        Self {
+            node_id: v.node_id,
+            node_name: v.node_name,
+            latency_ms: v.latency_ms,
+            score: v.score,
+            status: v.status,
+            summary: v.summary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DomainRouteExplanation {
+    pub domain: String,
+    pub recommended_node: String,
+    pub pinned_node: Option<String>,
+    pub reason: String,
+    pub matched_rule_summary: String,
+    pub latency_ms: Option<u32>,
+    pub candidates: Vec<NodeRouteCandidate>,
+}
+
+impl From<aether_facade::DomainRouteExplanation> for DomainRouteExplanation {
+    fn from(v: aether_facade::DomainRouteExplanation) -> Self {
+        Self {
+            domain: v.domain,
+            recommended_node: v.recommended_node,
+            pinned_node: v.pinned_node,
+            reason: v.reason,
+            matched_rule_summary: v.matched_rule_summary,
+            latency_ms: v.latency_ms,
+            candidates: v.candidates.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModulePermissionItem {
+    pub kind: String,
+    pub risk_level: String,
+    pub summary: String,
+    pub targets: Vec<String>,
+}
+
+impl From<aether_facade::ModulePermissionItem> for ModulePermissionItem {
+    fn from(v: aether_facade::ModulePermissionItem) -> Self {
+        Self {
+            kind: v.kind,
+            risk_level: v.risk_level,
+            summary: v.summary,
+            targets: v.targets,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleAuditReport {
+    pub module_id: Option<String>,
+    pub name: String,
+    pub sha256_hex: String,
+    pub pinned_sha256: Option<String>,
+    pub hash_locked: bool,
+    pub hash_mismatch: bool,
+    pub overall_risk: String,
+    pub summary: String,
+    pub permissions: Vec<ModulePermissionItem>,
+}
+
+impl From<aether_facade::ModuleAuditReport> for ModuleAuditReport {
+    fn from(v: aether_facade::ModuleAuditReport) -> Self {
+        Self {
+            module_id: v.module_id,
+            name: v.name,
+            sha256_hex: v.sha256_hex,
+            pinned_sha256: v.pinned_sha256,
+            hash_locked: v.hash_locked,
+            hash_mismatch: v.hash_mismatch,
+            overall_risk: v.overall_risk,
+            summary: v.summary,
+            permissions: v.permissions.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Callback Interface
 // ---------------------------------------------------------------------------
@@ -1367,6 +1480,64 @@ impl ControlPlaneFacade {
 
     pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
         self.inner.export_config_format(format).map_err(Into::into)
+    }
+
+    pub fn explain_smart_route(
+        &self,
+        domain: String,
+    ) -> Result<DomainRouteExplanation, AetherError> {
+        self.inner
+            .explain_smart_route(domain)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn pin_domain_node(
+        &self,
+        domain: String,
+        node_name: String,
+    ) -> Result<CompileSummary, AetherError> {
+        self.inner
+            .pin_domain_node(domain, node_name)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn unpin_domain_node(&self, domain: String) -> Result<CompileSummary, AetherError> {
+        self.inner
+            .unpin_domain_node(domain)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_domain_pins(&self) -> Result<Vec<DomainPinEntry>, AetherError> {
+        self.inner
+            .list_domain_pins()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn audit_module_content(
+        &self,
+        name: String,
+        raw_content: String,
+        module_id: Option<String>,
+    ) -> Result<ModuleAuditReport, AetherError> {
+        self.inner
+            .audit_module_content(name, raw_content, module_id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn lock_module_hash(&self, module_id: String) -> Result<String, AetherError> {
+        self.inner.lock_module_hash(module_id).map_err(Into::into)
+    }
+
+    pub fn verify_all_modules_integrity(&self) -> Result<Vec<ModuleAuditReport>, AetherError> {
+        self.inner
+            .verify_all_modules_integrity()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
     }
 }
 

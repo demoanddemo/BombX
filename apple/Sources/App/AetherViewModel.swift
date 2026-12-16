@@ -53,6 +53,9 @@ final class AetherViewModel: ObservableObject {
     @Published var isRunningSpeedtest: Bool = false
     @Published var simulationReport: RuleSimulationReport? = nil
     @Published var auditReport: RuleAuditReport? = nil
+    @Published var routeExplanation: DomainRouteExplanation? = nil
+    @Published var domainPins: [DomainPinEntry] = []
+    @Published var moduleAudits: [ModuleAuditReport] = []
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -911,6 +914,82 @@ final class AetherViewModel: ObservableObject {
             self.lastError = describeError(error)
             return nil
         }
+    }
+
+    func explainSmartRoute(domain: String) {
+        guard let facade else { return }
+        do {
+            self.routeExplanation = try facade.explainSmartRoute(domain: domain)
+            self.domainPins = (try? facade.listDomainPins()) ?? self.domainPins
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func pinDomainNode(domain: String, nodeName: String) {
+        guard let facade else { return }
+        do {
+            let summary = try facade.pinDomainNode(domain: domain, nodeName: nodeName)
+            self.lastGeneration = summary.generation
+            self.domainPins = (try? facade.listDomainPins()) ?? []
+            self.routeExplanation = try? facade.explainSmartRoute(domain: domain)
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func unpinDomainNode(domain: String) {
+        guard let facade else { return }
+        do {
+            let summary = try facade.unpinDomainNode(domain: domain)
+            self.lastGeneration = summary.generation
+            self.domainPins = (try? facade.listDomainPins()) ?? []
+            if self.routeExplanation?.domain == domain {
+                self.routeExplanation = try? facade.explainSmartRoute(domain: domain)
+            }
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func refreshDomainPins() {
+        guard let facade else { return }
+        self.domainPins = (try? facade.listDomainPins()) ?? []
+    }
+
+    func auditModuleContent(name: String, rawContent: String, moduleId: String?) -> ModuleAuditReport? {
+        guard let facade else { return nil }
+        do {
+            let report = try facade.auditModuleContent(
+                name: name,
+                rawContent: rawContent,
+                moduleId: moduleId
+            )
+            self.lastError = nil
+            return report
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    func lockModuleHash(moduleId: String) {
+        guard let facade else { return }
+        do {
+            _ = try facade.lockModuleHash(moduleId: moduleId)
+            self.verifyAllModulesIntegrity()
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func verifyAllModulesIntegrity() {
+        guard let facade else { return }
+        self.moduleAudits = (try? facade.verifyAllModulesIntegrity()) ?? []
     }
 
     func toggleTunnel() {
