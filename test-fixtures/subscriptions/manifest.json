@@ -729,6 +729,10 @@
         "final_priority": 9,
         "warnings": [
           {
+            "rule_index": 6,
+            "code": "ApproximateMatch"
+          },
+          {
             "rule_index": 8,
             "code": "UnsupportedRuleType"
           }
@@ -757,6 +761,14 @@
         "first_resolving_ip_priority": null,
         "final_priority": 7,
         "warnings": [
+          {
+            "rule_index": 4,
+            "code": "ApproximateMatch"
+          },
+          {
+            "rule_index": 5,
+            "code": "ApproximateMatch"
+          },
           {
             "rule_index": 6,
             "code": "UnsupportedRuleType"
@@ -801,6 +813,10 @@
         "first_resolving_ip_priority": null,
         "final_priority": 7,
         "warnings": [
+          {
+            "rule_index": 4,
+            "code": "ApproximateMatch"
+          },
           {
             "rule_index": 5,
             "code": "UnsupportedRuleType"

@@ -148,7 +148,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
 | struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>` |
-| enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet` |
+| enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet`, `ApproximateMatch` |
 | struct | `CompileWarning` | `rule_index: u32`, `code: CompileWarningCode`, `detail: String` |
 | struct | `CompileSummary` | `generation: u64`, `runtime_bytes: u64`, `rule_blob_bytes: u64`, `rule_count: u32`, `compile_ms: u32`, `warnings: Vec<CompileWarning>` |
 | struct | `NodeView` | `id: String`, `name: String`, `protocol: ProxyProtocol`, `server: String`, `port: u16`, `region_tag: Option<String>`, `detour_node_id: Option<String>`, `health_score: u8`, `rtt_ms: Option<u32>` |

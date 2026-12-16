@@ -22,6 +22,8 @@ control-plane = [
     "dep:sha2",
     "dep:serde_json",
     "aether-rules/compiler",
+    # The rule simulator evaluates complex rules with the compiled matcher (M4.6 T5).
+    "aether-rules/mmap-reader",
     "aether-ipc/client",
 ]
 # Background tunnel / daemon (iOS PacketTunnel / Android :vpn / Windows & Linux daemon).

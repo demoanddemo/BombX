@@ -430,6 +430,9 @@ pub enum CompileWarningCode {
     GeoDataUnavailable,
     /// RULE-SET resolved to zero entries.
     EmptyRuleSet,
+    /// Compiled, but a PROCESS-NAME / USER-AGENT condition is unknown for most
+    /// connections (iOS TUN, HTTPS) and then does not match (M4.6).
+    ApproximateMatch,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4601,6 +4604,7 @@ mod control_plane_impl {
             RulesWarnCode::UnknownTarget => CompileWarningCode::UnknownTarget,
             RulesWarnCode::GeoDataUnavailable => CompileWarningCode::GeoDataUnavailable,
             RulesWarnCode::EmptyRuleSet => CompileWarningCode::EmptyRuleSet,
+            RulesWarnCode::ApproximateMatch => CompileWarningCode::ApproximateMatch,
         }
     }
 }

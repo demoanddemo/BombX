@@ -782,6 +782,7 @@ pub enum CompileWarningCode {
     UnknownTarget,
     GeoDataUnavailable,
     EmptyRuleSet,
+    ApproximateMatch,
 }
 
 impl From<aether_facade::CompileWarningCode> for CompileWarningCode {
@@ -793,6 +794,7 @@ impl From<aether_facade::CompileWarningCode> for CompileWarningCode {
             aether_facade::CompileWarningCode::UnknownTarget => Self::UnknownTarget,
             aether_facade::CompileWarningCode::GeoDataUnavailable => Self::GeoDataUnavailable,
             aether_facade::CompileWarningCode::EmptyRuleSet => Self::EmptyRuleSet,
+            aether_facade::CompileWarningCode::ApproximateMatch => Self::ApproximateMatch,
         }
     }
 }

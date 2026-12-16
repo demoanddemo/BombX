@@ -132,6 +132,10 @@ pub enum CompileWarningCode {
     UnknownTarget,
     GeoDataUnavailable,
     EmptyRuleSet,
+    /// Compiled, but contains a `PROCESS-NAME` / `USER-AGENT` leaf whose field
+    /// is often unknown at match time (iOS TUN, HTTPS); an unknown field makes
+    /// the leaf false (M4.6, ARULE_FORMAT §5).
+    ApproximateMatch,
 }
 
 /// Non-fatal diagnostic emitted by the `rules.arule` compiler.

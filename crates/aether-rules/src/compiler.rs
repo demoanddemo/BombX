@@ -674,6 +674,29 @@ impl CollectCtx<'_> {
             program: enc.program,
             flags,
         });
+        let already = self
+            .warnings
+            .iter()
+            .any(|w| w.rule_index == priority && w.code == CompileWarningCode::ApproximateMatch);
+        if !already && uses_unobservable_field(expr) {
+            self.warnings.push(CompileWarning {
+                rule_index: priority,
+                code: CompileWarningCode::ApproximateMatch,
+                detail: "PROCESS-NAME / USER-AGENT is unknown for most connections \
+                         (iOS TUN, HTTPS); an unknown field does not match"
+                    .to_string(),
+            });
+        }
+    }
+}
+
+/// True when `expr` has a leaf whose field the data plane often cannot see.
+fn uses_unobservable_field(expr: &RuleExpr) -> bool {
+    match expr {
+        RuleExpr::And(c) | RuleExpr::Or(c) => c.iter().any(uses_unobservable_field),
+        RuleExpr::Not(e) => uses_unobservable_field(e),
+        RuleExpr::ProcessName(_) | RuleExpr::UserAgent(_) => true,
+        _ => false,
     }
 }
 

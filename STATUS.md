@@ -5,12 +5,13 @@
 
 ## Current
 - **Milestone**: **M4.6 规则语义补全**（`docs/plans/M4.6.md`, Approved 2026-12-17）; M4.7 gRPC/H2/HTTPUpgrade (`docs/plans/M4.7.md`) approved and queued after it
-- **Task**: T4 done — IR parses logical rules: new `IrRule::Complex { expr: IrRuleExpr, target }` (appended last, serde indices stable) for `AND`/`OR`/`NOT` (balanced-paren parser, nesting ≤ 8), `DST-PORT`/`DEST-PORT` (`443`, `8000-9000`, `80/443`, `:` ranges), `NETWORK`, `DOMAIN-REGEX`, `USER-AGENT`, `PROCESS-NAME` inside logical rules, in Clash `rules:` and Shadowrocket `[Rule]`; a logical rule containing an inexpressible condition (`GEOIP`, `SRC-IP-CIDR`, …) stays `Unsupported` as a whole. sing-box `route.rules` + `route.final` are now parsed (default rules: destination fields OR-ed, port/port_range OR-ed, network, process_name, groups AND-ed, `invert` → NOT, `type: logical` nested; `ip_cidr` maps to no-resolve; `action: reject` → REJECT; other actions / unknown fields → `Unsupported`). Facade maps `IrRule::Complex` and `ProcessName` (also user overrides) to `SourceRule::Complex`; rule list view shows `AND` + pattern. Fixtures `clash/rules_logical.yaml`, `shadowrocket/rules_logical.conf`, `singbox/rules_logical.json` + manifest entries; `aether-ir --test logical_rules` 4/4 (exact trees); `aether-facade --test m46_complex_import` 3/3 (import → compile → match); `priority_vectors.json` gained set `complex-rules` (11 hand-derived cases, optional `dst_port`/`network`). Manifest `clash/valid_full.yaml` `compile_expect` no longer lists rules 8/9 as `UnsupportedRuleType` (intended by ADR-0012; note added). Earlier: T3 `rules.arule` v2 COMPLEX + prefilter; T2 GEO data; T1 NeedResolve fix.
+- **Task**: T5 done — rule simulator evaluates `SourceRule::Complex` with the same compiled matcher as the data plane (single-rule `rules.arule` + `decide_input`; URL/domain = TCP, `udp://host:port` = UDP; `http://` without a port now means 80); audit flags `approximate_match`; Surge (`DEST-PORT`, `PROTOCOL,UDP`, port lists → `OR`), Clash and sing-box (`type: logical`, `invert`, `port`/`port_range`; rules with `USER-AGENT` are left out) exporters write complex rules. New compile warning `ApproximateMatch` (facade `CompileWarningCode` + UniFFI enum; additive) for rules with `PROCESS-NAME` / `USER-AGENT` leaves (compiled; unknown field = no match). Facade control-plane feature now also enables `aether-rules/mmap-reader` (no banned deps; isolation PASS). Tests: `m46_complex_rules_e2e` 2/2 (simulator == matcher on 13 inputs; audit; 3 exporters), `m46_complex_import` and manifest `compile_expect` updated for `ApproximateMatch`, `complex_rules` now asserts the warning. Earlier: T4 logical-rule IR parsing (Clash / Shadowrocket / sing-box); T3 `rules.arule` v2 COMPLEX + prefilter; T2 GEO data; T1 NeedResolve fix.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T5 simulator / audit / export for complex rules + `ApproximateMatch`; `m46_complex_rules_e2e` 2/2; `FACADE_INDEX.md` synced) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T4 logical-rule IR parsing for Clash / Shadowrocket / sing-box; `logical_rules` 4/4, `m46_complex_import` 3/3, `priority_vectors` incl. `complex-rules`) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T3 `rules.arule` v2 `COMPLEX` + prefilter; `aether-rules` 24 test binaries/units PASS; bench `--complex 500` p99 ≈ 423 ns locally) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T2 GEO data + IP-ASN + 3 facade methods; `geo` 9/9, `m46_geo_rules` 2/2) |
@@ -41,7 +42,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- M4.6 T5: rule simulator / audit / export understand `SourceRule::Complex` (evaluate with host + IP + port + network, export to Surge / Clash / sing-box), `ApproximateMatch` warning, test `m46_complex_rules_e2e`; then T6 (data plane passes `dst_port` / `network` / User-Agent through `MatchInput`) and T7.
+- M4.6 T6: data plane passes `dst_port` / `network` (TUN pump, local inbound, DNS side: host only) and plaintext-HTTP User-Agent through `MatchInput`; test `aether-engine/tests/complex_route.rs`; then T7 (full regression, STATUS).
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
@@ -57,6 +58,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Completed M4.6 T5 (simulator / audit / export understand complex rules; `ApproximateMatch`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.6 T4 (logical / port / network / regex / UA rules parsed from Clash, Shadowrocket and sing-box `route.rules`; facade maps to `SourceRule::Complex`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.6 T3 (`rules.arule` v2 `COMPLEX` section, v1-compatible reader, `MatchInput`, prefilter index, `regex-lite`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.6 T2 (GEO data via user URLs, `IP-ASN`, `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`, Settings GEO page); `baseline.sh` 11/11 PASS (exit 0).

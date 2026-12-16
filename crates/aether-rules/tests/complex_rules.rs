@@ -123,7 +123,13 @@ fn writes_v2_with_eight_sections() {
         u16::from_le_bytes(out.bytes[4..6].try_into().unwrap()),
         FORMAT_VERSION
     );
-    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    // Rule 4 (PROCESS-NAME / USER-AGENT) compiles but is flagged approximate.
+    let codes: Vec<(u32, CompileWarningCode)> = out
+        .warnings
+        .iter()
+        .map(|w| (w.rule_index, w.code))
+        .collect();
+    assert_eq!(codes, vec![(4, CompileWarningCode::ApproximateMatch)]);
     let m = RuleMatcher::from_bytes(out.bytes, Some(3)).unwrap();
     assert_eq!(m.complex_rule_count(), 5);
 }

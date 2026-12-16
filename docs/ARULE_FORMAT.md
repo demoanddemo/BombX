@@ -206,7 +206,7 @@ mihomo 按顺序逐条检查规则。遇到第一条未带 `no-resolve` 的 IP �
 | `GEOSITE,<name>` | 控制面展开：`full:` → `DOMAIN`，`domain:` → `DOMAIN-SUFFIX`，`keyword:` → `DOMAIN-KEYWORD`，`regexp:` 跳过并给 `UnsupportedMatcher` 告警 |
 | `RULE-SET,<name>` | 控制面拉取 provider 内容后内联展开，展开出的所有条目共用该行的优先级；结果为空时给 `EmptyRuleSet` 告警 |
 | `MATCH` / `FINAL` | 写入 `final_priority` / `final_action_id`；排在它后面的规则给 `DeadRuleAfterMatch` 告警并丢弃 |
-| `AND` / `OR` / `NOT`、`DST-PORT`、`NETWORK`、`DOMAIN-REGEX`、`PROCESS-NAME`、`USER-AGENT`（v2） | 编译成 `COMPLEX` 条目（§3.6），可在逻辑规则中任意嵌套；表达式无效（正则无法编译、空 `AND`、嵌套过深、端口区间颠倒、CIDR 无效）或超出上限时跳过并给 `UnsupportedMatcher` 告警 |
+| `AND` / `OR` / `NOT`、`DST-PORT`、`NETWORK`、`DOMAIN-REGEX`、`PROCESS-NAME`、`USER-AGENT`（v2） | 编译成 `COMPLEX` 条目（§3.6），可在逻辑规则中任意嵌套；表达式无效（正则无法编译、空 `AND`、嵌套过深、端口区间颠倒、CIDR 无效）或超出上限时跳过并给 `UnsupportedMatcher` 告警。含 `PROCESS-NAME` 或 `USER-AGENT` 叶子的规则照常编译，但给 `ApproximateMatch` 告警：iOS 的 TUN 里拿不到进程名，HTTPS 流量拿不到 User-Agent，字段未知时叶子按“不命中”求值（`NOT` 取反后为真） |
 | `SRC-*`、`URL-REGEX`、`IN-*`、`SUB-RULE` 等 | 跳过并给 `UnsupportedRuleType` 告警（IR 中保留原文） |
 | 目标策略组不存在 | 跳过并给 `UnknownTarget` 告警 |
 

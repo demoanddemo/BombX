@@ -4,8 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use aether_ir::{IrNode, IrRule, ProfileIR, RuleTarget};
-use aether_rules::{Network, RuleExpr, SourceRule};
+use aether_ir::{IrNetwork, IrNode, IrRule, IrRuleExpr, ProfileIR, RuleTarget};
+use aether_rules::{
+    CompileOptions, MatchDecision, MatchInput, Network, RuleExpr, RuleMatcher, SourceRule,
+    compile_rules,
+};
 use aether_runtime::{BuiltInTarget, ProtocolConfig};
 
 use crate::{
@@ -112,6 +115,103 @@ pub(crate) fn format_rule_expr(expr: &RuleExpr) -> String {
     }
 }
 
+fn expr_uses_unobservable(expr: &RuleExpr) -> bool {
+    match expr {
+        RuleExpr::And(c) | RuleExpr::Or(c) => c.iter().any(expr_uses_unobservable),
+        RuleExpr::Not(e) => expr_uses_unobservable(e),
+        RuleExpr::ProcessName(_) | RuleExpr::UserAgent(_) => true,
+        _ => false,
+    }
+}
+
+/// Surge spelling: `DEST-PORT` (one number or range per condition, so a
+/// list becomes an `OR`), `PROTOCOL,TCP` / `PROTOCOL,UDP`; the rest matches
+/// the Clash spelling.
+fn format_ir_expr_surge(expr: &IrRuleExpr) -> String {
+    let group = |name: &str, children: &[IrRuleExpr]| {
+        let inner: Vec<String> = children
+            .iter()
+            .map(|c| format!("({})", format_ir_expr_surge(c)))
+            .collect();
+        format!("{name},({})", inner.join(","))
+    };
+    let port = |&(lo, hi): &(u16, u16)| {
+        if lo == hi {
+            format!("DEST-PORT,{lo}")
+        } else {
+            format!("DEST-PORT,{lo}-{hi}")
+        }
+    };
+    match expr {
+        IrRuleExpr::And(c) => group("AND", c),
+        IrRuleExpr::Or(c) => group("OR", c),
+        IrRuleExpr::Not(e) => group("NOT", std::slice::from_ref(e.as_ref())),
+        IrRuleExpr::DstPort(ranges) if ranges.len() == 1 => {
+            ranges.first().map(port).unwrap_or_default()
+        }
+        IrRuleExpr::DstPort(ranges) => {
+            let inner: Vec<String> = ranges.iter().map(|r| format!("({})", port(r))).collect();
+            format!("OR,({})", inner.join(","))
+        }
+        IrRuleExpr::Network(IrNetwork::Tcp) => "PROTOCOL,TCP".to_string(),
+        IrRuleExpr::Network(IrNetwork::Udp) => "PROTOCOL,UDP".to_string(),
+        other => format_rule_expr(&crate::control_plane_impl::ir_expr_to_rule_expr(other)),
+    }
+}
+
+/// sing-box route-rule object for an expression; `None` when sing-box has
+/// no field for a leaf (`USER-AGENT`).
+fn singbox_rule_value(expr: &IrRuleExpr) -> Option<serde_json::Value> {
+    use serde_json::{Value, json};
+    let logical = |mode: &str, c: &[IrRuleExpr]| -> Option<Value> {
+        let rules = c
+            .iter()
+            .map(singbox_rule_value)
+            .collect::<Option<Vec<_>>>()?;
+        Some(json!({"type": "logical", "mode": mode, "rules": rules}))
+    };
+    Some(match expr {
+        IrRuleExpr::And(c) => logical("and", c)?,
+        IrRuleExpr::Or(c) => logical("or", c)?,
+        IrRuleExpr::Not(e) => {
+            let mut inner = singbox_rule_value(e)?;
+            let obj = inner.as_object_mut()?;
+            let already = obj.get("invert").and_then(Value::as_bool).unwrap_or(false);
+            obj.insert("invert".to_string(), Value::Bool(!already));
+            inner
+        }
+        IrRuleExpr::Domain(d) => json!({"domain": [d]}),
+        IrRuleExpr::DomainSuffix(d) => json!({"domain_suffix": [d]}),
+        IrRuleExpr::DomainKeyword(k) => json!({"domain_keyword": [k]}),
+        IrRuleExpr::DomainRegex(r) => json!({"domain_regex": [r]}),
+        IrRuleExpr::IpCidr { cidr, .. } => json!({"ip_cidr": [cidr]}),
+        IrRuleExpr::DstPort(ranges) => {
+            let singles: Vec<u16> = ranges
+                .iter()
+                .filter(|(lo, hi)| lo == hi)
+                .map(|(lo, _)| *lo)
+                .collect();
+            let spans: Vec<String> = ranges
+                .iter()
+                .filter(|(lo, hi)| lo != hi)
+                .map(|(lo, hi)| format!("{lo}:{hi}"))
+                .collect();
+            let mut obj = serde_json::Map::new();
+            if !singles.is_empty() {
+                obj.insert("port".to_string(), json!(singles));
+            }
+            if !spans.is_empty() {
+                obj.insert("port_range".to_string(), json!(spans));
+            }
+            Value::Object(obj)
+        }
+        IrRuleExpr::Network(IrNetwork::Tcp) => json!({"network": ["tcp"]}),
+        IrRuleExpr::Network(IrNetwork::Udp) => json!({"network": ["udp"]}),
+        IrRuleExpr::ProcessName(p) => json!({"process_name": [p]}),
+        IrRuleExpr::UserAgent(_) => return None,
+    })
+}
+
 fn rule_target(rule: &SourceRule) -> Option<&str> {
     match rule {
         SourceRule::DomainExact { target, .. }
@@ -180,12 +280,60 @@ fn ip_matches_cidr(ip_str: &str, cidr: &str) -> bool {
     }
 }
 
+/// What the simulator knows about the simulated connection.
+struct SimConn<'a> {
+    host: &'a str,
+    ip: Option<&'a str>,
+    port: u16,
+    network: Network,
+}
+
+/// Evaluates a complex rule with the same compiled matcher the data plane
+/// uses (M4.6 T5: "simulation result = real traffic"): the expression is
+/// compiled alone into a `rules.arule` buffer and queried with
+/// `decide_input`. A resolving IP leaf is given the simulated IP, or treated
+/// as unknown (no match) when no IP was entered, like a failed resolution.
+fn complex_matches(expr: &RuleExpr, conn: &SimConn<'_>) -> bool {
+    let rule = SourceRule::Complex {
+        expr: expr.clone(),
+        target: "DIRECT".to_string(),
+    };
+    let opts = CompileOptions {
+        generation: 1,
+        ..Default::default()
+    };
+    let Ok(compiled) = compile_rules(std::slice::from_ref(&rule), &opts) else {
+        return false;
+    };
+    let Ok(matcher) = RuleMatcher::from_bytes(compiled.bytes, Some(1)) else {
+        return false;
+    };
+    if matcher.complex_rule_count() == 0 {
+        // Invalid expression: the compiler skipped it, so traffic never hits it.
+        return false;
+    }
+    let input = MatchInput {
+        host: (!conn.host.is_empty()).then_some(conn.host),
+        dst_ip: conn.ip.and_then(|s| s.parse().ok()),
+        dst_port: Some(conn.port),
+        network: Some(conn.network),
+        ..Default::default()
+    };
+    let hit = match matcher.decide_input(&input) {
+        MatchDecision::Decided(h) => h,
+        MatchDecision::NeedResolve(best) => {
+            matcher.decide_after_resolve_input(&input, best, input.dst_ip)
+        }
+    };
+    hit.priority == 0
+}
+
 fn match_rule_entry(
-    host: &str,
-    ip: Option<&str>,
+    conn: &SimConn<'_>,
     rule: &SourceRule,
     rule_sets: &HashMap<String, Vec<SourceRule>>,
 ) -> Option<String> {
+    let (host, ip) = (conn.host, conn.ip);
     match rule {
         SourceRule::DomainExact { domain, target } => {
             if !host.is_empty() && host == domain.trim().to_ascii_lowercase() {
@@ -222,13 +370,14 @@ fn match_rule_entry(
         SourceRule::RuleSet { name, target } => {
             if let Some(entries) = rule_sets.get(name) {
                 for sub in entries {
-                    if match_rule_entry(host, ip, sub, rule_sets).is_some() {
+                    if match_rule_entry(conn, sub, rule_sets).is_some() {
                         return Some(target.clone());
                     }
                 }
             }
             None
         }
+        SourceRule::Complex { expr, target } => complex_matches(expr, conn).then(|| target.clone()),
         SourceRule::Final { target } => Some(target.clone()),
         _ => None,
     }
@@ -255,7 +404,29 @@ pub fn simulate_rule(
             false,
         ));
     }
-    let effective_port = port.or(parsed_port).unwrap_or(443);
+    // Without an explicit port, `http://` means 80 and anything else 443
+    // (DST-PORT rules make this visible since M4.6).
+    let scheme_port = match url_or_domain.trim().split_once("://") {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("http") => 80,
+        _ => 443,
+    };
+    let effective_port = port.or(parsed_port).unwrap_or(scheme_port);
+    // A URL or domain is simulated as TCP; `udp://host:port` simulates UDP.
+    let network = if url_or_domain
+        .trim()
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("udp://"))
+    {
+        Network::Udp
+    } else {
+        Network::Tcp
+    };
+    let conn = SimConn {
+        host: &host,
+        ip: clean_ip,
+        port: effective_port,
+        network,
+    };
 
     match routing_mode {
         RoutingMode::Direct => {
@@ -289,7 +460,7 @@ pub fn simulate_rule(
 
     let mut skipped_sample: Vec<String> = Vec::new();
     for (idx, tr) in tagged_rules.iter().enumerate() {
-        if let Some(mut action) = match_rule_entry(&host, clean_ip, &tr.rule, rule_sets) {
+        if let Some(mut action) = match_rule_entry(&conn, &tr.rule, rule_sets) {
             if action.eq_ignore_ascii_case("PROXY") && default_group == "DIRECT" {
                 action = "DIRECT".to_string();
             }
@@ -446,6 +617,15 @@ pub fn audit_rules(tagged_rules: &[TaggedRule], group_names: &[String]) -> RuleA
             SourceRule::Final { .. } => {
                 seen_final_at = Some(rule_idx);
             }
+            SourceRule::Complex { expr, .. } if expr_uses_unobservable(expr) => {
+                issues.push(RuleAuditIssue {
+                    rule_index: rule_idx,
+                    severity: "warning".to_string(),
+                    kind: "approximate_match".to_string(),
+                    rule_text: text,
+                    reason: "含 PROCESS-NAME 或 USER-AGENT 条件：iOS 上拿不到进程名，HTTPS 流量拿不到 User-Agent，拿不到时这个条件按“不命中”处理".to_string(),
+                });
+            }
             _ => {}
         }
     }
@@ -580,6 +760,13 @@ fn export_surge_conf(nodes: &[IrNode], rules: &[&IrRule]) -> String {
                     let nr = if *no_resolve { ",no-resolve" } else { "" };
                     out.push_str(&format!("IP-CIDR,{cidr},{}{nr}\n", target_str(target)));
                 }
+                IrRule::Complex { expr, target } => {
+                    out.push_str(&format!(
+                        "{},{}\n",
+                        format_ir_expr_surge(expr),
+                        target_str(target)
+                    ));
+                }
                 IrRule::Final { target } => {
                     out.push_str(&format!("FINAL,{}\n", target_str(target)));
                 }
@@ -667,6 +854,11 @@ fn export_clash_yaml(nodes: &[IrNode], rules: &[&IrRule]) -> String {
                     let nr = if *no_resolve { ",no-resolve" } else { "" };
                     out.push_str(&format!("  - IP-CIDR,{cidr},{}{nr}\n", target_str(target)));
                 }
+                IrRule::Complex { expr, target } => {
+                    let text =
+                        format_rule_expr(&crate::control_plane_impl::ir_expr_to_rule_expr(expr));
+                    out.push_str(&format!("  - {text},{}\n", target_str(target)));
+                }
                 IrRule::Final { target } => {
                     out.push_str(&format!("  - MATCH,{}\n", target_str(target)));
                 }
@@ -739,6 +931,17 @@ fn export_singbox_json(nodes: &[IrNode], rules: &[&IrRule]) -> String {
                 route_rules.push(format!(
                     r#"      {{"ip_cidr": ["{cidr}"], "outbound": "{ob}"}}"#
                 ));
+            }
+            IrRule::Complex { expr, target } => {
+                if let Some(mut v) = singbox_rule_value(expr)
+                    && let Some(obj) = v.as_object_mut()
+                {
+                    obj.insert(
+                        "outbound".to_string(),
+                        serde_json::Value::String(map_sb_target(target)),
+                    );
+                    route_rules.push(format!("      {v}"));
+                }
             }
             _ => {}
         }

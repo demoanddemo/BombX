@@ -85,8 +85,14 @@ const PROXY: Action = Action::ProxyGroup(0);
 #[test]
 fn clash_logical_rules_compile_and_match() {
     let (m, warnings) = compile("clash/rules_logical.yaml");
-    // Only the AND containing GEOIP stays unsupported.
-    assert_eq!(warnings, vec![(8, CompileWarningCode::UnsupportedRuleType)]);
+    // USER-AGENT is approximate; only the AND containing GEOIP stays unsupported.
+    assert_eq!(
+        warnings,
+        vec![
+            (6, CompileWarningCode::ApproximateMatch),
+            (8, CompileWarningCode::UnsupportedRuleType),
+        ]
+    );
     assert_eq!(m.complex_rule_count(), 8);
 
     use Network::{Tcp, Udp};
@@ -111,7 +117,14 @@ fn clash_logical_rules_compile_and_match() {
 #[test]
 fn shadowrocket_logical_rules_compile_and_match() {
     let (m, warnings) = compile("shadowrocket/rules_logical.conf");
-    assert_eq!(warnings, vec![(6, CompileWarningCode::UnsupportedRuleType)]);
+    assert_eq!(
+        warnings,
+        vec![
+            (4, CompileWarningCode::ApproximateMatch),
+            (5, CompileWarningCode::ApproximateMatch),
+            (6, CompileWarningCode::UnsupportedRuleType),
+        ]
+    );
     use Network::{Tcp, Udp};
     let r = |h, p, n| route(&m, Some(h), None, p, n, None);
     assert_eq!(r("v.video.example.com", 443, Udp), Action::Reject);
@@ -127,6 +140,7 @@ fn singbox_route_rules_compile_and_match() {
     assert_eq!(
         warnings,
         vec![
+            (4, CompileWarningCode::ApproximateMatch),
             (5, CompileWarningCode::UnsupportedRuleType),
             (6, CompileWarningCode::UnsupportedRuleType),
         ]
