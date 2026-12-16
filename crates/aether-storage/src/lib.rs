@@ -8,6 +8,8 @@ pub mod db;
 pub mod redactor;
 pub mod sync;
 
-pub use db::{DailyTraffic, Storage, StorageError, StoredSubscription, UserOverrideRule};
+pub use db::{
+    DailyTraffic, Storage, StorageError, StoredRewriteRule, StoredSubscription, UserOverrideRule,
+};
 pub use redactor::{LogRedactor, REDACTED_PLACEHOLDER};
 pub use sync::{SyncSnapshot, SyncSubscription, decrypt_snapshot, encrypt_snapshot};

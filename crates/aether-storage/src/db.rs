@@ -60,6 +60,16 @@ pub struct DailyTraffic {
     pub download_bytes: u64,
 }
 
+/// Persisted opt-in URL / Header rewrite rule (ADR-0010, M4.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredRewriteRule {
+    pub id: String,
+    pub pattern: String,
+    pub action: String,
+    pub replacement: Option<String>,
+    pub enabled: bool,
+}
+
 /// Control-plane SQLite store.
 pub struct Storage {
     conn: Connection,
@@ -133,6 +143,14 @@ impl Storage {
             CREATE TABLE IF NOT EXISTS hosts (
                 domain TEXT PRIMARY KEY,
                 ip TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS rewrite_rules (
+                id TEXT PRIMARY KEY,
+                pattern TEXT NOT NULL,
+                action TEXT NOT NULL,
+                replacement TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1
             );
             "#,
         )?;
@@ -535,5 +553,58 @@ impl Storage {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Inserts or updates a URL / Header rewrite rule.
+    pub fn insert_rewrite_rule(&self, rule: &StoredRewriteRule) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO rewrite_rules (id, pattern, action, replacement, enabled)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(id) DO UPDATE SET
+                pattern = excluded.pattern,
+                action = excluded.action,
+                replacement = excluded.replacement,
+                enabled = excluded.enabled
+            "#,
+            params![
+                rule.id,
+                rule.pattern,
+                rule.action,
+                rule.replacement,
+                if rule.enabled { 1i64 } else { 0i64 }
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all persisted rewrite rules.
+    pub fn list_rewrite_rules(&self) -> Result<Vec<StoredRewriteRule>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, pattern, action, replacement, enabled FROM rewrite_rules ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let en: i64 = r.get(4)?;
+            Ok(StoredRewriteRule {
+                id: r.get(0)?,
+                pattern: r.get(1)?,
+                action: r.get(2)?,
+                replacement: r.get(3)?,
+                enabled: en != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Deletes a rewrite rule by ID.
+    pub fn delete_rewrite_rule(&self, id: &str) -> Result<bool, StorageError> {
+        let n = self
+            .conn
+            .execute("DELETE FROM rewrite_rules WHERE id = ?1", params![id])?;
+        Ok(n > 0)
     }
 }

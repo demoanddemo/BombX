@@ -2,9 +2,10 @@
 
 use aether_facade::{
     AetherError, CompileSummary, ConnectionSummary, ControlPlaneFacade, DailyTrafficView,
-    DnsLookupResult, GroupView, HostMappingView, ImportReport, MemoryPressureLevel, NodeView,
-    RoutingMode, RuleAction, RuleMatchKind, RuleTestResult, RuleView, SubscriptionView,
-    TelemetryEvent, TelemetrySink, TrafficTick,
+    DnsLookupResult, GroupView, HostMappingView, ImportReport, LocalProxyConfig,
+    MemoryPressureLevel, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
+    RuleMatchKind, RuleTestResult, RuleView, SubscriptionView, TelemetryEvent, TelemetrySink,
+    TrafficTick,
 };
 use flutter_rust_bridge::frb;
 
@@ -182,6 +183,35 @@ impl FrbControlPlane {
         payload: String,
     ) -> Result<u32, AetherError> {
         self.inner.import_encrypted_backup(passphrase, payload)
+    }
+
+    pub fn get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError> {
+        self.inner.get_local_proxy_config()
+    }
+
+    pub fn set_local_proxy_config(&self, config: LocalProxyConfig) -> Result<(), AetherError> {
+        self.inner.set_local_proxy_config(config)
+    }
+
+    pub fn list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError> {
+        self.inner.list_rewrite_rules()
+    }
+
+    pub fn add_rewrite_rule(
+        &self,
+        pattern: String,
+        action: String,
+        replacement: Option<String>,
+    ) -> Result<String, AetherError> {
+        self.inner.add_rewrite_rule(pattern, action, replacement)
+    }
+
+    pub fn delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        self.inner.delete_rewrite_rule(rule_id)
+    }
+
+    pub fn test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError> {
+        self.inner.test_rewrite_url(url)
     }
 }
 

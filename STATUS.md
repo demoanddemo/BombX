@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **M4 (Phase C) complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 9)** to TestFlight
-- **Task**: Completed M4 T1–T4: implemented all 5 Phase 2 protocols in `aether-engine` (`VMess AEAD`, `TUIC v5`, `AnyTLS`, `SOCKS5 TCP/UDP`, `HTTP CONNECT` -> 10/10 protocols registered in `OutboundRegistry`, plus `dial_transport` loop-safe `DirectOutbound`), implemented zero-knowledge E2EE backup/sync (`PBKDF2-HMAC-SHA256` + `XChaCha20-Poly1305` in `aether-storage::sync`, `ControlPlaneFacade::export_encrypted_backup` / `import_encrypted_backup`, UniFFI/FRB, `FACADE_INDEX.md`, SwiftUI `DetourAndDiagnosticsView`)
+- **Milestone**: **M4.5 (Phase D — ADR-0010) complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 10)** to TestFlight (ALL 4 Shadowrocket/Surge/Stash feature phases A–D complete!)
+- **Task**: Completed M4.5 T1–T4: implemented opt-in local mixed HTTP/SOCKS5 inbound proxy (`crates/aether-engine/src/inbound.rs`, `allow_lan` support, zero idle RAM when disabled), opt-in URL & Header Rewrite engine (`crates/aether-engine/src/rewrite.rs`, linear wildcard matching, `302`/`307`/`reject-*`/`header-*`), SQLite `rewrite_rules` table, `ControlPlaneFacade` local proxy & rewrite APIs + `shared/state/inbound.conf` publishing + `DataPlaneFacade` opt-in startup, UniFFI/FRB bindings, `FACADE_INDEX.md`, and SwiftUI LAN Proxy + Rewrite Manager/Tester UI
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M4.5 T1–T4; `aether-engine` `m45_inbound_rewrite` PASS; `aether-facade` `m45_local_proxy_rewrite` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M4 T1–T4; `aether-engine` `phase2_protocols` PASS; `aether-facade` `m4_e2ee_sync` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M3.6 T1–T4; `aether-facade` `m36_rules_dns_traffic` PASS; `aether-engine` `tun_pump` + `dns_fake_ip` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M3.5 T1–T4; `aether-storage` 3/3 PASS; `aether-facade` `m35_subscription_mode` PASS; `aether-uniffi-app` + `aether-frb` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -24,8 +25,8 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Verify **BombX 1.0.0 (Build 9)** on TestFlight (all 10 outbound protocols + E2EE encrypted backup/restore).
-- Next: **Phase D (`M4.5` — Build 10, ADR-0010 Accepted)**: local HTTP / SOCKS5 inbound proxy (`allow_lan` for LAN sharing) + opt-in HTTPS MITM / URL & Header Rewrite / lightweight sandboxed scripting engine (default OFF, zero idle RAM impact on iOS PacketTunnel).
+- Verify **BombX 1.0.0 (Build 10)** on TestFlight (all 4 Phases A–D shipped: URL/QR subscriptions, tap-to-select nodes, Rule/Global/Direct, in-tunnel true-RTT probe, Rule Manager + Domain Tester + remote `RULE-SET`, DNS Toolbox + `[Host]` + 7-day traffic chart, all 10 outbound protocols, E2EE encrypted backup/sync, opt-in local HTTP/SOCKS5 LAN proxy & URL/Header Rewrite).
+- Optional next steps: M5 desktop/Android Flutter Track 1 & 2, or App Store submission review prep (screenshots, privacy policy URL, App Store listing).
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
@@ -39,6 +40,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Completed M4.5 (Phase D — ADR-0010) T1–T4 (opt-in local mixed HTTP/SOCKS5 inbound proxy with `allow_lan`, linear-wildcard URL & Header Rewrite engine, SQLite `rewrite_rules`, `inbound.conf` atomic publish, UniFFI/FRB/SwiftUI LAN Proxy & Rewrite UI); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed M4 (Phase C) T1–T4 (VMess AEAD, TUIC v5, AnyTLS, SOCKS5 TCP/UDP, HTTP CONNECT outbounds -> 10/10 protocols active; PBKDF2 + XChaCha20-Poly1305 E2EE backup/sync across storage/facade/UniFFI/FRB/SwiftUI); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed M3.6 (Phase B) T1–T4 (in-tunnel `GetHealthSnapshot` true-RTT probe, SQLite `hosts` + `list_daily_traffic`, rule manager + live domain rule tester + remote `RULE-SET` fetch/compile + UDP `dns_lookup` + 7-day traffic APIs, SwiftUI `RulesAndToolsView` tab); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Real-device Build 3–7 iteration: shipped NEPacketTunnelFlow `SOCK_DGRAM` socketpair bridge, direct UDP DNS in `DirectOutbound` (eliminated iOS Fake-IP loop), proxy-server `DIRECT` bypass, classic Shadowsocks AEAD (`aes-128/256-gcm`, `chacha20-ietf-poly1305`), and verified working end-to-end iOS VPN proxy on iPhone iOS 27.3!

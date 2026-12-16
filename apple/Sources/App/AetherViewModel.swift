@@ -31,6 +31,9 @@ final class AetherViewModel: ObservableObject {
     @Published var hostMappings: [HostMappingView] = []
     @Published var dnsLookupResult: DnsLookupResult? = nil
     @Published var dailyTraffic: [DailyTrafficView] = []
+    @Published var localProxyConfig: LocalProxyConfig = LocalProxyConfig(enabled: false, port: 7890, allowLan: false)
+    @Published var rewriteRules: [RewriteRuleView] = []
+    @Published var rewriteTestResult: RewriteTestResult? = nil
     @Published var recentConnections: [ConnectionSummary] = []
     @Published var latestTick: TrafficTick? = nil
     @Published var downloadHistory: [UInt64] = []
@@ -94,6 +97,8 @@ final class AetherViewModel: ObservableObject {
             self.rules = try facade.listRules()
             self.hostMappings = try facade.listHostMappings()
             self.dailyTraffic = try facade.getDailyTraffic(days: 7)
+            self.localProxyConfig = try facade.getLocalProxyConfig()
+            self.rewriteRules = try facade.listRewriteRules()
             if self.activeProfileId == nil {
                 self.activeProfileId = self.subscriptions.first?.profileId
             }
@@ -420,6 +425,55 @@ final class AetherViewModel: ObservableObject {
             self.backupMessage = "Restored \(count) encrypted items"
             self.lastError = nil
             refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func updateLocalProxyConfig(enabled: Bool, port: UInt16, allowLan: Bool) {
+        guard let facade else { return }
+        let cfg = LocalProxyConfig(enabled: enabled, port: port, allowLan: allowLan)
+        do {
+            try facade.setLocalProxyConfig(config: cfg)
+            self.localProxyConfig = cfg
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func addRewriteRule(pattern: String, action: String, replacement: String?) {
+        guard let facade else { return }
+        let repl = replacement?.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let _ = try facade.addRewriteRule(
+                pattern: pattern,
+                action: action,
+                replacement: (repl?.isEmpty == false) ? repl : nil
+            )
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func deleteRewriteRule(ruleId: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteRewriteRule(ruleId: ruleId)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func testRewriteUrl(url: String) {
+        guard let facade else { return }
+        do {
+            self.rewriteTestResult = try facade.testRewriteUrl(url: url)
+            self.lastError = nil
         } catch {
             self.lastError = describeError(error)
         }

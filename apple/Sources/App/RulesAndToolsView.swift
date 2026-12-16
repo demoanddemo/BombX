@@ -23,6 +23,12 @@ struct RulesAndToolsView: View {
     @State private var newHostDomain = ""
     @State private var newHostIp = ""
 
+    @State private var showAddRewriteSheet = false
+    @State private var newRewritePattern = ""
+    @State private var newRewriteAction = "reject-dict"
+    @State private var newRewriteReplacement = ""
+    @State private var testRewriteUrl = ""
+
     var body: some View {
         NavigationStack {
             List {
@@ -185,7 +191,77 @@ struct RulesAndToolsView: View {
                     }
                 }
 
-                // 5. 7-Day Traffic History Bar Chart
+                // 5. Opt-In URL & Header Rewrite (ADR-0010)
+                Section {
+                    HStack {
+                        TextField("Test URL (e.g. http://ads.example.com/ad)", text: $testRewriteUrl)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                        Button("Test") {
+                            vm.testRewriteUrl(url: testRewriteUrl)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(testRewriteUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let rwRes = vm.rewriteTestResult {
+                        HStack {
+                            Text(rwRes.output)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(rwRes.matched ? .orange : .secondary)
+                            Spacer()
+                            Text(rwRes.action)
+                                .font(.caption2.bold())
+                                .foregroundStyle(rwRes.matched ? .orange : .secondary)
+                        }
+                    }
+                    if vm.rewriteRules.isEmpty {
+                        Text("No URL rewrite rules configured (default OFF).")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(vm.rewriteRules, id: \.id) { rw in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(rw.action)
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.15))
+                                        .foregroundStyle(.orange)
+                                        .clipShape(Capsule())
+                                    if let repl = rw.replacement {
+                                        Text("→ \(repl)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Text(rw.pattern)
+                                    .font(.footnote.monospaced())
+                                    .lineLimit(1)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    vm.deleteRewriteRule(ruleId: rw.id)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("URL & Header Rewrite")
+                        Spacer()
+                        Button("+ Rewrite") { showAddRewriteSheet = true }
+                            .font(.caption)
+                    }
+                }
+
+                // 6. 7-Day Traffic History Bar Chart
                 Section("7-Day Traffic") {
                     if vm.dailyTraffic.isEmpty {
                         Text("Traffic statistics will populate as you use the tunnel.")
@@ -202,6 +278,53 @@ struct RulesAndToolsView: View {
             .sheet(isPresented: $showAddRuleSheet) { addRuleSheet }
             .sheet(isPresented: $showRulesetSheet) { rulesetSheet }
             .sheet(isPresented: $showAddHostSheet) { addHostSheet }
+            .sheet(isPresented: $showAddRewriteSheet) { addRewriteSheet }
+        }
+    }
+
+    private var addRewriteSheet: some View {
+        NavigationStack {
+            Form {
+                TextField("Wildcard URL Pattern (e.g. http://ads.example.com/*)", text: $newRewritePattern)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+                Picker("Action", selection: $newRewriteAction) {
+                    Text("reject-dict ({})").tag("reject-dict")
+                    Text("reject-array ([])").tag("reject-array")
+                    Text("reject-200").tag("reject-200")
+                    Text("reject-img (1×1 gif)").tag("reject-img")
+                    Text("302 Redirect").tag("302")
+                    Text("307 Redirect").tag("307")
+                    Text("header-replace").tag("header-replace")
+                    Text("header-delete").tag("header-delete")
+                }
+                TextField("Target URL or Header (optional)", text: $newRewriteReplacement)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+            }
+            .navigationTitle("Add Rewrite Rule")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showAddRewriteSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        vm.addRewriteRule(
+                            pattern: newRewritePattern,
+                            action: newRewriteAction,
+                            replacement: newRewriteReplacement.isEmpty ? nil : newRewriteReplacement
+                        )
+                        newRewritePattern = ""
+                        newRewriteReplacement = ""
+                        showAddRewriteSheet = false
+                    }
+                    .disabled(newRewritePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
     }
 

@@ -343,6 +343,73 @@ impl From<aether_facade::DnsLookupResult> for DnsLookupResult {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LocalProxyConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub allow_lan: bool,
+}
+
+impl From<aether_facade::LocalProxyConfig> for LocalProxyConfig {
+    fn from(v: aether_facade::LocalProxyConfig) -> Self {
+        Self {
+            enabled: v.enabled,
+            port: v.port,
+            allow_lan: v.allow_lan,
+        }
+    }
+}
+
+impl From<LocalProxyConfig> for aether_facade::LocalProxyConfig {
+    fn from(v: LocalProxyConfig) -> Self {
+        Self {
+            enabled: v.enabled,
+            port: v.port,
+            allow_lan: v.allow_lan,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RewriteRuleView {
+    pub id: String,
+    pub pattern: String,
+    pub action: String,
+    pub replacement: Option<String>,
+    pub enabled: bool,
+}
+
+impl From<aether_facade::RewriteRuleView> for RewriteRuleView {
+    fn from(v: aether_facade::RewriteRuleView) -> Self {
+        Self {
+            id: v.id,
+            pattern: v.pattern,
+            action: v.action,
+            replacement: v.replacement,
+            enabled: v.enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RewriteTestResult {
+    pub matched: bool,
+    pub rule_id: Option<String>,
+    pub action: String,
+    pub output: String,
+}
+
+impl From<aether_facade::RewriteTestResult> for RewriteTestResult {
+    fn from(v: aether_facade::RewriteTestResult) -> Self {
+        Self {
+            matched: v.matched,
+            rule_id: v.rule_id,
+            action: v.action,
+            output: v.output,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum WarningScope {
     Node,
@@ -897,6 +964,48 @@ impl ControlPlaneFacade {
     ) -> Result<u32, AetherError> {
         self.inner
             .import_encrypted_backup(passphrase, payload)
+            .map_err(Into::into)
+    }
+
+    pub fn get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError> {
+        self.inner
+            .get_local_proxy_config()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_local_proxy_config(&self, config: LocalProxyConfig) -> Result<(), AetherError> {
+        self.inner
+            .set_local_proxy_config(config.into())
+            .map_err(Into::into)
+    }
+
+    pub fn list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError> {
+        self.inner
+            .list_rewrite_rules()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn add_rewrite_rule(
+        &self,
+        pattern: String,
+        action: String,
+        replacement: Option<String>,
+    ) -> Result<String, AetherError> {
+        self.inner
+            .add_rewrite_rule(pattern, action, replacement)
+            .map_err(Into::into)
+    }
+
+    pub fn delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        self.inner.delete_rewrite_rule(rule_id).map_err(Into::into)
+    }
+
+    pub fn test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError> {
+        self.inner
+            .test_rewrite_url(url)
+            .map(Into::into)
             .map_err(Into::into)
     }
 }

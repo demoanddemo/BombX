@@ -42,6 +42,47 @@ struct DetourAndDiagnosticsView: View {
                     }
                 }
 
+                Section("Local HTTP / SOCKS5 Proxy (LAN Share)") {
+                    Toggle(
+                        "Enable Mixed Proxy (HTTP + SOCKS5)",
+                        isOn: Binding(
+                            get: { vm.localProxyConfig.enabled },
+                            set: {
+                                vm.updateLocalProxyConfig(
+                                    enabled: $0,
+                                    port: vm.localProxyConfig.port,
+                                    allowLan: vm.localProxyConfig.allowLan
+                                )
+                            }
+                        )
+                    )
+                    if vm.localProxyConfig.enabled {
+                        Toggle(
+                            "Allow LAN Connections (0.0.0.0)",
+                            isOn: Binding(
+                                get: { vm.localProxyConfig.allowLan },
+                                set: {
+                                    vm.updateLocalProxyConfig(
+                                        enabled: vm.localProxyConfig.enabled,
+                                        port: vm.localProxyConfig.port,
+                                        allowLan: $0
+                                    )
+                                }
+                            )
+                        )
+                        HStack {
+                            Text("Listen Port")
+                            Spacer()
+                            Text("\(vm.localProxyConfig.allowLan ? "0.0.0.0" : "127.0.0.1"):\(vm.localProxyConfig.port)")
+                                .font(.footnote.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("Takes effect next time you connect the VPN tunnel.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("E2EE Encrypted Backup & Sync") {
                     SecureField("Sync Passphrase (min 4 chars)", text: $syncPassphrase)
                     HStack(spacing: 12) {

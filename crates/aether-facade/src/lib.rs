@@ -192,6 +192,33 @@ pub struct DnsLookupResult {
     pub server: String,
 }
 
+/// Local mixed HTTP + SOCKS5 inbound proxy configuration (ADR-0010, default OFF).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalProxyConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub allow_lan: bool,
+}
+
+/// View of a persisted opt-in URL / Header rewrite rule (ADR-0010).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RewriteRuleView {
+    pub id: String,
+    pub pattern: String,
+    pub action: String,
+    pub replacement: Option<String>,
+    pub enabled: bool,
+}
+
+/// Result of testing a URL against configured rewrite rules.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RewriteTestResult {
+    pub matched: bool,
+    pub rule_id: Option<String>,
+    pub action: String,
+    pub output: String,
+}
+
 /// Which list inside the source document a warning refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WarningScope {
@@ -399,14 +426,15 @@ mod control_plane_impl {
         BuiltInTarget, GroupMember, GroupStrategy as RtGroupStrategy, ProtocolKind,
     };
     use aether_storage::{
-        LogRedactor, Storage, StorageError, StoredSubscription, UserOverrideRule,
+        LogRedactor, Storage, StorageError, StoredRewriteRule, StoredSubscription, UserOverrideRule,
     };
 
     use super::{
         AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConnectionSummary,
         DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView, ImportReport,
-        NodeView, ParseWarning, ParseWarningCode, ProxyProtocol, RoutingMode, RuleAction,
-        RuleMatchKind, RuleTestResult, RuleView, SubscriptionView, WarningScope,
+        LocalProxyConfig, NodeView, ParseWarning, ParseWarningCode, ProxyProtocol, RewriteRuleView,
+        RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind, RuleTestResult, RuleView,
+        SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -2306,6 +2334,269 @@ mod control_plane_impl {
         Ok(restored)
     }
 
+    fn wildcard_matches_ci(pattern: &str, text: &str) -> bool {
+        let p: Vec<u8> = pattern.trim().to_ascii_lowercase().into_bytes();
+        let t: Vec<u8> = text.trim().to_ascii_lowercase().into_bytes();
+        let (mut pi, mut ti) = (0usize, 0usize);
+        let mut star_pi: Option<usize> = None;
+        let mut star_ti: usize = 0;
+
+        while ti < t.len() {
+            if pi < p.len() && (p[pi] == t[ti] || p[pi] == b'?') {
+                pi += 1;
+                ti += 1;
+            } else if pi < p.len() && p[pi] == b'*' {
+                star_pi = Some(pi);
+                pi += 1;
+                star_ti = ti;
+            } else if let Some(sp) = star_pi {
+                pi = sp + 1;
+                star_ti += 1;
+                ti = star_ti;
+            } else {
+                return false;
+            }
+        }
+        while pi < p.len() && p[pi] == b'*' {
+            pi += 1;
+        }
+        pi == p.len()
+    }
+
+    pub fn get_local_proxy_config(
+        state: &ControlPlaneState,
+    ) -> Result<LocalProxyConfig, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(LocalProxyConfig {
+                enabled: false,
+                port: 7890,
+                allow_lan: false,
+            });
+        };
+        let enabled = store
+            .get_setting("local_proxy_enabled")
+            .map_err(map_storage_err)?
+            .is_some_and(|v| v == "true");
+        let port = store
+            .get_setting("local_proxy_port")
+            .map_err(map_storage_err)?
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|&p| p >= 1024)
+            .unwrap_or(7890);
+        let allow_lan = store
+            .get_setting("local_proxy_allow_lan")
+            .map_err(map_storage_err)?
+            .is_some_and(|v| v == "true");
+        Ok(LocalProxyConfig {
+            enabled,
+            port,
+            allow_lan,
+        })
+    }
+
+    fn write_inbound_conf(state: &ControlPlaneState, shared_dir: &str) -> Result<(), AetherError> {
+        let cfg = get_local_proxy_config(state)?;
+        let rules = list_rewrite_rules(state)?;
+        let mut conf = format!(
+            "enabled={}\nport={}\nallow_lan={}\n",
+            cfg.enabled, cfg.port, cfg.allow_lan
+        );
+        for r in rules {
+            if r.enabled {
+                let repl = r
+                    .replacement
+                    .unwrap_or_default()
+                    .replace(['\n', '\r', '\t'], " ");
+                let pat = r.pattern.replace(['\n', '\r', '\t'], " ");
+                let act = r.action.replace(['\n', '\r', '\t'], " ");
+                conf.push_str(&format!("rewrite={}\t{pat}\t{act}\t{repl}\n", r.id));
+            }
+        }
+        let state_dir = Path::new(shared_dir).join("state");
+        std::fs::create_dir_all(&state_dir).map_err(map_io_err)?;
+        let tmp = state_dir.join("inbound.conf.tmp");
+        let dst = state_dir.join("inbound.conf");
+        write_and_sync(&tmp, conf.as_bytes())?;
+        if dst.exists() {
+            let _ = std::fs::remove_file(&dst);
+        }
+        std::fs::rename(&tmp, &dst).map_err(map_io_err)?;
+        Ok(())
+    }
+
+    pub fn set_local_proxy_config(
+        state: &ControlPlaneState,
+        shared_dir: &str,
+        config: &LocalProxyConfig,
+    ) -> Result<(), AetherError> {
+        if config.port < 1024 {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "local proxy port must be >= 1024",
+                false,
+            ));
+        }
+        if let Some(store) = &state.storage {
+            store
+                .set_setting(
+                    "local_proxy_enabled",
+                    if config.enabled { "true" } else { "false" },
+                )
+                .map_err(map_storage_err)?;
+            store
+                .set_setting("local_proxy_port", &config.port.to_string())
+                .map_err(map_storage_err)?;
+            store
+                .set_setting(
+                    "local_proxy_allow_lan",
+                    if config.allow_lan { "true" } else { "false" },
+                )
+                .map_err(map_storage_err)?;
+        }
+        write_inbound_conf(state, shared_dir)?;
+        Ok(())
+    }
+
+    pub fn list_rewrite_rules(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<RewriteRuleView>, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(Vec::new());
+        };
+        let rows = store.list_rewrite_rules().map_err(map_storage_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RewriteRuleView {
+                id: r.id,
+                pattern: r.pattern,
+                action: r.action,
+                replacement: r.replacement,
+                enabled: r.enabled,
+            })
+            .collect())
+    }
+
+    pub fn add_rewrite_rule(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        pattern: String,
+        action: String,
+        replacement: Option<String>,
+    ) -> Result<String, AetherError> {
+        let pat = pattern.trim().to_string();
+        let act = action.trim().to_ascii_lowercase();
+        if pat.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "rewrite pattern must not be empty",
+                false,
+            ));
+        }
+        let valid_actions = [
+            "302",
+            "307",
+            "reject-200",
+            "reject-img",
+            "reject-dict",
+            "reject-array",
+            "header-replace",
+            "header-delete",
+        ];
+        if !valid_actions.contains(&act.as_str()) {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("unsupported rewrite action '{act}'"),
+                false,
+            ));
+        }
+        state.next_rule_seq = state.next_rule_seq.saturating_add(1);
+        let id = format!("rw-{}-{}", now_ms(), state.next_rule_seq);
+        let stored = StoredRewriteRule {
+            id: id.clone(),
+            pattern: pat,
+            action: act,
+            replacement: replacement
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            enabled: true,
+        };
+        if let Some(store) = &state.storage {
+            store
+                .insert_rewrite_rule(&stored)
+                .map_err(map_storage_err)?;
+        }
+        write_inbound_conf(state, shared_dir)?;
+        Ok(id)
+    }
+
+    pub fn delete_rewrite_rule(
+        state: &ControlPlaneState,
+        shared_dir: &str,
+        rule_id: &str,
+    ) -> Result<(), AetherError> {
+        if let Some(store) = &state.storage {
+            let deleted = store
+                .delete_rewrite_rule(rule_id)
+                .map_err(map_storage_err)?;
+            if !deleted {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("rewrite rule '{rule_id}' not found"),
+                    false,
+                ));
+            }
+        }
+        write_inbound_conf(state, shared_dir)?;
+        Ok(())
+    }
+
+    pub fn test_rewrite_url(
+        state: &ControlPlaneState,
+        url: &str,
+    ) -> Result<RewriteTestResult, AetherError> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "URL must not be empty",
+                false,
+            ));
+        }
+        let rules = list_rewrite_rules(state)?;
+        for r in rules {
+            if r.enabled && wildcard_matches_ci(&r.pattern, trimmed) {
+                let output = match r.action.as_str() {
+                    "302" | "307" => {
+                        format!("Redirect -> {}", r.replacement.as_deref().unwrap_or(""))
+                    }
+                    "reject-dict" => "200 OK {}".to_string(),
+                    "reject-array" => "200 OK []".to_string(),
+                    "reject-img" => "200 OK 1x1.gif".to_string(),
+                    "reject-200" => "200 OK (empty)".to_string(),
+                    "header-replace" => {
+                        format!("Set Header {}", r.replacement.as_deref().unwrap_or(""))
+                    }
+                    "header-delete" => {
+                        format!("Delete Header {}", r.replacement.as_deref().unwrap_or(""))
+                    }
+                    other => other.to_string(),
+                };
+                return Ok(RewriteTestResult {
+                    matched: true,
+                    rule_id: Some(r.id),
+                    action: r.action,
+                    output,
+                });
+            }
+        }
+        Ok(RewriteTestResult {
+            matched: false,
+            rule_id: None,
+            action: "PASSTHROUGH".to_string(),
+            output: "No rewrite rule matched".to_string(),
+        })
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -2889,6 +3180,90 @@ impl ControlPlaneFacade {
             &payload,
         )
     }
+
+    /// Reads the local mixed HTTP + SOCKS5 inbound proxy configuration (default OFF).
+    pub fn get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_local_proxy_config(&guard)
+    }
+
+    /// Persists the local mixed HTTP + SOCKS5 inbound proxy configuration and
+    /// publishes `shared/state/inbound.conf` for the data plane.
+    pub fn set_local_proxy_config(&self, config: LocalProxyConfig) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_local_proxy_config(&guard, &self.shared_dir, &config)
+    }
+
+    /// Lists all persisted URL / Header rewrite rules.
+    pub fn list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_rewrite_rules(&guard)
+    }
+
+    /// Adds a URL / Header rewrite rule and updates `shared/state/inbound.conf`.
+    pub fn add_rewrite_rule(
+        &self,
+        pattern: String,
+        action: String,
+        replacement: Option<String>,
+    ) -> Result<String, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::add_rewrite_rule(
+            &mut guard,
+            &self.shared_dir,
+            pattern,
+            action,
+            replacement,
+        )
+    }
+
+    /// Deletes a URL / Header rewrite rule by ID.
+    pub fn delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::delete_rewrite_rule(&guard, &self.shared_dir, &rule_id)
+    }
+
+    /// Tests a URL against configured rewrite rules without sending network traffic.
+    pub fn test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::test_rewrite_url(&guard, &url)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3021,6 +3396,7 @@ mod data_plane_impl {
         pub tcp_stack: Arc<Mutex<TunTcpStack>>,
         pub udp_nat: Mutex<UdpNatTable<u64>>,
         pub pump_handle: Mutex<TunPumpHandle>,
+        pub inbound_handle: Mutex<Option<aether_engine::inbound::MixedInboundHandle>>,
         pub shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
         pub _runtime: tokio::runtime::Runtime,
     }
@@ -3121,6 +3497,28 @@ impl DataPlaneFacade {
             std::sync::Arc::clone(&telemetry_hub),
         );
 
+        let inbound_handle = {
+            let conf_path = std::path::Path::new(&shared_dir)
+                .join("state")
+                .join("inbound.conf");
+            if let Ok(raw) = std::fs::read_to_string(&conf_path) {
+                let cfg = aether_engine::inbound::LocalInboundConfig::parse_conf(&raw);
+                if cfg.enabled {
+                    runtime
+                        .block_on(aether_engine::inbound::start_mixed_inbound(
+                            cfg,
+                            std::sync::Arc::clone(&generations),
+                            std::sync::Arc::clone(&selections),
+                        ))
+                        .ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
         Ok(Self {
             shared_dir,
             ipc_endpoint,
@@ -3131,6 +3529,7 @@ impl DataPlaneFacade {
                 tcp_stack,
                 udp_nat: std::sync::Mutex::new(aether_engine::tun::UdpNatTable::new()),
                 pump_handle: std::sync::Mutex::new(pump_handle),
+                inbound_handle: std::sync::Mutex::new(inbound_handle),
                 shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
                 _runtime: runtime,
             },
@@ -3180,6 +3579,11 @@ impl DataPlaneFacade {
     }
 
     pub fn stop(&self) -> Result<(), AetherError> {
+        if let Ok(mut ib) = self.inner.inbound_handle.lock()
+            && let Some(mut handle) = ib.take()
+        {
+            handle.stop();
+        }
         if let Ok(mut pump) = self.inner.pump_handle.lock() {
             pump.stop();
         }
