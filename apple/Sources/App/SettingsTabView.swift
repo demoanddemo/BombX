@@ -704,7 +704,7 @@ private struct TailscaleSettingsSubView: View {
 
             Section {
                 Toggle("启用", isOn: $enabled)
-                    .onChange(of: enabled) { _, _ in syncToEngine() }
+                    .onChange(of: enabled) { _ in syncToEngine() }
             } footer: {
                 Text("启用 Tailscale 作为处理 tailnet 流量与家庭软路由子网的原生模块。开启主 VPN 开关后自动连接。")
             }
@@ -820,7 +820,7 @@ private struct TailscaleSettingsSubView: View {
         .onAppear {
             vm.refreshTailscaleStatus()
         }
-        .onChange(of: alwaysDerp) { _, _ in syncToEngine() }
-        .onChange(of: useSubnets) { _, _ in syncToEngine() }
+        .onChange(of: alwaysDerp) { _ in syncToEngine() }
+        .onChange(of: useSubnets) { _ in syncToEngine() }
     }
 }
