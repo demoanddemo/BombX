@@ -43,10 +43,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if sharedDefaults?.bool(forKey: "tunnel_exclude_0_0_0_0_31") == true {
             excludedRoutes.append(NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254"))
         }
-        // Apply Shadowrocket [General] `tun-excluded-routes` synced from active .conf
+        // Apply Shadowrocket [General] `tun-excluded-routes` synced from active .conf.
+        // When native Tailscale subnet routing is enabled, do not exclude RFC1918
+        // private ranges (192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12) at the iOS TUN
+        // level so home soft-router subnets (e.g. 192.168.5.1) enter BombX's TUN and
+        // route through Tailscale (ADR-0011).
+        let tailscaleEnabled = sharedDefaults?.bool(forKey: "ts_enabled") ?? false
+        let tailscaleUseSubnets = sharedDefaults?.object(forKey: "ts_use_subnets") as? Bool ?? true
+        let tailscaleSubnetsActive = tailscaleEnabled && tailscaleUseSubnets
+        let rfc1918Excluded: Set<String> = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
         if let rawExcluded = sharedDefaults?.stringArray(forKey: "conf_tun_excluded_routes") {
             for cidr in rawExcluded {
-                if let route = Self.parseIpv4CidrRoute(cidr) {
+                let trimmed = cidr.trimmingCharacters(in: .whitespaces)
+                if tailscaleSubnetsActive && rfc1918Excluded.contains(trimmed) {
+                    continue
+                }
+                if let route = Self.parseIpv4CidrRoute(trimmed) {
                     excludedRoutes.append(route)
                 }
             }

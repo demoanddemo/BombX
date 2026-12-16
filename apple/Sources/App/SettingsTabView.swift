@@ -597,7 +597,7 @@ private struct TailscaleSettingsSubView: View {
     @AppStorage("ts_use_subnets", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var useSubnets: Bool = true
     @AppStorage("ts_device_id", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
-    private var deviceId: String = UUID().uuidString
+    private var deviceId: String = ""
 
     @State private var showKey = false
     @State private var showResetAlert = false
@@ -818,6 +818,9 @@ private struct TailscaleSettingsSubView: View {
             Text("已为当前设备生成新的 Tailscale 标识（\(deviceId.prefix(8))...）。")
         }
         .onAppear {
+            if deviceId.isEmpty {
+                deviceId = UUID().uuidString
+            }
             vm.refreshTailscaleStatus()
         }
         .onChange(of: alwaysDerp) { _ in syncToEngine() }

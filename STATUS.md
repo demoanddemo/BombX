@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Native Tailscale `ts2021` Live Handshake Fix (Build 28)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 28)** to TestFlight
-- **Task**: Fixed Tailscale `POST /ts2021` `400 Bad Request` by sending base64 `X-Tailscale-Handshake` + `Content-Length: 0`, fixed `controlbase` big-endian 64-bit Noise transport nonce (`to_be_bytes()`), and live-verified `GET /key` -> `POST /ts2021` (101) -> Noise_IK -> HTTP/2 `POST /machine/register` against official `controlplane.tailscale.com`
-- **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
+- **Milestone**: **Native Tailscale iOS Real-Device Verification & Fixes** (`baseline.sh` 11/11 PASS, exit 0) — live-verified on **Shao的iPhone** (iPhone 13 Pro Max, iOS 27.3) accessing home OpenWrt (`192.168.5.1:80`, `:443`, `:9090`) over 5G cellular + Tailscale DERP
+- **Task**: Set up Mac mini `arm64` build environment (`Rust 1.100.1`, `xcodegen 2.49.1`, `libimobiledevice`), compiled & installed signed `BombX.app` + `PacketTunnel-iOS.appex` to iPhone, and live-verified end-to-end 5G Tailscale subnet access (`192.168.5.1`) with STUN + bidirectional Disco UDP hole-punching (`DIRECT UDP UPGRADED`, surviving DERP EOF cleanly) plus 8 real-device fixes (`PacketTunnelProvider.swift` RFC1918 bypass, `PeerTunnel` shared DERP+UDP+WireGuard+`smoltcp` mux, `CloseWait` EOF forwarding, streaming `/machine/map` keepalive + `PreferredDERP` sync, random WG session index, DERP `TCP_NODELAY` + coalesced frames + 15s keepalive, `ts_device_id` persistence, `project.yml` bundle version)
+- **Environment of last session**: macOS (`arm64` Mac mini), Xcode `27.3` (iOS 27.3 SDK), Rust `1.100.1` (`aarch64-apple-darwin` + iOS/sim/x86_64 targets), `xcodegen 2.49.1`, `libimobiledevice 1.4.0_3`, real iPhone 13 Pro Max (iOS 27.3)
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS on macOS arm64 after real-iPhone Tailscale data-plane & iOS PacketTunnel fixes: shared `PeerTunnel` mux, `CloseWait` EOF, `Disco` Pong, `PreferredDERP` streaming keepalive, DERP `TCP_NODELAY` + failover, `project.yml` bundle version) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Native Pure-Rust Tailscale/Headscale ADR-0011 in `aether-engine` + `aether-facade` + UniFFI/FRB + `SettingsTabView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P4 LAN Web Dashboard Family Console `wifi_upload.rs` + `ConfigTabView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P3 `ai_assistant.rs` + UniFFI/FRB + `AiAssistantView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -36,8 +37,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Verify **BombX 1.0.0 (Build 26)** on TestFlight (`配置 -> AI 配置助手` and `配置 -> 家庭控制台 & Wi-Fi 上传` opened from Mac/Windows/iPad browser on same Wi-Fi).
-- All 4 PRD phases (P1–P4) are now complete on iOS; optional next steps: macOS/Desktop/Android Flutter shell or App Store Connect release submission.
+- Optional: commit & push the verified Tailscale real-device fixes to `main`; optionally add full STUN + bidirectional Disco UDP hole-punching (`CallMeMaybe`) for direct 5G CGNAT traversal at full home-broadband speed without DERP detour.
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
@@ -51,6 +51,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Built & installed signed `BombX.app` to real iPhone 13 Pro Max (iOS 27.3) on Mac mini; live-verified and fixed end-to-end 5G → Tailscale DERP → OpenWrt (`192.168.5.1`) access (`PacketTunnelProvider.swift`, `SettingsTabView.swift`, `project.yml`, `tailscale/{control,derp,mod}.rs`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Fixed Tailscale `ts2021` `400 Bad Request` & AEAD nonce endianness (`X-Tailscale-Handshake` base64 header + `Content-Length: 0` + big-endian record nonce `to_be_bytes()`); live-verified `/key` + `/ts2021` + Noise_IK + HTTP/2 `/machine/register` against official `controlplane.tailscale.com`; shipping Build 28.
 - 2026-12-17 — Implemented Native Pure-Rust Tailscale / Headscale Client (ADR-0011, Build 27): `aether-engine/src/tailscale/` (`keys.rs`, `noise_ts2021.rs`, `control.rs`, `derp.rs`, `mod.rs`), wired into `tun/pump.rs` + `DataPlaneFacade` + `ControlPlaneFacade` + UniFFI/FRB/`FACADE_INDEX.md` + live Peers/Subnets status in `SettingsTabView.swift`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Added & passed automated end-to-end PRD P1–P4 acceptance suite (`crates/aether-facade/tests/prd_p1_p4_e2e.rs`, verifying simulator/audit/exporters, per-domain pin in compiled `runtime.bin`+`rules.arule`, module SHA-256 tamper detection, AI redaction/apply/rollback/diagnosis, and live TCP HTTP calls to LAN Web Dashboard); `baseline.sh` 11/11 PASS (exit 0).

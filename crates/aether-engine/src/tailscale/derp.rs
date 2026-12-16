@@ -37,13 +37,11 @@ pub async fn write_derp_frame<W: AsyncWrite + Unpin>(
     frame_type: u8,
     payload: &[u8],
 ) -> Result<(), EngineError> {
-    let mut hdr = [0u8; 5];
-    hdr[0] = frame_type;
-    hdr[1..5].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-    w.write_all(&hdr).await.map_err(EngineError::Io)?;
-    if !payload.is_empty() {
-        w.write_all(payload).await.map_err(EngineError::Io)?;
-    }
+    let mut frame = Vec::with_capacity(5 + payload.len());
+    frame.push(frame_type);
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(payload);
+    w.write_all(&frame).await.map_err(EngineError::Io)?;
     w.flush().await.map_err(EngineError::Io)?;
     Ok(())
 }
@@ -86,6 +84,7 @@ impl DerpClient {
             .await
             .map_err(|_| EngineError::OutboundFailed("DERP TCP connect timeout".into()))?
             .map_err(EngineError::Io)?;
+        let _ = tcp.set_nodelay(true);
 
         let mut root_store = rustls::RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -195,6 +194,9 @@ impl DerpClient {
         let (tx_pong, mut rx_pong) = mpsc::channel::<Vec<u8>>(8);
 
         tokio::spawn(async move {
+            let mut keepalive = tokio::time::interval(Duration::from_secs(15));
+            keepalive.tick().await;
+            let mut ping_seq: u64 = 1;
             loop {
                 tokio::select! {
                     maybe_pkt = rx_out.recv() => {
@@ -209,6 +211,13 @@ impl DerpClient {
                     maybe_pong = rx_pong.recv() => {
                         let Some(ping_data) = maybe_pong else { break };
                         if write_derp_frame(&mut wr, FRAME_PONG, &ping_data).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ = keepalive.tick() => {
+                        let ping_data = ping_seq.to_be_bytes();
+                        ping_seq = ping_seq.wrapping_add(1);
+                        if write_derp_frame(&mut wr, FRAME_PING, &ping_data).await.is_err() {
                             break;
                         }
                     }
@@ -254,6 +263,10 @@ impl DerpClient {
 
     pub async fn recv_packet(&self) -> Option<([u8; 32], Vec<u8>)> {
         self.rx_in.lock().await.recv().await
+    }
+
+    pub fn try_recv_packet(&self) -> Option<([u8; 32], Vec<u8>)> {
+        self.rx_in.try_lock().ok()?.try_recv().ok()
     }
 }
 

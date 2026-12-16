@@ -30,12 +30,14 @@ pub struct DerpNodeEndpoint {
     pub host_name: String,
     pub ipv4: Option<String>,
     pub port: u16,
+    pub stun_port: u16,
 }
 
 #[derive(Debug, Clone)]
 pub struct TailscalePeer {
     pub name: String,
     pub node_pubkey: [u8; 32],
+    pub disco_pubkey: Option<[u8; 32]>,
     pub addresses: Vec<String>,
     pub allowed_ips: Vec<String>,
     pub endpoints: Vec<String>,
@@ -83,6 +85,8 @@ struct WireNode {
     name: String,
     #[serde(rename = "Key", default)]
     key: String,
+    #[serde(rename = "DiscoKey", default)]
+    disco_key: String,
     #[serde(rename = "Addresses", default)]
     addresses: Vec<String>,
     #[serde(rename = "AllowedIPs", default)]
@@ -117,6 +121,8 @@ struct WireDerpNode {
     ipv4: Option<String>,
     #[serde(rename = "DERPPort", default)]
     derp_port: u16,
+    #[serde(rename = "STUNPort", default)]
+    stun_port: u16,
 }
 
 fn parse_control_endpoint(control_url: &str) -> Result<(bool, String, u16), EngineError> {
@@ -382,13 +388,26 @@ async fn h2_post_json(
     Ok(out)
 }
 
-/// Registers the device with `control_url` using `auth_key` and fetches the initial
-/// `TailscaleMapState` (assigned `100.x.y.z`, peers, subnets, and DERPMap).
+/// Result of registering with Tailscale control and establishing the map stream.
+pub struct TailscaleControlSession {
+    pub map: TailscaleMapState,
+    keepalive_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TailscaleControlSession {
+    fn drop(&mut self) {
+        self.keepalive_task.abort();
+    }
+}
+
+/// Registers the device with `control_url` using `auth_key`, fetches the initial
+/// `TailscaleMapState` (assigned `100.x.y.z`, peers, subnets, and DERPMap), and
+/// keeps a streaming `/machine/map` connection alive so Tailscale marks the node online.
 pub async fn register_and_fetch_map(
     control_url: &str,
     auth_key: &str,
     identity: &TailscaleIdentity,
-) -> Result<TailscaleMapState, EngineError> {
+) -> Result<TailscaleControlSession, EngineError> {
     let (is_https, host, port) = parse_control_endpoint(control_url)?;
     let server_pub = fetch_server_public_key(is_https, &host, port).await?;
     let noise = open_ts2021_noise(
@@ -448,7 +467,9 @@ pub async fn register_and_fetch_map(
         ));
     }
 
-    // 2. Fetch MapResponse (non-compressed JSON)
+    // 2. Fetch initial MapResponse WITH NetInfo.PreferredDERP (never omit NetInfo on reconnect,
+    //    otherwise Tailscale controlplane clears our HomeDERP to 0 and peers cannot reply via DERP).
+    let initial_derp: u16 = 20;
     let map_payload = serde_json::json!({
         "Version": CAPABILITY_VERSION,
         "Compress": "",
@@ -460,12 +481,78 @@ pub async fn register_and_fetch_map(
         "Hostinfo": {
             "Hostname": "BombX",
             "OS": "iOS",
+            "NetInfo": {
+                "PreferredDERP": initial_derp,
+            },
         },
     });
     let map_bytes = h2_post_json(&mut send_req, &host, "/machine/map", map_payload, true).await?;
-    conn_task.abort();
+    let state = parse_map_response_json(&map_bytes)?;
 
-    parse_map_response_json(&map_bytes)
+    // 3. Open the long-lived streaming /machine/map with our peer's actual HomeDERP and
+    //    await the HTTP 200 response headers before returning so controlplane has already
+    //    published our PreferredDERP to all peers.
+    let preferred_derp = state
+        .peers
+        .iter()
+        .find_map(|p| (p.home_derp > 0).then_some(p.home_derp))
+        .or_else(|| state.derp_regions.keys().copied().find(|&r| r > 0))
+        .unwrap_or(initial_derp);
+    let stream_payload = serde_json::json!({
+        "Version": CAPABILITY_VERSION,
+        "Compress": "",
+        "KeepAlive": true,
+        "NodeKey": node_key,
+        "DiscoKey": disco_key,
+        "Stream": true,
+        "ReadOnly": false,
+        "OmitPeers": true,
+        "Hostinfo": {
+            "Hostname": "BombX",
+            "OS": "iOS",
+            "NetInfo": {
+                "PreferredDERP": preferred_derp,
+            },
+        },
+    });
+
+    let body_bytes = serde_json::to_vec(&stream_payload)
+        .map_err(|e| EngineError::OutboundFailed(format!("serialize map stream failed: {e}")))?;
+    let req = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}/machine/map"))
+        .header("content-type", "application/json")
+        .header("user-agent", "BombX-Tailscale/1.0")
+        .body(())
+        .map_err(|e| {
+            EngineError::OutboundFailed(format!("build map stream request failed: {e}"))
+        })?;
+    let (resp_fut, mut send_stream) = send_req
+        .send_request(req, false)
+        .map_err(|e| EngineError::OutboundFailed(format!("send map stream request failed: {e}")))?;
+    send_stream
+        .send_data(Bytes::from(body_bytes), true)
+        .map_err(|e| EngineError::OutboundFailed(format!("write map stream body failed: {e}")))?;
+
+    // Wait for controlplane to accept the streaming MapRequest (HTTP 200) before returning.
+    let stream_resp = tokio::time::timeout(Duration::from_secs(10), resp_fut)
+        .await
+        .map_err(|_| EngineError::OutboundFailed("Tailscale map stream response timeout".into()))?
+        .map_err(|e| EngineError::OutboundFailed(format!("Tailscale map stream failed: {e}")))?;
+
+    let keepalive_task = tokio::spawn(async move {
+        let _keep_send_req = send_req;
+        let mut body = stream_resp.into_body();
+        while let Some(Ok(chunk)) = body.data().await {
+            let _ = body.flow_control().release_capacity(chunk.len());
+        }
+        conn_task.abort();
+    });
+
+    Ok(TailscaleControlSession {
+        map: state,
+        keepalive_task,
+    })
 }
 
 /// Parses a `MapResponse` JSON payload (either raw JSON or 4-byte LE length-prefixed).
@@ -515,9 +602,11 @@ pub fn parse_map_response_json(raw: &[u8]) -> Result<TailscaleMapState, EngineEr
             .allowed_ips
             .iter()
             .any(|cidr| cidr == "0.0.0.0/0" || cidr == "::/0");
+        let disco_pubkey = parse_tailscale_key(&p.disco_key).ok();
         peers.push(TailscalePeer {
             name: p.name.trim_end_matches('.').to_string(),
             node_pubkey: pubkey,
+            disco_pubkey,
             addresses: p.addresses,
             allowed_ips: p.allowed_ips,
             endpoints: p.endpoints,
@@ -546,6 +635,7 @@ pub fn parse_map_response_json(raw: &[u8]) -> Result<TailscaleMapState, EngineEr
                     host_name: n.host_name,
                     ipv4: n.ipv4,
                     port: if n.derp_port == 0 { 443 } else { n.derp_port },
+                    stun_port: if n.stun_port == 0 { 3478 } else { n.stun_port },
                 })
                 .collect::<Vec<_>>();
             if !nodes.is_empty() {
