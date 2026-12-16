@@ -11,7 +11,7 @@
 - **背景**：Clash 配置里几乎都有 `GEOIP,CN,DIRECT`。红线禁止数据面加载 geosite.dat，所以只能在控制面编译期展开（ARULE_FORMAT §5）。
 - **选项**：(a) 用户在设置里填写 GEO 数据 URL，由控制面下载；(b) 随 App 打包某个公开数据集（需核对许可证，以及它与"不内置第三方内容"红线是否冲突）；(c) v1 不支持，统一跳过并告警。
 - **推荐**：(a)；未配置时退回 (c)。
-- **状态**：待决
+- **状态**：已决（见页尾"已决"）
 
 ### Q2 Bundle ID、App Group ID、开发团队
 - **状态**：已决（见页尾"已决"）
@@ -51,6 +51,25 @@
 ### Q11 最低系统版本与 Control Center 控件
 - **状态**：已决（见页尾"已决"）
 
+### Q12 数据面正则引擎（M4.6）
+- **阻塞**：M4.6 T3（`DOMAIN-REGEX` 及逻辑规则中的正则叶子）。T1、T2、T4 不受影响。
+- **背景**：ADR-0012 需要在数据面对域名做正则匹配。红线要求查找路径不分配堆内存、iOS 内存受预算约束；M4.5 的改写引擎为避免 ReDoS 刻意没用正则。
+- **选项**：(a) `regex-lite`：线性时间、无回溯、无 Unicode 表、体积小，加载时编译；(b) `regex`：功能全，但体积和编译后内存更大；(c) 不支持正则，继续告警跳过。
+- **推荐**：(a)，单条长度与总条数上限放进 `aether_engine::limits`，超限由编译器告警跳过。
+- **状态**：已决（见页尾"已决"）
+
+### Q13 GEO 数据的 facade 方法（M4.6）
+- **阻塞**：M4.6 T2。
+- **背景**：Q1 选 (a) 后，需要让 UI 设置 GEOIP / GEOSITE / ASN 数据 URL、触发更新并查看状态。改 facade API 属于红线，须维护者批准。
+- **推荐**：新增 `set_geo_data_sources(GeoDataSources)`、`refresh_geo_data() -> GeoDataStatus`、`get_geo_data_status() -> GeoDataStatus`（控制面，类型在 UniFFI + FRB 子集内）。下载结果缓存在控制面目录，编译时展开，数据面零改动。
+- **状态**：已决（见页尾"已决"）
+
+### Q14 复杂规则的基准预算（M4.6）
+- **阻塞**：不阻塞；只影响 M4.6 门禁是否有独立阈值。
+- **背景**：ADR-0012 引入 `COMPLEX` 段后，`arule_bench` 需要带复杂规则运行。`budgets.toml` 受保护，agent 不能改。
+- **推荐**：维护者新增 `arule_bench_complex_rule_count = 500`，并继续用 `arule_lookup_p99_ns_max` 作为延迟上限。未新增前，bench 里把 500 写死在门禁参数中。
+- **状态**：待决
+
 ---
 
 ## 已决
@@ -60,3 +79,4 @@
 - **Q4（2026-12-16）**：维护者确认直接采用 `SPEC §5.3.4` 提议的 Smart Router 参数默认值（30s 探测周期、无流量 5min/锁屏/低电量暂停主动探测、RTT 100–1000ms、抖动 200ms、样本 < 3 时 `S_succ = 0.5`、未配置场景探测时按比例重分配 `S_target` 权重、1.5s 连接超时、连续 2 周期领先 ≥ 12 分或连续 3 次真实连接失败即时切换）。
 - **Q11（2026-12-16）**：维护者确认最低系统版本保留 iOS 16.0，Control Center 控件通过 `@available(iOS 18.0, *)` 在 iOS 18+ 上渐进提供。
 - **Q5（2026-12-16）**：维护者批准在 Rust 控制面（`aether-facade` `control-plane` 特性，纯 Rust `tokio-rustls` 轻量 HTTP/1.1 GET）拉取订阅 URL，默认 User-Agent 为 `BombX/1.0 ClashMeta/1.18`，解析 `Subscription-Userinfo` 流量/到期头（见 `docs/plans/M3.5.md`）。
+- **Q1、Q12、Q13（2026-12-17）**：维护者回复"按推荐来"。Q1 选 (a)：用户在设置里填写 GEOIP / GEOSITE / ASN 数据 URL，由控制面下载，默认留空、不内置任何数据；Q12 选 `regex-lite`，条数与长度上限进 `aether_engine::limits`；Q13 接受新增 `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`。同时接受 ADR-0012（`rules.arule` v2）与 ADR-0013（HTTP/2 共享连接池）。结论见 `docs/plans/M4.6.md`、`docs/plans/M4.7.md`。
