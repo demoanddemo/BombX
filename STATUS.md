@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Phase S1 (Shadowrocket Parity: 4-Tab Config/Wi-Fi Upload/Modules) complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 11)** to TestFlight
-- **Task**: Completed Phase S1: added SQLite `modules` table (`#!name=`/`#!desc=` + `[Rule]` override merge), pure-Rust LAN Wi-Fi Upload HTTP server (`crates/aether-facade/src/wifi_upload.rs`), local config file manager (`list_config_files`, `activate_config_file`, `get_config_raw_content`, `reset_default_config`), UniFFI/FRB bindings + `FACADE_INDEX.md`, and Shadowrocket-style 4-Tab SwiftUI (`首页`/`配置`/`数据`/`设置` with `ConfigTabView`, `WifiUploadSubView`, `ModulesSubView`, `RuleTesterSubView`, `SettingsTabView`)
+- **Milestone**: **Phase S1–S3 (Full Shadowrocket Parity) complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 13)** to TestFlight
+- **Task**: Completed Phase S2 (`DataTabView`, batch node import/export/delete, proxy/DNS logs, iCloud E2EE backup, stats) & Phase S3 (`TCP` vs `HTTP 204 URL-Test` probe mode, native iOS `NEOnDemandRule` On Demand connect, App Group synced `PacketTunnelProvider` IPv6/MTU/exclude `0.0.0.0/31`/include `10.7.0.1/32` route flags, `refresh_all_subscriptions`, full Shadowrocket `SettingsTabView`)
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Phase S2–S3; all workspace & data-plane tests PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Phase S1; `aether-facade` `s1_modules_config_wifi` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M4.5 T1–T4; `aether-engine` `m45_inbound_rewrite` PASS; `aether-facade` `m45_local_proxy_rewrite` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M4 T1–T4; `aether-engine` `phase2_protocols` PASS; `aether-facade` `m4_e2ee_sync` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -26,8 +27,8 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Verify **BombX 1.0.0 (Build 11)** on TestFlight (4-Tab UI, Wi-Fi Upload `http://<LAN_IP>:8080/`, Local Config Files, Modules `#!name=`/`#!desc=`, Rule Tester).
-- Next: **Phase S2 (Build 12)** — Shadowrocket「数据」页完整化 (batch export/import/delete nodes, proxy/DNS log split, iCloud/Files E2EE export/import, traffic stats) -> **Phase S3 (Build 13)** — Shadowrocket「设置」页完整化 (TCP vs HTTP 204 latency probe mode, iOS `NEOnDemandRule` On Demand connect, IPv6/UDP/exclude-route toggles, clipboard auto-detect, update-all & reset).
+- Verify **BombX 1.0.0 (Build 13)** on TestFlight (all 9 Shadowrocket reference screens implemented across `首页` / `配置` / `数据` / `设置`, plus all 10 protocols, E2EE sync, LAN HTTP/SOCKS5 inbound, and URL Rewrite).
+- Optional next steps: M5 desktop/Android Flutter UI, or App Store Connect release submission.
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
@@ -41,6 +42,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Completed Phase S2–S3 (Shadowrocket Data & Settings full parity): batch node import/export/delete, proxy/DNS log split, iCloud E2EE backup, TCP vs HTTP 204 URL-Test probe, native iOS `NEOnDemandRule`, IPv6/MTU/route flags in `PacketTunnelProvider`, `refresh_all_subscriptions`, and complete `SettingsTabView`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed Phase S1 (Shadowrocket Config/Wi-Fi Upload/Modules/4-Tab UI): SQLite `modules`, LAN Wi-Fi Upload HTTP server, local config manager & default.conf reset, UniFFI/FRB/SwiftUI 4-Tab redesign; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed M4.5 (Phase D — ADR-0010) T1–T4 (opt-in local mixed HTTP/SOCKS5 inbound proxy with `allow_lan`, linear-wildcard URL & Header Rewrite engine, SQLite `rewrite_rules`, `inbound.conf` atomic publish, UniFFI/FRB/SwiftUI LAN Proxy & Rewrite UI); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed M4 (Phase C) T1–T4 (VMess AEAD, TUIC v5, AnyTLS, SOCKS5 TCP/UDP, HTTP CONNECT outbounds -> 10/10 protocols active; PBKDF2 + XChaCha20-Poly1305 E2EE backup/sync across storage/facade/UniFFI/FRB/SwiftUI); `baseline.sh` 11/11 PASS (exit 0).

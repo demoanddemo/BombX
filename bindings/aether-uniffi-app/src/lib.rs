@@ -1144,6 +1144,18 @@ impl ControlPlaneFacade {
     pub fn delete_all_nodes(&self) -> Result<(), AetherError> {
         self.inner.delete_all_nodes().map_err(Into::into)
     }
+
+    pub fn get_probe_method(&self) -> Result<String, AetherError> {
+        self.inner.get_probe_method().map_err(Into::into)
+    }
+
+    pub fn set_probe_method(&self, method: String) -> Result<(), AetherError> {
+        self.inner.set_probe_method(method).map_err(Into::into)
+    }
+
+    pub fn refresh_all_subscriptions(&self) -> Result<u32, AetherError> {
+        self.inner.refresh_all_subscriptions().map_err(Into::into)
+    }
 }
 
 #[cfg(test)]

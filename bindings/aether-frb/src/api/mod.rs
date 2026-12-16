@@ -280,6 +280,18 @@ impl FrbControlPlane {
     pub fn delete_all_nodes(&self) -> Result<(), AetherError> {
         self.inner.delete_all_nodes()
     }
+
+    pub fn get_probe_method(&self) -> Result<String, AetherError> {
+        self.inner.get_probe_method()
+    }
+
+    pub fn set_probe_method(&self, method: String) -> Result<(), AetherError> {
+        self.inner.set_probe_method(method)
+    }
+
+    pub fn refresh_all_subscriptions(&self) -> Result<u32, AetherError> {
+        self.inner.refresh_all_subscriptions()
+    }
 }
 
 /// Adapter that converts [`TelemetrySink`] callbacks into [`TelemetryEvent`]s.

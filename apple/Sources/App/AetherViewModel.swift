@@ -37,6 +37,7 @@ final class AetherViewModel: ObservableObject {
     @Published var configFiles: [ConfigFileView] = []
     @Published var modules: [ModuleView] = []
     @Published var wifiUploadUrl: String? = nil
+    @Published var probeMethod: String = "tcp"
     @Published var recentConnections: [ConnectionSummary] = []
     @Published var latestTick: TrafficTick? = nil
     @Published var downloadHistory: [UInt64] = []
@@ -104,6 +105,7 @@ final class AetherViewModel: ObservableObject {
             self.rewriteRules = try facade.listRewriteRules()
             self.configFiles = try facade.listConfigFiles()
             self.modules = try facade.listModules()
+            self.probeMethod = try facade.getProbeMethod()
             if self.activeProfileId == nil {
                 self.activeProfileId = self.subscriptions.first?.profileId
             }
@@ -616,6 +618,89 @@ final class AetherViewModel: ObservableObject {
         } catch {
             self.lastError = describeError(error)
         }
+    }
+
+    func setProbeMethod(_ method: String) {
+        guard let facade else { return }
+        do {
+            try facade.setProbeMethod(method: method)
+            self.probeMethod = method
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func refreshAllSubscriptions() {
+        guard let facade else { return }
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.refreshAllSubscriptions()
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let count):
+                    self.backupMessage = "已更新 \(count) 个远程订阅"
+                    self.lastError = nil
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func applyOnDemandRules(enabled: Bool, wifi: Bool, cellular: Bool, excludedSsidsRaw: String) {
+        Task {
+            await loadTunnelManager()
+            guard let mgr = tunnelManager else { return }
+            var rules: [NEOnDemandRule] = []
+            let ssids = excludedSsidsRaw
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !ssids.isEmpty {
+                let disconnectRule = NEOnDemandRuleDisconnect()
+                disconnectRule.interfaceTypeMatch = .wiFi
+                disconnectRule.ssidMatch = ssids
+                rules.append(disconnectRule)
+            }
+            if wifi && cellular {
+                let connectAll = NEOnDemandRuleConnect()
+                connectAll.interfaceTypeMatch = .any
+                rules.append(connectAll)
+            } else {
+                if wifi {
+                    let r = NEOnDemandRuleConnect()
+                    r.interfaceTypeMatch = .wiFi
+                    rules.append(r)
+                }
+                if cellular {
+                    let r = NEOnDemandRuleConnect()
+                    r.interfaceTypeMatch = .cellular
+                    rules.append(r)
+                }
+            }
+            mgr.onDemandRules = rules
+            mgr.isOnDemandEnabled = enabled && !rules.isEmpty
+            do {
+                try await mgr.saveToPreferences()
+                self.backupMessage = mgr.isOnDemandEnabled ? "按需求连接已启用" : "按需求连接已关闭"
+                self.lastError = nil
+            } catch {
+                self.lastError = describeError(error)
+            }
+        }
+    }
+
+    func resetAllData() {
+        deleteAllNodes()
+        resetDefaultConfig()
+        self.backupMessage = "已重置为默认配置"
     }
 
     func toggleTunnel() {

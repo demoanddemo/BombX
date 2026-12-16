@@ -3201,6 +3201,42 @@ mod control_plane_impl {
         Ok(())
     }
 
+    pub fn get_probe_method(state: &ControlPlaneState) -> Result<String, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok("tcp".to_string());
+        };
+        Ok(store
+            .get_setting("probe_method")
+            .map_err(map_storage_err)?
+            .unwrap_or_else(|| "tcp".to_string()))
+    }
+
+    pub fn set_probe_method(
+        state: &ControlPlaneState,
+        shared_dir: &str,
+        method: &str,
+    ) -> Result<(), AetherError> {
+        let norm = match method.trim().to_ascii_lowercase().as_str() {
+            "http204" | "url-test" | "connect" => "http204",
+            _ => "tcp",
+        };
+        if let Some(store) = &state.storage {
+            store
+                .set_setting("probe_method", norm)
+                .map_err(map_storage_err)?;
+        }
+        let state_dir = Path::new(shared_dir).join("state");
+        std::fs::create_dir_all(&state_dir).map_err(map_io_err)?;
+        let tmp = state_dir.join("probe.conf.tmp");
+        let dst = state_dir.join("probe.conf");
+        write_and_sync(&tmp, format!("method={norm}\n").as_bytes())?;
+        if dst.exists() {
+            let _ = std::fs::remove_file(&dst);
+        }
+        std::fs::rename(&tmp, &dst).map_err(map_io_err)?;
+        Ok(())
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -4110,6 +4146,56 @@ impl ControlPlaneFacade {
         })?;
         control_plane_impl::delete_all_nodes(&mut guard, &self.shared_dir, &self.ipc_endpoint)
     }
+
+    /// Returns the configured latency test method (`"tcp"` or `"http204"`).
+    pub fn get_probe_method(&self) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_probe_method(&guard)
+    }
+
+    /// Sets the latency test method (`"tcp"` or `"http204"`) and publishes it to `shared/state/probe.conf`.
+    pub fn set_probe_method(&self, method: String) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_probe_method(&guard, &self.shared_dir, &method)
+    }
+
+    /// Refreshes all saved subscriptions that have a remote `source_url`.
+    /// Returns the number of subscriptions successfully refreshed.
+    pub fn refresh_all_subscriptions(&self) -> Result<u32, AetherError> {
+        let ids: Vec<String> = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            control_plane_impl::list_subscriptions(&guard)
+                .into_iter()
+                .filter(|s| s.source_url.is_some())
+                .map(|s| s.profile_id)
+                .collect()
+        };
+        let mut ok_count: u32 = 0;
+        for id in ids {
+            if self.refresh_subscription(id).is_ok() {
+                ok_count = ok_count.saturating_add(1);
+            }
+        }
+        Ok(ok_count)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4167,6 +4253,20 @@ mod data_plane_impl {
                         let Some(loaded) = self.generations.current() else {
                             return Ok(IpcResponse::HealthSnapshot { nodes: Vec::new() });
                         };
+                        let use_http204 = std::fs::read_to_string(
+                            self.shared_dir.join("state").join("probe.conf"),
+                        )
+                        .map(|s| s.contains("method=http204"))
+                        .unwrap_or(false);
+                        let registry = if use_http204 {
+                            Some(std::sync::Arc::new(
+                                aether_engine::OutboundRegistry::from_runtime_profile(
+                                    &loaded.profile,
+                                ),
+                            ))
+                        } else {
+                            None
+                        };
                         let mut join_set = tokio::task::JoinSet::new();
                         for node in &loaded.profile.nodes {
                             let id = node.id.clone();
@@ -4179,46 +4279,71 @@ mod data_plane_impl {
                                     node.port,
                                 ),
                             };
+                            let ob_opt = registry.as_ref().and_then(|r| r.get(&id));
                             join_set.spawn(async move {
                                 let start = std::time::Instant::now();
-                                let res = tokio::time::timeout(
-                                    std::time::Duration::from_millis(1500),
-                                    <aether_engine::DirectOutbound as aether_engine::Outbound>::dial_tcp(
-                                        &aether_engine::DirectOutbound,
-                                        &target,
-                                        None,
-                                    ),
-                                )
-                                .await;
-                                match res {
-                                    Ok(Ok(_stream)) => {
-                                        let ms = u32::try_from(start.elapsed().as_millis())
-                                            .unwrap_or(u32::MAX)
-                                            .max(1);
-                                        let score = if ms < 100 {
-                                            100
-                                        } else if ms < 250 {
-                                            85
-                                        } else if ms < 500 {
-                                            65
-                                        } else if ms < 1000 {
-                                            40
-                                        } else {
-                                            20
-                                        };
-                                        aether_ipc::NodeHealthSnapshot {
-                                            node_id: id,
-                                            score,
-                                            rtt_ms: Some(ms),
-                                            success_ratio_permille: 1000,
-                                        }
+                                let ok = if let Some(ob) = ob_opt {
+                                    let url_target = aether_engine::TargetAddr::Domain(
+                                        "www.gstatic.com".to_string(),
+                                        80,
+                                    );
+                                    tokio::time::timeout(
+                                        std::time::Duration::from_millis(2500),
+                                        async {
+                                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                                            let mut s = ob.dial_tcp(&url_target, None).await.ok()?;
+                                            s.write_all(b"GET /generate_204 HTTP/1.1\r\nHost: www.gstatic.com\r\nConnection: close\r\n\r\n")
+                                                .await
+                                                .ok()?;
+                                            let mut b = [0u8; 32];
+                                            let n = s.read(&mut b).await.ok()?;
+                                            if n > 0 { Some(()) } else { None }
+                                        },
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .is_some()
+                                } else {
+                                    tokio::time::timeout(
+                                        std::time::Duration::from_millis(1500),
+                                        <aether_engine::DirectOutbound as aether_engine::Outbound>::dial_tcp(
+                                            &aether_engine::DirectOutbound,
+                                            &target,
+                                            None,
+                                        ),
+                                    )
+                                    .await
+                                    .is_ok_and(|r| r.is_ok())
+                                };
+                                if ok {
+                                    let ms = u32::try_from(start.elapsed().as_millis())
+                                        .unwrap_or(u32::MAX)
+                                        .max(1);
+                                    let score = if ms < 100 {
+                                        100
+                                    } else if ms < 250 {
+                                        85
+                                    } else if ms < 500 {
+                                        65
+                                    } else if ms < 1000 {
+                                        40
+                                    } else {
+                                        20
+                                    };
+                                    aether_ipc::NodeHealthSnapshot {
+                                        node_id: id,
+                                        score,
+                                        rtt_ms: Some(ms),
+                                        success_ratio_permille: 1000,
                                     }
-                                    _ => aether_ipc::NodeHealthSnapshot {
+                                } else {
+                                    aether_ipc::NodeHealthSnapshot {
                                         node_id: id,
                                         score: 0,
                                         rtt_ms: None,
                                         success_ratio_permille: 0,
-                                    },
+                                    }
                                 }
                             });
                         }

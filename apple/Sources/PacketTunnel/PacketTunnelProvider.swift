@@ -26,14 +26,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let greeting = helloFacade()
         logger.info("BombX PacketTunnel starting: \(greeting, privacy: .public)")
 
+        let sharedDefaults = UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier)
+        let customMtu = sharedDefaults?.integer(forKey: "tunnel_mtu") ?? 0
         let isCellular = defaultPath?.isExpensive ?? false
-        let mtu: NSNumber = isCellular ? 1400 : 1500
+        let mtu: NSNumber = customMtu >= 1280 ? NSNumber(value: customMtu) : (isCellular ? 1400 : 1500)
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "172.19.0.2")
         settings.mtu = mtu
         let ipv4 = NEIPv4Settings(addresses: ["172.19.0.1"], subnetMasks: ["255.255.255.252"])
-        ipv4.includedRoutes = [NEIPv4Route.default()]
+        var includedRoutes: [NEIPv4Route] = [NEIPv4Route.default()]
+        if sharedDefaults?.bool(forKey: "tunnel_include_10_7_0_1_32") == true {
+            includedRoutes.append(NEIPv4Route(destinationAddress: "10.7.0.1", subnetMask: "255.255.255.255"))
+        }
+        ipv4.includedRoutes = includedRoutes
+        if sharedDefaults?.bool(forKey: "tunnel_exclude_0_0_0_0_31") == true {
+            ipv4.excludedRoutes = [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254")]
+        }
         settings.ipv4Settings = ipv4
+        if sharedDefaults?.bool(forKey: "tunnel_ipv6_enabled") == true {
+            let ipv6 = NEIPv6Settings(addresses: ["fd00::1"], networkPrefixLengths: [120])
+            ipv6.includedRoutes = [NEIPv6Route.default()]
+            settings.ipv6Settings = ipv6
+        }
         let dns = NEDNSSettings(servers: ["172.19.0.2"])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
