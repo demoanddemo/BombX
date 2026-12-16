@@ -435,6 +435,24 @@ mod control_plane_impl {
         max_gen
     }
 
+    fn ensure_default_group(profile: &mut ProfileIR) {
+        if profile.groups.is_empty() && !profile.nodes.is_empty() {
+            let members = profile
+                .nodes
+                .iter()
+                .map(|n| GroupMember::Node(n.id.clone()))
+                .collect();
+            profile.groups.push(aether_ir::IrGroup {
+                id: "Proxy".to_string(),
+                name: "Proxy".to_string(),
+                strategy: RtGroupStrategy::Manual,
+                members,
+                test_url: None,
+                interval_secs: None,
+            });
+        }
+    }
+
     pub fn hydrate_from_storage(
         state: &mut ControlPlaneState,
         shared_dir: &str,
@@ -463,6 +481,7 @@ mod control_plane_impl {
                 && let Ok(mut outcome) = parse_subscription(&sub.raw_content)
             {
                 outcome.profile.profile_id = sub.profile_id.clone();
+                ensure_default_group(&mut outcome.profile);
                 node_count = outcome.profile.nodes.len() as u32;
                 state
                     .profiles
@@ -517,6 +536,7 @@ mod control_plane_impl {
         state.next_profile_seq = state.next_profile_seq.saturating_add(1);
         let profile_id = format!("profile-{}", state.next_profile_seq);
         outcome.profile.profile_id = profile_id.clone();
+        ensure_default_group(&mut outcome.profile);
 
         let updated_at_ms = now_ms();
         let name = source_url
@@ -668,11 +688,18 @@ mod control_plane_impl {
                         GroupMember::BuiltIn(b) => builtin_name(*b).to_string(),
                     })
                     .collect();
+                let active_node_id = state
+                    .selections
+                    .get(&g.id)
+                    .or_else(|| state.selections.get(&g.name))
+                    .filter(|sel| member_ids.iter().any(|m| m == *sel))
+                    .cloned()
+                    .or_else(|| member_ids.first().cloned());
                 GroupView {
                     id: g.id.clone(),
                     name: g.name.clone(),
                     strategy: map_strategy(g.strategy),
-                    active_node_id: member_ids.first().cloned(),
+                    active_node_id,
                     member_ids,
                     health_score: 0,
                 }
@@ -1410,6 +1437,7 @@ mod control_plane_impl {
             }
         };
         outcome.profile.profile_id = profile_id.clone();
+        ensure_default_group(&mut outcome.profile);
 
         let resolved_name = name_override
             .map(str::trim)
@@ -2109,7 +2137,7 @@ mod data_plane_impl {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use aether_engine::tun::{TunTcpStack, UdpNatTable};
+    use aether_engine::tun::{TunPumpHandle, TunTcpStack, UdpNatTable};
     use aether_engine::{GenerationStore, SelectionStore};
     use aether_ipc::server::{HandlerFuture, IpcHandler, TelemetryHub};
     use aether_ipc::{IpcErrorCode, IpcEvent, IpcRequest, IpcResponse, PressureLevel};
@@ -2163,8 +2191,9 @@ mod data_plane_impl {
         pub generations: Arc<GenerationStore>,
         pub selections: Arc<SelectionStore>,
         pub telemetry_hub: Arc<TelemetryHub>,
-        pub tcp_stack: Mutex<TunTcpStack>,
+        pub tcp_stack: Arc<Mutex<TunTcpStack>>,
         pub udp_nat: Mutex<UdpNatTable<u64>>,
+        pub pump_handle: Mutex<TunPumpHandle>,
         pub shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
         pub _runtime: tokio::runtime::Runtime,
     }
@@ -2253,6 +2282,18 @@ impl DataPlaneFacade {
             let _ = aether_ipc::server::run_server(ep_clone, handler, hub_clone, shutdown_rx).await;
         });
 
+        let tcp_stack = std::sync::Arc::new(std::sync::Mutex::new(
+            aether_engine::tun::TunTcpStack::new(1500, false),
+        ));
+        let pump_handle = aether_engine::tun::spawn_tun_fd_pump(
+            tun_fd,
+            runtime.handle(),
+            std::sync::Arc::clone(&tcp_stack),
+            std::sync::Arc::clone(&generations),
+            std::sync::Arc::clone(&selections),
+            std::sync::Arc::clone(&telemetry_hub),
+        );
+
         Ok(Self {
             shared_dir,
             ipc_endpoint,
@@ -2260,8 +2301,9 @@ impl DataPlaneFacade {
                 generations,
                 selections,
                 telemetry_hub,
-                tcp_stack: std::sync::Mutex::new(aether_engine::tun::TunTcpStack::new(1500, false)),
+                tcp_stack,
                 udp_nat: std::sync::Mutex::new(aether_engine::tun::UdpNatTable::new()),
+                pump_handle: std::sync::Mutex::new(pump_handle),
                 shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
                 _runtime: runtime,
             },
@@ -2311,6 +2353,9 @@ impl DataPlaneFacade {
     }
 
     pub fn stop(&self) -> Result<(), AetherError> {
+        if let Ok(mut pump) = self.inner.pump_handle.lock() {
+            pump.stop();
+        }
         if let Ok(mut guard) = self.inner.shutdown_tx.lock()
             && let Some(tx) = guard.take()
         {

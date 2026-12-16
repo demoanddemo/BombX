@@ -47,7 +47,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
 
-            let sharedDir = containerURL.appendingPathComponent("shared").path
+            let sharedDirURL = containerURL.appendingPathComponent("shared", isDirectory: true)
+            try? FileManager.default.createDirectory(at: sharedDirURL, withIntermediateDirectories: true)
+            let sharedDir = sharedDirURL.path
             let ipcEndpoint = containerURL.appendingPathComponent("ipc.sock").path
             let tunFd = UtunFileDescriptor.find() ?? 0
 

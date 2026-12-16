@@ -4,8 +4,8 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **M3.5 (Phase A) complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 2)** to TestFlight
-- **Task**: Completed M3.5 T1–T4: extended `aether-storage` schema (`subscriptions` metadata/`Subscription-Userinfo` + `settings`), added pure-Rust `tokio-rustls` URL subscription fetcher (`crates/aether-facade/src/sub_fetch.rs`), wired `add_subscription_url` / `refresh_subscription` / `list_subscriptions` / `delete_subscription` / `set_routing_mode` / `get_routing_mode` / `probe_all_nodes` / `add_manual_node` across `aether-facade`, `aether-uniffi-app`, `aether-frb`, and `docs/generated/FACADE_INDEX.md`, and upgraded SwiftUI Track 1 (`HomeDashboardView`, `AetherViewModel`, `QRCodeScannerView`, `apple/project.yml` camera permission)
+- **Milestone**: **M3.5 (Phase A) + Real iOS TUN Packet Pump complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 4)** to TestFlight
+- **Task**: Fixed real-device issues reported on iPhone Build 3: (1) wired clickable node selection + `list_groups` active selection + default `"Proxy"` group synthesis, (2) aligned App Group `shared/` path between Main App and PacketTunnel, (3) implemented real end-to-end TUN packet pump (`crates/aether-engine/src/tun/pump.rs` with Darwin 4-byte `utun` framing, Fake-IP/split DNS, `smoltcp` TCP relay, UDP forwarding, `RuleMatcher` + `SelectionStore` + `OutboundRegistry` + live `TelemetryHub` ticks/connections) and wired it into `DataPlaneFacade::start_with_tun_fd`
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
@@ -37,6 +37,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Real-device Build 3 feedback fixed (`b71b110` + Build 4): fixed `shared/gen-*` monotonic generation scan on restart, aligned App Group `shared/` path, made Nodes list tap-to-select with persisted active checkmark, implemented real `utun` TUN packet pump (`crates/aether-engine/src/tun/pump.rs` Fake-IP DNS + `smoltcp` TCP + UDP + `OutboundRegistry` + `TelemetryHub`) in `DataPlaneFacade`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Owner approved M3.5 & ADR-0010 (Q5 resolved); completed M3.5 T1–T4 (SQLite subscription metadata/`Subscription-Userinfo`/`settings`, pure-Rust `tokio-rustls` URL fetcher, `RoutingMode` Rule/Global/Direct, concurrent TCP `probe_all_nodes`, `add_manual_node`, UniFFI+FRB bindings, SwiftUI URL/QR/Node/Mode dashboard); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Owner approved M3 & resolved Q4/Q11; completed M3 T1–T5 (`SmartRouter` SPEC §5.3.4 + deterministic failover test, `aether-storage` bundled SQLite + `LogRedactor`, full `ControlPlaneFacade` wiring + `m3_inspector_e2e` < 500ms budget, SwiftUI Track 1 & Track 2 thin shell + Live Activity / iOS 18 Control Center intent); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Committed & pushed M2e (`03b994a`); drafted `docs/plans/M3.md` and `docs/plans/M3/gate_proposal.sh` (Smart Router + `aether-storage` + SwiftUI Track 1 & Track 2); stopped for owner review & Q4 confirmation per AGENTS.md §4.2.

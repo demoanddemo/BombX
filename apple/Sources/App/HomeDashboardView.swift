@@ -178,24 +178,34 @@ struct HomeDashboardView: View {
                     }
                 }
 
-                // Nodes list with batch latency probe & sort
+                // Nodes list with tap-to-select, batch latency probe & sort
                 if !vm.nodes.isEmpty {
                     Section {
                         ForEach(displayedNodes, id: \.id) { node in
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(node.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                    Text("\(node.`protocol`) • \(node.server):\(node.port)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                            let isSelected = vm.activeNodeId == node.id
+                            Button {
+                                vm.selectNode(groupId: vm.defaultGroupId, nodeId: node.id)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.4))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(node.name)
+                                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text("\(node.`protocol`) • \(node.server):\(node.port)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    RttBadge(rttMs: node.rttMs)
                                 }
-                                Spacer()
-                                RttBadge(rttMs: node.rttMs)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, 2)
                             }
-                            .padding(.vertical, 2)
+                            .buttonStyle(.plain)
                         }
                     } header: {
                         HStack(spacing: 12) {

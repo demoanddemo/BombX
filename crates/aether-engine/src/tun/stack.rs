@@ -242,6 +242,36 @@ impl TunTcpStack {
         sock.send_slice(data).unwrap_or(0)
     }
 
+    /// Returns whether the socket currently has readable bytes buffered.
+    #[must_use]
+    pub fn can_recv(&self, handle: SocketHandle) -> bool {
+        self.sockets.get::<TcpSocket<'static>>(handle).can_recv()
+    }
+
+    /// Returns whether the socket can accept more outbound bytes.
+    #[must_use]
+    pub fn can_send(&self, handle: SocketHandle) -> bool {
+        self.sockets.get::<TcpSocket<'static>>(handle).can_send()
+    }
+
+    /// Returns whether the peer may still send data (not yet FIN/Closed).
+    #[must_use]
+    pub fn may_recv(&self, handle: SocketHandle) -> bool {
+        self.sockets.get::<TcpSocket<'static>>(handle).may_recv()
+    }
+
+    /// Initiates a graceful TCP close on `handle`.
+    pub fn close_tcp(&mut self, handle: SocketHandle) {
+        self.sockets.get_mut::<TcpSocket<'static>>(handle).close();
+    }
+
+    /// Returns whether the TCP socket has reached `Closed` state.
+    #[must_use]
+    pub fn is_closed(&self, handle: SocketHandle) -> bool {
+        self.sockets.get::<TcpSocket<'static>>(handle).state()
+            == smoltcp::socket::tcp::State::Closed
+    }
+
     /// Removes closed sockets to reclaim memory promptly.
     pub fn prune_closed(&mut self) -> usize {
         let closed_keys: Vec<(SocketAddr, SocketAddr)> = self

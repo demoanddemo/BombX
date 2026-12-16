@@ -1,0 +1,841 @@
+//! End-to-end TUN packet pump: reads raw IP packets from the OS TUN / `utun` fd,
+//! handles Fake-IP / split DNS (`dst_port == 53`), drives `smoltcp` `TunTcpStack`
+//! for TCP flows, relays UDP via `UdpNatTable`, routes every flow through
+//! `RuleMatcher` + `SelectionStore` + `OutboundRegistry`, and emits aggregated
+//! `TrafficTick` + `ConnectionBatch` events to `TelemetryHub`.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use aether_ipc::server::TelemetryHub;
+use aether_ipc::{IpcConnectionSummary, IpcEvent};
+use aether_rules::{Action, MatchDecision};
+use aether_runtime::{BuiltInTarget, GroupMember, RuntimeDnsConfig};
+use smoltcp::iface::SocketHandle;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::dns::{DnsEngine, DnsHandleOutcome, is_fake_ip};
+use crate::generation::{GenerationStore, LoadedGeneration, SelectionStore};
+use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
+use crate::tun::packet::{
+    IP_PROTO_TCP, IP_PROTO_UDP, build_ipv4_udp_packet, parse_ip_meta, parse_udp_datagram,
+};
+use crate::tun::stack::TunTcpStack;
+
+const DEFAULT_DNS_SERVERS: &[&str] = &["223.5.5.5:53", "1.1.1.1:53", "8.8.8.8:53"];
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const TCP_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const FLOW_CHANNEL_CAP: usize = 64;
+#[cfg(unix)]
+const TUN_CHANNEL_CAP: usize = 256;
+
+/// Handle returned by [`spawn_tun_fd_pump`] to gracefully stop the pump.
+pub struct TunPumpHandle {
+    stop_tx: Option<oneshot::Sender<()>>,
+}
+
+impl TunPumpHandle {
+    pub fn stop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+struct ActiveTcpRelay {
+    to_remote_tx: Option<mpsc::Sender<Vec<u8>>>,
+    from_remote_rx: mpsc::Receiver<Vec<u8>>,
+    pending_tx: Vec<u8>,
+    pending_offset: usize,
+    remote_closed: bool,
+    upload_bytes: Arc<AtomicU64>,
+    download_bytes: Arc<AtomicU64>,
+}
+
+struct CachedRegistry {
+    generation: u64,
+    registry: Arc<OutboundRegistry>,
+}
+
+enum RouteDecision {
+    Reject {
+        rule_priority: Option<u32>,
+    },
+    Outbound {
+        outbound: Arc<dyn Outbound>,
+        chain: Vec<String>,
+        rule_priority: Option<u32>,
+    },
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn effective_dns_config(loaded: Option<&LoadedGeneration>) -> RuntimeDnsConfig {
+    let mut cfg = loaded
+        .map(|g| g.profile.dns.clone())
+        .unwrap_or_else(|| RuntimeDnsConfig {
+            fake_ip_enabled: true,
+            ..Default::default()
+        });
+    if cfg.direct_servers.is_empty() {
+        cfg.direct_servers = DEFAULT_DNS_SERVERS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
+    if cfg.proxy_servers.is_empty() {
+        cfg.proxy_servers = vec!["1.1.1.1:53".to_string(), "8.8.8.8:53".to_string()];
+    }
+    cfg
+}
+
+fn resolve_registry(
+    loaded: &LoadedGeneration,
+    cache: &mut Option<CachedRegistry>,
+) -> Arc<OutboundRegistry> {
+    if let Some(c) = cache.as_ref()
+        && c.generation == loaded.generation
+    {
+        return Arc::clone(&c.registry);
+    }
+    let reg = Arc::new(OutboundRegistry::from_runtime_profile(&loaded.profile));
+    *cache = Some(CachedRegistry {
+        generation: loaded.generation,
+        registry: Arc::clone(&reg),
+    });
+    reg
+}
+
+fn pick_group_outbound(
+    loaded: &LoadedGeneration,
+    selections: &SelectionStore,
+    registry: &OutboundRegistry,
+    group_idx: u32,
+) -> (Arc<dyn Outbound>, Vec<String>) {
+    let Some(group) = loaded.profile.groups.get(group_idx as usize) else {
+        return (Arc::new(DirectOutbound), vec!["DIRECT".to_string()]);
+    };
+
+    let selected_id = selections.selected(&group.id).or_else(|| {
+        selections.selected(&group.name).or_else(|| {
+            group.members.iter().find_map(|m| match m {
+                GroupMember::Node(id) => Some(id.clone()),
+                GroupMember::Group(id) => Some(id.clone()),
+                GroupMember::BuiltIn(BuiltInTarget::Direct) => Some("DIRECT".to_string()),
+                _ => None,
+            })
+        })
+    });
+
+    if let Some(node_id) = selected_id {
+        if node_id.eq_ignore_ascii_case("DIRECT") {
+            return (Arc::new(DirectOutbound), vec!["DIRECT".to_string()]);
+        }
+        if let Some(ob) = registry.get(&node_id) {
+            return (ob, vec![group.name.clone(), node_id]);
+        }
+        // Fallback: try matching by node name if selection stored display name.
+        if let Some(node) = loaded.profile.nodes.iter().find(|n| n.name == node_id)
+            && let Some(ob) = registry.get(&node.id)
+        {
+            return (ob, vec![group.name.clone(), node.name.clone()]);
+        }
+    }
+
+    // Fallback to first usable node in the profile, or Direct if none exist.
+    for node in &loaded.profile.nodes {
+        if let Some(ob) = registry.get(&node.id) {
+            return (ob, vec![group.name.clone(), node.name.clone()]);
+        }
+    }
+    (Arc::new(DirectOutbound), vec!["DIRECT".to_string()])
+}
+
+fn decide_route(
+    generations: &GenerationStore,
+    selections: &SelectionStore,
+    registry_cache: &mut Option<CachedRegistry>,
+    host: Option<&str>,
+    dst_ip: IpAddr,
+) -> (u64, RouteDecision) {
+    let Some(loaded) = generations.current() else {
+        return (
+            0,
+            RouteDecision::Outbound {
+                outbound: Arc::new(DirectOutbound),
+                chain: vec!["DIRECT".to_string()],
+                rule_priority: None,
+            },
+        );
+    };
+
+    let ip_for_match = if is_fake_ip(dst_ip) {
+        None
+    } else {
+        Some(dst_ip)
+    };
+    let decision = loaded.matcher.decide(host, ip_for_match);
+    let hit = match decision {
+        MatchDecision::Decided(h) | MatchDecision::NeedResolve(h) => h,
+    };
+
+    let route = match hit.action {
+        Action::Reject | Action::RejectDrop => RouteDecision::Reject {
+            rule_priority: Some(hit.priority),
+        },
+        Action::Direct => RouteDecision::Outbound {
+            outbound: Arc::new(DirectOutbound),
+            chain: vec!["DIRECT".to_string()],
+            rule_priority: Some(hit.priority),
+        },
+        Action::ProxyGroup(group_idx) => {
+            let reg = resolve_registry(&loaded, registry_cache);
+            let (outbound, chain) = pick_group_outbound(&loaded, selections, &reg, group_idx);
+            RouteDecision::Outbound {
+                outbound,
+                chain,
+                rule_priority: Some(hit.priority),
+            }
+        }
+    };
+    (loaded.generation, route)
+}
+
+/// Runs the core async TUN packet pump over generic IP packet channels.
+///
+/// Works identically on iOS/macOS/Linux (bridged to a real TUN/utun fd by
+/// [`spawn_tun_fd_pump`]) and in cross-platform unit tests on Windows.
+pub async fn run_tun_pump(
+    mut rx_from_tun: mpsc::Receiver<Vec<u8>>,
+    tx_to_tun: mpsc::Sender<Vec<u8>>,
+    tcp_stack: Arc<Mutex<TunTcpStack>>,
+    generations: Arc<GenerationStore>,
+    selections: Arc<SelectionStore>,
+    telemetry_hub: Arc<TelemetryHub>,
+    mut stop_rx: oneshot::Receiver<()>,
+) {
+    let dns_engine = Arc::new(DnsEngine::new());
+    let mut registry_cache: Option<CachedRegistry> = None;
+    let mut relays: HashMap<SocketHandle, ActiveTcpRelay> = HashMap::new();
+    let total_up = Arc::new(AtomicU64::new(0));
+    let total_down = Arc::new(AtomicU64::new(0));
+    let mut prev_up: u64 = 0;
+    let mut prev_down: u64 = 0;
+    let mut next_conn_id: u64 = 1;
+
+    let start_instant = Instant::now();
+    let mut poll_tick = tokio::time::interval(TCP_POLL_INTERVAL);
+    poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut stats_tick = tokio::time::interval(Duration::from_secs(1));
+    stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut scratch = vec![0u8; 16 * 1024];
+
+    loop {
+        tokio::select! {
+            _ = &mut stop_rx => {
+                break;
+            }
+            maybe_pkt = rx_from_tun.recv() => {
+                let Some(pkt) = maybe_pkt else {
+                    break;
+                };
+                let Some(meta) = parse_ip_meta(&pkt) else {
+                    continue;
+                };
+
+                // 1. Handle UDP DNS packets (dst_port == 53)
+                if meta.proto == IP_PROTO_UDP
+                    && let Some((src_sa, dst_sa, payload)) = parse_udp_datagram(&pkt)
+                    && dst_sa.port() == 53
+                {
+                    if let (SocketAddr::V4(src_v4), SocketAddr::V4(dst_v4)) = (src_sa, dst_sa) {
+                        let loaded = generations.current();
+                        let dns_cfg = effective_dns_config(loaded.as_deref());
+                        let matcher = loaded.as_ref().map(|g| &g.matcher);
+                        if let Some(outcome) = dns_engine.classify_query(payload, matcher, &dns_cfg) {
+                            match outcome {
+                                DnsHandleOutcome::Synthetic(resp_wire) => {
+                                    if let Some(reply_pkt) = build_ipv4_udp_packet(dst_v4, src_v4, &resp_wire) {
+                                        let _ = tx_to_tun.try_send(reply_pkt);
+                                    }
+                                }
+                                DnsHandleOutcome::NeedsUpstream { use_proxy_dns, .. } => {
+                                    let dns_ref = Arc::clone(&dns_engine);
+                                    let tx_clone = tx_to_tun.clone();
+                                    let query_owned = payload.to_vec();
+                                    let servers = if use_proxy_dns {
+                                        dns_cfg.proxy_servers.clone()
+                                    } else {
+                                        dns_cfg.direct_servers.clone()
+                                    };
+                                    tokio::spawn(async move {
+                                        if let Ok(resp_wire) = dns_ref
+                                            .resolve_upstream(&query_owned, &servers, None)
+                                            .await
+                                            && let Some(reply_pkt) = build_ipv4_udp_packet(dst_v4, src_v4, &resp_wire)
+                                        {
+                                            let _ = tx_clone.send(reply_pkt).await;
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // 2. Handle TCP packets via smoltcp TunTcpStack
+                if meta.proto == IP_PROTO_TCP {
+                    let now_ms = start_instant.elapsed().as_millis() as i64;
+                    let (tx_pkts, accepted) = {
+                        let Ok(mut stack) = tcp_stack.lock() else { continue };
+                        let _ = stack.inject_packet(pkt);
+                        let pkts = stack.poll(now_ms);
+                        let mut flows = Vec::new();
+                        while let Some(flow) = stack.next_accepted() {
+                            flows.push(flow);
+                        }
+                        (pkts, flows)
+                    };
+
+                    for out_pkt in tx_pkts {
+                        let _ = tx_to_tun.try_send(out_pkt);
+                    }
+
+                    for flow in accepted {
+                        let domain = if is_fake_ip(flow.dst.ip()) {
+                            dns_engine.fake_ip.lookup_host(flow.dst.ip())
+                        } else {
+                            None
+                        };
+                        let host_display = domain
+                            .clone()
+                            .unwrap_or_else(|| flow.dst.ip().to_string());
+                        let target = match domain.clone() {
+                            Some(d) => TargetAddr::Domain(d, flow.dst.port()),
+                            None => TargetAddr::Ip(flow.dst),
+                        };
+                        let (gen_id, route) = decide_route(
+                            &generations,
+                            &selections,
+                            &mut registry_cache,
+                            domain.as_deref(),
+                            flow.dst.ip(),
+                        );
+
+                        let conn_id = next_conn_id;
+                        next_conn_id = next_conn_id.saturating_add(1);
+                        let started_at_ms = now_epoch_ms();
+
+                        match route {
+                            RouteDecision::Reject { rule_priority } => {
+                                if let Ok(mut stack) = tcp_stack.lock() {
+                                    stack.close_tcp(flow.handle);
+                                }
+                                if telemetry_hub.subscriber_count() > 0 {
+                                    telemetry_hub.publish(IpcEvent::ConnectionBatch {
+                                        generation: gen_id,
+                                        events: vec![IpcConnectionSummary {
+                                            conn_id,
+                                            started_at_ms,
+                                            host: host_display,
+                                            dst_ip: Some(flow.dst.ip().to_string()),
+                                            dst_port: flow.dst.port(),
+                                            is_udp: false,
+                                            dns_ms: 0,
+                                            handshake_ms: 0,
+                                            rule_priority,
+                                            outbound_chain: vec!["REJECT".to_string()],
+                                            upload_bytes: 0,
+                                            download_bytes: 0,
+                                            is_active: false,
+                                            error_reason: Some("rejected by rule".to_string()),
+                                        }],
+                                    });
+                                }
+                            }
+                            RouteDecision::Outbound {
+                                outbound,
+                                chain,
+                                rule_priority,
+                            } => {
+                                let (to_remote_tx, mut to_remote_rx) =
+                                    mpsc::channel::<Vec<u8>>(FLOW_CHANNEL_CAP);
+                                let (from_remote_tx, from_remote_rx) =
+                                    mpsc::channel::<Vec<u8>>(FLOW_CHANNEL_CAP);
+                                let conn_up = Arc::new(AtomicU64::new(0));
+                                let conn_down = Arc::new(AtomicU64::new(0));
+
+                                relays.insert(
+                                    flow.handle,
+                                    ActiveTcpRelay {
+                                        to_remote_tx: Some(to_remote_tx),
+                                        from_remote_rx,
+                                        pending_tx: Vec::new(),
+                                        pending_offset: 0,
+                                        remote_closed: false,
+                                        upload_bytes: Arc::clone(&conn_up),
+                                        download_bytes: Arc::clone(&conn_down),
+                                    },
+                                );
+
+                                let hub_clone = Arc::clone(&telemetry_hub);
+                                let total_up_clone = Arc::clone(&total_up);
+                                let total_down_clone = Arc::clone(&total_down);
+                                let dst_ip_str = flow.dst.ip().to_string();
+                                let dst_port = flow.dst.port();
+
+                                tokio::spawn(async move {
+                                    let dial_start = Instant::now();
+                                    let dial_res = tokio::time::timeout(
+                                        DIAL_TIMEOUT,
+                                        outbound.dial_tcp(&target, None),
+                                    )
+                                    .await;
+                                    let handshake_ms = u32::try_from(dial_start.elapsed().as_millis())
+                                        .unwrap_or(u32::MAX);
+
+                                    let mut stream = match dial_res {
+                                        Ok(Ok(s)) => s,
+                                        Ok(Err(e)) => {
+                                            if hub_clone.subscriber_count() > 0 {
+                                                hub_clone.publish(IpcEvent::ConnectionBatch {
+                                                    generation: gen_id,
+                                                    events: vec![IpcConnectionSummary {
+                                                        conn_id,
+                                                        started_at_ms,
+                                                        host: host_display,
+                                                        dst_ip: Some(dst_ip_str),
+                                                        dst_port,
+                                                        is_udp: false,
+                                                        dns_ms: 0,
+                                                        handshake_ms,
+                                                        rule_priority,
+                                                        outbound_chain: chain,
+                                                        upload_bytes: 0,
+                                                        download_bytes: 0,
+                                                        is_active: false,
+                                                        error_reason: Some(e.to_string()),
+                                                    }],
+                                                });
+                                            }
+                                            return;
+                                        }
+                                        Err(_) => {
+                                            if hub_clone.subscriber_count() > 0 {
+                                                hub_clone.publish(IpcEvent::ConnectionBatch {
+                                                    generation: gen_id,
+                                                    events: vec![IpcConnectionSummary {
+                                                        conn_id,
+                                                        started_at_ms,
+                                                        host: host_display,
+                                                        dst_ip: Some(dst_ip_str),
+                                                        dst_port,
+                                                        is_udp: false,
+                                                        dns_ms: 0,
+                                                        handshake_ms,
+                                                        rule_priority,
+                                                        outbound_chain: chain,
+                                                        upload_bytes: 0,
+                                                        download_bytes: 0,
+                                                        is_active: false,
+                                                        error_reason: Some("dial timed out".to_string()),
+                                                    }],
+                                                });
+                                            }
+                                            return;
+                                        }
+                                    };
+
+                                    if hub_clone.subscriber_count() > 0 {
+                                        hub_clone.publish(IpcEvent::ConnectionBatch {
+                                            generation: gen_id,
+                                            events: vec![IpcConnectionSummary {
+                                                conn_id,
+                                                started_at_ms,
+                                                host: host_display.clone(),
+                                                dst_ip: Some(dst_ip_str.clone()),
+                                                dst_port,
+                                                is_udp: false,
+                                                dns_ms: 0,
+                                                handshake_ms,
+                                                rule_priority,
+                                                outbound_chain: chain.clone(),
+                                                upload_bytes: 0,
+                                                download_bytes: 0,
+                                                is_active: true,
+                                                error_reason: None,
+                                            }],
+                                        });
+                                    }
+
+                                    let mut read_buf = vec![0u8; 16 * 1024];
+                                    let mut local_eof = false;
+
+                                    loop {
+                                        tokio::select! {
+                                            maybe_up = to_remote_rx.recv(), if !local_eof => {
+                                                match maybe_up {
+                                                    Some(data) => {
+                                                        let len = data.len() as u64;
+                                                        if stream.write_all(&data).await.is_err() {
+                                                            break;
+                                                        }
+                                                        conn_up.fetch_add(len, Ordering::Relaxed);
+                                                        total_up_clone.fetch_add(len, Ordering::Relaxed);
+                                                    }
+                                                    None => {
+                                                        local_eof = true;
+                                                        let _ = stream.shutdown().await;
+                                                    }
+                                                }
+                                            }
+                                            res = stream.read(&mut read_buf) => {
+                                                match res {
+                                                    Ok(0) => {
+                                                        break;
+                                                    }
+                                                    Ok(n) => {
+                                                        let len = n as u64;
+                                                        conn_down.fetch_add(len, Ordering::Relaxed);
+                                                        total_down_clone.fetch_add(len, Ordering::Relaxed);
+                                                        if from_remote_tx.send(read_buf[..n].to_vec()).await.is_err() {
+                                                            break;
+                                                        }
+                                                    }
+                                                    Err(_) => {
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if hub_clone.subscriber_count() > 0 {
+                                        hub_clone.publish(IpcEvent::ConnectionBatch {
+                                            generation: gen_id,
+                                            events: vec![IpcConnectionSummary {
+                                                conn_id,
+                                                started_at_ms,
+                                                host: host_display,
+                                                dst_ip: Some(dst_ip_str),
+                                                dst_port,
+                                                is_udp: false,
+                                                dns_ms: 0,
+                                                handshake_ms,
+                                                rule_priority,
+                                                outbound_chain: chain,
+                                                upload_bytes: conn_up.load(Ordering::Relaxed),
+                                                download_bytes: conn_down.load(Ordering::Relaxed),
+                                                is_active: false,
+                                                error_reason: None,
+                                            }],
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // 3. Best-effort non-DNS IPv4 UDP forwarding (e.g. NTP / QUIC / gaming)
+                if meta.proto == IP_PROTO_UDP
+                    && let Some((src_sa, dst_sa, payload)) = parse_udp_datagram(&pkt)
+                    && let (SocketAddr::V4(src_v4), SocketAddr::V4(dst_v4)) = (src_sa, dst_sa)
+                {
+                    let domain = if is_fake_ip(dst_sa.ip()) {
+                        dns_engine.fake_ip.lookup_host(dst_sa.ip())
+                    } else {
+                        None
+                    };
+                    let target = match domain.clone() {
+                        Some(d) => TargetAddr::Domain(d, dst_sa.port()),
+                        None => TargetAddr::Ip(dst_sa),
+                    };
+                    let (_, route) = decide_route(
+                        &generations,
+                        &selections,
+                        &mut registry_cache,
+                        domain.as_deref(),
+                        dst_sa.ip(),
+                    );
+                    if let RouteDecision::Outbound { outbound, .. } = route {
+                        let payload_owned = payload.to_vec();
+                        let tx_clone = tx_to_tun.clone();
+                        tokio::spawn(async move {
+                            if let Ok(Ok(udp_sock)) = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                outbound.dial_udp(&target),
+                            )
+                            .await
+                            {
+                                let _ = udp_sock.send_to(&payload_owned, &target).await;
+                                let mut buf = vec![0u8; 4096];
+                                if let Ok(Ok((n, _))) = tokio::time::timeout(
+                                    Duration::from_secs(5),
+                                    udp_sock.recv_from(&mut buf),
+                                )
+                                .await
+                                    && let Some(reply_pkt) =
+                                        build_ipv4_udp_packet(dst_v4, src_v4, &buf[..n])
+                                {
+                                    let _ = tx_clone.send(reply_pkt).await;
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            _ = poll_tick.tick() => {
+                if relays.is_empty() {
+                    continue;
+                }
+                let now_ms = start_instant.elapsed().as_millis() as i64;
+                let tx_pkts = {
+                    let Ok(mut stack) = tcp_stack.lock() else { continue };
+                    let mut dead_handles = Vec::new();
+
+                    for (&handle, relay) in &mut relays {
+                        // Drain bytes from smoltcp -> remote
+                        if let Some(tx) = &relay.to_remote_tx {
+                            while stack.can_recv(handle) {
+                                let n = stack.recv_tcp(handle, &mut scratch);
+                                if n == 0 {
+                                    break;
+                                }
+                                if tx.try_send(scratch[..n].to_vec()).is_err() {
+                                    break;
+                                }
+                            }
+                            if !stack.may_recv(handle) {
+                                relay.to_remote_tx = None;
+                            }
+                        }
+
+                        // Drain bytes from remote -> smoltcp
+                        loop {
+                            if relay.pending_offset < relay.pending_tx.len() {
+                                if !stack.can_send(handle) {
+                                    break;
+                                }
+                                let sent = stack.send_tcp(handle, &relay.pending_tx[relay.pending_offset..]);
+                                if sent == 0 {
+                                    break;
+                                }
+                                relay.pending_offset += sent;
+                                if relay.pending_offset >= relay.pending_tx.len() {
+                                    relay.pending_tx.clear();
+                                    relay.pending_offset = 0;
+                                }
+                            } else if !relay.remote_closed {
+                                match relay.from_remote_rx.try_recv() {
+                                    Ok(chunk) => {
+                                        relay.pending_tx = chunk;
+                                        relay.pending_offset = 0;
+                                    }
+                                    Err(mpsc::error::TryRecvError::Empty) => break,
+                                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                                        relay.remote_closed = true;
+                                        stack.close_tcp(handle);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+
+                        if stack.is_closed(handle) {
+                            dead_handles.push(handle);
+                        }
+                    }
+
+                    let pkts = stack.poll(now_ms);
+                    for h in dead_handles {
+                        relays.remove(&h);
+                    }
+                    let _ = stack.prune_closed();
+                    pkts
+                };
+
+                for out_pkt in tx_pkts {
+                    let _ = tx_to_tun.try_send(out_pkt);
+                }
+            }
+            _ = stats_tick.tick() => {
+                if telemetry_hub.subscriber_count() > 0 {
+                    let cur_up = total_up.load(Ordering::Relaxed);
+                    let cur_down = total_down.load(Ordering::Relaxed);
+                    let up_bps = cur_up.saturating_sub(prev_up);
+                    let down_bps = cur_down.saturating_sub(prev_down);
+                    prev_up = cur_up;
+                    prev_down = cur_down;
+                    telemetry_hub.publish(IpcEvent::TrafficTick {
+                        timestamp_ms: now_epoch_ms(),
+                        upload_bps: up_bps,
+                        download_bps: down_bps,
+                        total_upload_bytes: cur_up,
+                        total_download_bytes: cur_down,
+                        active_connections: relays.len() as u32,
+                        memory_footprint_bytes: 0,
+                        active_group_score: 100,
+                    });
+                }
+            }
+        }
+    }
+
+    // Touch unused fields cleanly so struct stays tidy across platforms.
+    for (_, r) in relays {
+        let _ = (r.upload_bytes, r.download_bytes);
+    }
+}
+
+/// Spawns the OS `tun_fd` reader/writer threads (on Unix/iOS/macOS/Linux) and
+/// attaches them to [`run_tun_pump`] on the provided Tokio runtime handle.
+pub fn spawn_tun_fd_pump(
+    tun_fd: i32,
+    runtime: &tokio::runtime::Handle,
+    tcp_stack: Arc<Mutex<TunTcpStack>>,
+    generations: Arc<GenerationStore>,
+    selections: Arc<SelectionStore>,
+    telemetry_hub: Arc<TelemetryHub>,
+) -> TunPumpHandle {
+    let (stop_tx, stop_rx) = oneshot::channel();
+
+    #[cfg(unix)]
+    if tun_fd > 0 {
+        use std::io::{Read, Write};
+        use std::mem::ManuallyDrop;
+        use std::os::unix::io::FromRawFd;
+
+        let (rx_tx, rx_from_tun) = mpsc::channel::<Vec<u8>>(TUN_CHANNEL_CAP);
+        let (tx_to_tun, mut tx_rx) = mpsc::channel::<Vec<u8>>(TUN_CHANNEL_CAP);
+
+        // Dedicated reader thread for blocking `utun` / `tun` fd.
+        let _ = std::thread::Builder::new()
+            .name("aether-tun-rx".to_string())
+            .spawn(move || {
+                // SAFETY: `tun_fd` is a valid kernel `utun`/`tun` descriptor owned by
+                // the host `NEPacketTunnelProvider` / VPN service. Wrapping in
+                // `ManuallyDrop` ensures Rust never closes the OS-owned descriptor.
+                #[allow(unsafe_code)]
+                let mut file = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(tun_fd) });
+                let mut buf = vec![0u8; 65_536];
+                loop {
+                    match file.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            #[cfg(any(target_os = "ios", target_os = "macos"))]
+                            let pkt = if n > 4 {
+                                buf[4..n].to_vec()
+                            } else {
+                                continue;
+                            };
+                            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+                            let pkt = buf[..n].to_vec();
+
+                            if rx_tx.blocking_send(pkt).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+
+        // Dedicated writer thread for blocking `utun` / `tun` fd.
+        let _ = std::thread::Builder::new()
+            .name("aether-tun-tx".to_string())
+            .spawn(move || {
+                // SAFETY: Same OS-owned `utun`/`tun` fd wrapped in `ManuallyDrop` so
+                // dropping never closes the descriptor. Concurrent `read` and `write`
+                // on a Darwin `utun` / Linux `tun` fd is kernel-safe.
+                #[allow(unsafe_code)]
+                let mut file = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(tun_fd) });
+                let mut frame = Vec::with_capacity(2048);
+                while let Some(pkt) = tx_rx.blocking_recv() {
+                    if pkt.is_empty() {
+                        continue;
+                    }
+                    #[cfg(any(target_os = "ios", target_os = "macos"))]
+                    {
+                        let ver = pkt[0] >> 4;
+                        let af: [u8; 4] = match ver {
+                            4 => [0, 0, 0, 2],  // AF_INET
+                            6 => [0, 0, 0, 30], // AF_INET6 on Darwin
+                            _ => continue,
+                        };
+                        frame.clear();
+                        frame.extend_from_slice(&af);
+                        frame.extend_from_slice(&pkt);
+                        let _ = file.write_all(&frame);
+                    }
+                    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+                    {
+                        let _ = file.write_all(&pkt);
+                    }
+                }
+            });
+
+        runtime.spawn(run_tun_pump(
+            rx_from_tun,
+            tx_to_tun,
+            tcp_stack,
+            generations,
+            selections,
+            telemetry_hub,
+            stop_rx,
+        ));
+    } else {
+        let _ = (
+            runtime,
+            tcp_stack,
+            generations,
+            selections,
+            telemetry_hub,
+            stop_rx,
+        );
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (
+            tun_fd,
+            runtime,
+            tcp_stack,
+            generations,
+            selections,
+            telemetry_hub,
+            stop_rx,
+        );
+    }
+
+    TunPumpHandle {
+        stop_tx: Some(stop_tx),
+    }
+}
+
+/// Helper to build an IPv4/UDP DNS query packet for deterministic pump tests.
+#[doc(hidden)]
+#[must_use]
+pub fn build_test_dns_udp_packet(
+    src: SocketAddrV4,
+    dst: SocketAddrV4,
+    dns_query: &[u8],
+) -> Option<Vec<u8>> {
+    let _ = Ipv4Addr::UNSPECIFIED;
+    build_ipv4_udp_packet(src, dst, dns_query)
+}

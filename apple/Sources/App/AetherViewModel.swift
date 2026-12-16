@@ -47,9 +47,10 @@ final class AetherViewModel: ObservableObject {
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.temporaryDirectory
         let dataDir = appSupport.appendingPathComponent("BombXData", isDirectory: true)
-        let sharedDir = fm.containerURL(forSecurityApplicationGroupIdentifier: AetherSharedConstants.appGroupIdentifier)
+        let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: AetherSharedConstants.appGroupIdentifier)
             ?? appSupport.appendingPathComponent("BombXShared", isDirectory: true)
-        let ipcPath = sharedDir.appendingPathComponent("ipc.sock").path
+        let sharedDir = appGroupDir.appendingPathComponent("shared", isDirectory: true)
+        let ipcPath = appGroupDir.appendingPathComponent("ipc.sock").path
 
         do {
             try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
@@ -228,6 +229,14 @@ final class AetherViewModel: ObservableObject {
         } catch {
             self.lastError = describeError(error)
         }
+    }
+
+    var activeNodeId: String? {
+        groups.first?.activeNodeId
+    }
+
+    var defaultGroupId: String {
+        groups.first?.id ?? "Proxy"
     }
 
     func selectNode(groupId: String, nodeId: String) {
