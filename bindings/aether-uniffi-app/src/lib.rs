@@ -420,6 +420,33 @@ pub struct ModuleView {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SubscriptionImportOptions {
+    pub url: String,
+    pub name: Option<String>,
+    pub user_agent: Option<String>,
+    pub max_nodes: Option<u32>,
+    pub filter_pattern: Option<String>,
+    pub allow_insecure: Option<bool>,
+    pub udp_relay: Option<bool>,
+    pub tcp_fast_open: Option<bool>,
+}
+
+impl From<SubscriptionImportOptions> for aether_facade::SubscriptionImportOptions {
+    fn from(v: SubscriptionImportOptions) -> Self {
+        Self {
+            url: v.url,
+            name: v.name,
+            user_agent: v.user_agent,
+            max_nodes: v.max_nodes,
+            filter_pattern: v.filter_pattern,
+            allow_insecure: v.allow_insecure,
+            udp_relay: v.udp_relay,
+            tcp_fast_open: v.tcp_fast_open,
+        }
+    }
+}
+
 impl From<aether_facade::ModuleView> for ModuleView {
     fn from(v: aether_facade::ModuleView) -> Self {
         Self {
@@ -1155,6 +1182,16 @@ impl ControlPlaneFacade {
 
     pub fn refresh_all_subscriptions(&self) -> Result<u32, AetherError> {
         self.inner.refresh_all_subscriptions().map_err(Into::into)
+    }
+
+    pub fn add_subscription_with_options(
+        &self,
+        options: SubscriptionImportOptions,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner
+            .add_subscription_with_options(options.into())
+            .map(Into::into)
+            .map_err(Into::into)
     }
 }
 

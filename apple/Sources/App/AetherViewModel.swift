@@ -115,20 +115,42 @@ final class AetherViewModel: ObservableObject {
     }
 
     func addSubscriptionUrl(url: String, name: String?, userAgent: String?) {
+        addSubscriptionWithOptions(
+            SubscriptionImportOptions(
+                url: url,
+                name: name,
+                userAgent: userAgent,
+                maxNodes: nil,
+                filterPattern: nil,
+                allowInsecure: nil,
+                udpRelay: nil,
+                tcpFastOpen: nil
+            )
+        )
+    }
+
+    func addSubscriptionWithOptions(_ options: SubscriptionImportOptions) {
         guard let facade else { return }
-        let trimmedUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUrl = options.url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUrl.isEmpty else { return }
-        let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanUa = userAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = options.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUa = options.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanFilter = options.filterPattern?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = SubscriptionImportOptions(
+            url: trimmedUrl,
+            name: (cleanName?.isEmpty == false) ? cleanName : nil,
+            userAgent: (cleanUa?.isEmpty == false) ? cleanUa : nil,
+            maxNodes: options.maxNodes,
+            filterPattern: (cleanFilter?.isEmpty == false) ? cleanFilter : nil,
+            allowInsecure: options.allowInsecure,
+            udpRelay: options.udpRelay,
+            tcpFastOpen: options.tcpFastOpen
+        )
         self.isBusy = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
-                try facade.addSubscriptionUrl(
-                    url: trimmedUrl,
-                    name: (cleanName?.isEmpty == false) ? cleanName : nil,
-                    userAgent: (cleanUa?.isEmpty == false) ? cleanUa : nil
-                )
+                try facade.addSubscriptionWithOptions(options: normalized)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

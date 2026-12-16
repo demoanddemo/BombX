@@ -10,17 +10,9 @@ import UIKit
 struct HomeDashboardView: View {
     @ObservedObject var vm: AetherViewModel
 
-    @State private var showImportSheet = false
     @State private var showQRScanner = false
-    @State private var showManualNodeSheet = false
+    @State private var showAddNode = false
     @State private var sortNodesByRtt = false
-
-    @State private var importTab = 0 // 0 = URL, 1 = Paste Text
-    @State private var subUrlText = ""
-    @State private var subNameText = ""
-    @State private var subUaText = ""
-    @State private var rawProfileText = ""
-    @State private var manualNodeUri = ""
 
     private var displayedNodes: [NodeView] {
         if sortNodesByRtt {
@@ -96,10 +88,9 @@ struct HomeDashboardView: View {
                                 .foregroundStyle(.secondary)
                             HStack(spacing: 10) {
                                 Button {
-                                    importTab = 0
-                                    showImportSheet = true
+                                    showAddNode = true
                                 } label: {
-                                    Label("Add Subscription", systemImage: "link.badge.plus")
+                                    Label("添加节点 / 订阅", systemImage: "plus.circle.fill")
                                 }
                                 .buttonStyle(.borderedProminent)
 
@@ -107,7 +98,7 @@ struct HomeDashboardView: View {
                                 Button {
                                     showQRScanner = true
                                 } label: {
-                                    Label("Scan QR", systemImage: "qrcode.viewfinder")
+                                    Label("扫描二维码", systemImage: "qrcode.viewfinder")
                                 }
                                 .buttonStyle(.bordered)
                                 #endif
@@ -261,177 +252,19 @@ struct HomeDashboardView: View {
                 }
                 #endif
                 ToolbarItem(placement: .automatic) {
-                    Menu {
-                        Button {
-                            importTab = 0
-                            showImportSheet = true
-                        } label: {
-                            Label("Add Subscription URL", systemImage: "link.badge.plus")
-                        }
-                        Button {
-                            importTab = 1
-                            showImportSheet = true
-                        } label: {
-                            Label("Paste Config / URI List", systemImage: "doc.on.clipboard")
-                        }
-                        Button {
-                            showManualNodeSheet = true
-                        } label: {
-                            Label("Add Single Node URI", systemImage: "plus.circle")
-                        }
-                        #if os(iOS)
-                        Button {
-                            showQRScanner = true
-                        } label: {
-                            Label("Scan QR Code", systemImage: "qrcode.viewfinder")
-                        }
-                        #endif
+                    Button {
+                        showAddNode = true
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
-            .sheet(isPresented: $showImportSheet) {
-                importSheetView
-            }
-            .sheet(isPresented: $showManualNodeSheet) {
-                manualNodeSheetView
+            .navigationDestination(isPresented: $showAddNode) {
+                AddNodeView(vm: vm)
             }
             .sheet(isPresented: $showQRScanner) {
                 QRCodeScannerView { payload in
                     vm.handleScannedPayload(payload)
-                }
-            }
-        }
-    }
-
-    private var importSheetView: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Picker("Import Mode", selection: $importTab) {
-                    Text("Subscription URL").tag(0)
-                    Text("Paste Text").tag(1)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-
-                if importTab == 0 {
-                    Form {
-                        Section("Remote Subscription") {
-                            TextField("https://example.com/sub", text: $subUrlText)
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                .keyboardType(.URL)
-                                #endif
-                                .autocorrectionDisabled()
-                            TextField("Display Name (optional)", text: $subNameText)
-                            TextField("User-Agent (default: BombX/1.0 ClashMeta/1.18)", text: $subUaText)
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                #endif
-                                .autocorrectionDisabled()
-                        }
-                        #if os(iOS)
-                        Section {
-                            Button {
-                                if let clip = UIPasteboard.general.string {
-                                    subUrlText = clip
-                                }
-                            } label: {
-                                Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
-                            }
-                        }
-                        #endif
-                    }
-                } else {
-                    VStack(spacing: 8) {
-                        #if os(iOS)
-                        HStack {
-                            Spacer()
-                            Button {
-                                if let clip = UIPasteboard.general.string {
-                                    rawProfileText = clip
-                                }
-                            } label: {
-                                Label("Paste Clipboard", systemImage: "doc.on.clipboard")
-                                    .font(.caption)
-                            }
-                        }
-                        .padding(.horizontal)
-                        #endif
-                        TextEditor(text: $rawProfileText)
-                            .font(.system(.footnote, design: .monospaced))
-                            .border(.secondary.opacity(0.3))
-                            .padding(.horizontal)
-                    }
-                }
-            }
-            .navigationTitle("Import Configuration")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showImportSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if importTab == 0 {
-                        Button("Fetch") {
-                            vm.addSubscriptionUrl(
-                                url: subUrlText,
-                                name: subNameText.isEmpty ? nil : subNameText,
-                                userAgent: subUaText.isEmpty ? nil : subUaText
-                            )
-                            subUrlText = ""
-                            subNameText = ""
-                            subUaText = ""
-                            showImportSheet = false
-                        }
-                        .disabled(subUrlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    } else {
-                        Button("Import") {
-                            vm.importSubscription(rawContent: rawProfileText, sourceUrl: nil)
-                            rawProfileText = ""
-                            showImportSheet = false
-                        }
-                        .disabled(rawProfileText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
-        }
-    }
-
-    private var manualNodeSheetView: some View {
-        NavigationStack {
-            Form {
-                Section("Single Node URI") {
-                    TextField("vless:// or trojan:// or ss:// or hysteria2://", text: $manualNodeUri)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                }
-                #if os(iOS)
-                Section {
-                    Button {
-                        if let clip = UIPasteboard.general.string {
-                            manualNodeUri = clip
-                        }
-                    } label: {
-                        Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
-                    }
-                }
-                #endif
-            }
-            .navigationTitle("Add Node")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showManualNodeSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        vm.addManualNode(uri: manualNodeUri)
-                        manualNodeUri = ""
-                        showManualNodeSheet = false
-                    }
-                    .disabled(manualNodeUri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

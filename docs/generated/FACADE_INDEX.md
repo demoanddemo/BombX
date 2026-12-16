@@ -33,6 +33,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `unsubscribe_telemetry(&self, token: u64) -> Result<(), AetherError>`
 - `export_redacted_diagnostics(&self) -> Result<String, AetherError>`
 - `add_subscription_url(&self, url: String, name: Option<String>, user_agent: Option<String>) -> Result<SubscriptionView, AetherError>`
+- `add_subscription_with_options(&self, options: SubscriptionImportOptions) -> Result<SubscriptionView, AetherError>`
 - `refresh_subscription(&self, profile_id: String) -> Result<SubscriptionView, AetherError>`
 - `list_subscriptions(&self) -> Result<Vec<SubscriptionView>, AetherError>`
 - `delete_subscription(&self, profile_id: String) -> Result<(), AetherError>`
@@ -109,6 +110,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `RewriteTestResult` | `matched: bool`, `rule_id: Option<String>`, `action: String`, `output: String` |
 | struct | `ModuleView` | `id: String`, `name: String`, `description: String`, `source_url: Option<String>`, `enabled: bool`, `updated_at_ms: u64` |
 | struct | `ConfigFileView` | `profile_id: String`, `name: String`, `size_bytes: u64`, `updated_at_ms: u64`, `is_active: bool`, `is_default: bool` |
+| struct | `SubscriptionImportOptions` | `url: String`, `name: Option<String>`, `user_agent: Option<String>`, `max_nodes: Option<u32>`, `filter_pattern: Option<String>`, `allow_insecure: Option<bool>`, `udp_relay: Option<bool>`, `tcp_fast_open: Option<bool>` |
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |

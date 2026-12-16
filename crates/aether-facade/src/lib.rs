@@ -243,6 +243,19 @@ pub struct ConfigFileView {
     pub is_default: bool,
 }
 
+/// Optional parameters when adding a remote subscription URL (Shadowrocket Add Node parity).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubscriptionImportOptions {
+    pub url: String,
+    pub name: Option<String>,
+    pub user_agent: Option<String>,
+    pub max_nodes: Option<u32>,
+    pub filter_pattern: Option<String>,
+    pub allow_insecure: Option<bool>,
+    pub udp_relay: Option<bool>,
+    pub tcp_fast_open: Option<bool>,
+}
+
 /// Which list inside the source document a warning refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WarningScope {
@@ -459,7 +472,7 @@ mod control_plane_impl {
         ConnectionSummary, DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView,
         ImportReport, LocalProxyConfig, ModuleView, NodeView, ParseWarning, ParseWarningCode,
         ProxyProtocol, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind,
-        RuleTestResult, RuleView, SubscriptionView, WarningScope,
+        RuleTestResult, RuleView, SubscriptionImportOptions, SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -1528,8 +1541,105 @@ mod control_plane_impl {
         Ok(LogRedactor::redact(&raw))
     }
 
+    pub fn apply_subscription_options(profile: &mut ProfileIR, opts: &SubscriptionImportOptions) {
+        if let Some(raw_filter) = opts.filter_pattern.as_deref() {
+            let terms: Vec<&str> = raw_filter
+                .split(['|', ',', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !terms.is_empty() {
+                let includes: Vec<String> = terms
+                    .iter()
+                    .filter(|t| !t.starts_with('!'))
+                    .map(|t| t.to_ascii_lowercase())
+                    .collect();
+                let excludes: Vec<String> = terms
+                    .iter()
+                    .filter_map(|t| t.strip_prefix('!'))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+
+                profile.nodes.retain(|node| {
+                    let hay = node.name.to_ascii_lowercase();
+                    let inc_ok =
+                        includes.is_empty() || includes.iter().any(|kw| hay.contains(kw.as_str()));
+                    let exc_ok = !excludes.iter().any(|kw| hay.contains(kw.as_str()));
+                    inc_ok && exc_ok
+                });
+            }
+        }
+
+        if let Some(max_nodes) = opts.max_nodes
+            && max_nodes > 0
+            && profile.nodes.len() > max_nodes as usize
+        {
+            profile.nodes.truncate(max_nodes as usize);
+        }
+
+        if let Some(allow_insecure) = opts.allow_insecure {
+            for node in &mut profile.nodes {
+                if let Some(tls) = &mut node.tls {
+                    tls.insecure = allow_insecure;
+                }
+            }
+        }
+
+        // Remove any dangling node references from groups after filtering/truncation.
+        let valid_ids: std::collections::HashSet<&str> =
+            profile.nodes.iter().map(|n| n.id.as_str()).collect();
+        for group in &mut profile.groups {
+            group.members.retain(|m| match m {
+                GroupMember::Node(id) => valid_ids.contains(id.as_str()),
+                GroupMember::Group(_) | GroupMember::BuiltIn(_) => true,
+            });
+        }
+    }
+
+    pub fn encode_sub_options(opts: &SubscriptionImportOptions) -> String {
+        let mut lines = Vec::new();
+        if let Some(m) = opts.max_nodes {
+            lines.push(format!("max_nodes={m}"));
+        }
+        if let Some(f) = &opts.filter_pattern {
+            lines.push(format!("filter={}", f.replace('\n', "|")));
+        }
+        if let Some(v) = opts.allow_insecure {
+            lines.push(format!("allow_insecure={v}"));
+        }
+        if let Some(v) = opts.udp_relay {
+            lines.push(format!("udp_relay={v}"));
+        }
+        if let Some(v) = opts.tcp_fast_open {
+            lines.push(format!("tcp_fast_open={v}"));
+        }
+        lines.join("\n")
+    }
+
+    pub fn decode_sub_options(raw: &str) -> SubscriptionImportOptions {
+        let mut opts = SubscriptionImportOptions::default();
+        for line in raw.lines() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            match k.trim() {
+                "max_nodes" => opts.max_nodes = v.trim().parse::<u32>().ok(),
+                "filter" if !v.trim().is_empty() => {
+                    opts.filter_pattern = Some(v.trim().to_string())
+                }
+                "allow_insecure" => opts.allow_insecure = v.trim().parse::<bool>().ok(),
+                "udp_relay" => opts.udp_relay = v.trim().parse::<bool>().ok(),
+                "tcp_fast_open" => opts.tcp_fast_open = v.trim().parse::<bool>().ok(),
+                _ => {}
+            }
+        }
+        opts
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn save_fetched_subscription(
+    pub fn save_fetched_subscription_with_options(
         state: &mut ControlPlaneState,
         shared_dir: &str,
         ipc_endpoint: &str,
@@ -1538,6 +1648,7 @@ mod control_plane_impl {
         name_override: Option<&str>,
         user_agent: Option<&str>,
         fetched: crate::sub_fetch::FetchedSubscription,
+        options: Option<&SubscriptionImportOptions>,
     ) -> Result<SubscriptionView, AetherError> {
         let mut outcome = parse_subscription(&fetched.body).map_err(map_ir_err)?;
         let profile_id = match existing_profile_id {
@@ -1548,7 +1659,17 @@ mod control_plane_impl {
             }
         };
         outcome.profile.profile_id = profile_id.clone();
+        if let Some(opts) = options {
+            apply_subscription_options(&mut outcome.profile, opts);
+        }
         ensure_default_group(&mut outcome.profile);
+
+        if let Some(store) = &state.storage
+            && let Some(opts) = options
+        {
+            let encoded = encode_sub_options(opts);
+            let _ = store.set_setting(&format!("sub_opts:{profile_id}"), &encoded);
+        }
 
         let resolved_name = name_override
             .map(str::trim)
@@ -3449,7 +3570,22 @@ impl ControlPlaneFacade {
         name: Option<String>,
         user_agent: Option<String>,
     ) -> Result<SubscriptionView, AetherError> {
-        let fetched = sub_fetch::fetch_subscription_url(&url, user_agent.as_deref())?;
+        self.add_subscription_with_options(SubscriptionImportOptions {
+            url,
+            name,
+            user_agent,
+            ..Default::default()
+        })
+    }
+
+    /// Fetch a remote subscription URL with optional node filtering, max-node cap,
+    /// and TLS/UDP/TFO overrides.
+    pub fn add_subscription_with_options(
+        &self,
+        options: SubscriptionImportOptions,
+    ) -> Result<SubscriptionView, AetherError> {
+        let fetched =
+            sub_fetch::fetch_subscription_url(&options.url, options.user_agent.as_deref())?;
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -3457,15 +3593,16 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
-        control_plane_impl::save_fetched_subscription(
+        control_plane_impl::save_fetched_subscription_with_options(
             &mut guard,
             &self.shared_dir,
             &self.ipc_endpoint,
             None,
-            &url,
-            name.as_deref(),
-            user_agent.as_deref(),
+            &options.url,
+            options.name.as_deref(),
+            options.user_agent.as_deref(),
             fetched,
+            Some(&options),
         )
     }
 
@@ -3474,7 +3611,7 @@ impl ControlPlaneFacade {
         &self,
         profile_id: String,
     ) -> Result<SubscriptionView, AetherError> {
-        let (url, name, ua) = {
+        let (url, name, ua, saved_opts) = {
             let guard = self.state.lock().map_err(|_| {
                 AetherError::new(
                     ErrorCode::InternalError,
@@ -3500,7 +3637,16 @@ impl ControlPlaneFacade {
                     false,
                 ));
             };
-            (src_url, Some(sub.name), sub.user_agent)
+            let saved_opts = guard
+                .storage
+                .as_ref()
+                .and_then(|s| {
+                    s.get_setting(&format!("sub_opts:{profile_id}"))
+                        .ok()
+                        .flatten()
+                })
+                .map(|raw| control_plane_impl::decode_sub_options(&raw));
+            (src_url, Some(sub.name), sub.user_agent, saved_opts)
         };
 
         let fetched = sub_fetch::fetch_subscription_url(&url, ua.as_deref())?;
@@ -3511,7 +3657,7 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
-        control_plane_impl::save_fetched_subscription(
+        control_plane_impl::save_fetched_subscription_with_options(
             &mut guard,
             &self.shared_dir,
             &self.ipc_endpoint,
@@ -3520,6 +3666,7 @@ impl ControlPlaneFacade {
             name.as_deref(),
             ua.as_deref(),
             fetched,
+            saved_opts.as_ref(),
         )
     }
 
@@ -4656,6 +4803,43 @@ rules:
         assert!(shared.join("gen-000001/rules.arule").is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(feature = "control-plane")]
+    #[test]
+    fn subscription_options_filter_cap_and_tls_override() {
+        let yaml = r#"
+proxies:
+  - {name: "HK-01", type: trojan, server: hk1.example.com, port: 443, password: p1}
+  - {name: "HK-Expired", type: trojan, server: hk2.example.com, port: 443, password: p2}
+  - {name: "JP-01", type: trojan, server: jp1.example.com, port: 443, password: p3}
+  - {name: "US-01", type: trojan, server: us1.example.com, port: 443, password: p4}
+proxy-groups:
+  - {name: "Proxy", type: select, proxies: ["HK-01", "HK-Expired", "JP-01", "US-01"]}
+rules:
+  - MATCH,Proxy
+"#;
+        let mut outcome = aether_ir::parse_subscription(yaml).expect("parse");
+        let opts = SubscriptionImportOptions {
+            url: "https://example.com/sub".into(),
+            name: Some("Test".into()),
+            user_agent: None,
+            max_nodes: Some(1),
+            filter_pattern: Some("HK|JP|!Expired".into()),
+            allow_insecure: Some(true),
+            udp_relay: Some(true),
+            tcp_fast_open: Some(false),
+        };
+        control_plane_impl::apply_subscription_options(&mut outcome.profile, &opts);
+        assert_eq!(outcome.profile.nodes.len(), 1);
+        assert_eq!(outcome.profile.nodes[0].name, "HK-01");
+        assert!(
+            outcome.profile.nodes[0]
+                .tls
+                .as_ref()
+                .is_some_and(|t| t.insecure)
+        );
+        assert_eq!(outcome.profile.groups[0].members.len(), 1);
     }
 
     #[cfg(feature = "data-plane")]

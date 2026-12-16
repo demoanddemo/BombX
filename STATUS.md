@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Phase S1–S3 (Full Shadowrocket Parity) complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 13)** to TestFlight
-- **Task**: Completed Phase S2 (`DataTabView`, batch node import/export/delete, proxy/DNS logs, iCloud E2EE backup, stats) & Phase S3 (`TCP` vs `HTTP 204 URL-Test` probe mode, native iOS `NEOnDemandRule` On Demand connect, App Group synced `PacketTunnelProvider` IPv6/MTU/exclude `0.0.0.0/31`/include `10.7.0.1/32` route flags, `refresh_all_subscriptions`, full Shadowrocket `SettingsTabView`)
+- **Milestone**: **Shadowrocket Add Node & Type Picker Parity complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 14)** to TestFlight
+- **Task**: Implemented Shadowrocket-style `添加节点` (`AddNodeView.swift`) + `类型` (`NodeTypePickerView`) + `过滤` (`SubscriptionFilterEditorView`) + Rust `SubscriptionImportOptions` (`add_subscription_with_options`: filter pattern, max nodes cap, allow_insecure override, UDP/TFO flags) and direct `+` navigation from `HomeDashboardView`
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after AddNodeView + SubscriptionImportOptions; `subscription_options_filter_cap_and_tls_override` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Phase S2–S3; all workspace & data-plane tests PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Phase S1; `aether-facade` `s1_modules_config_wifi` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after M4.5 T1–T4; `aether-engine` `m45_inbound_rewrite` PASS; `aether-facade` `m45_local_proxy_rewrite` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -27,7 +28,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Verify **BombX 1.0.0 (Build 13)** on TestFlight (all 9 Shadowrocket reference screens implemented across `首页` / `配置` / `数据` / `设置`, plus all 10 protocols, E2EE sync, LAN HTTP/SOCKS5 inbound, and URL Rewrite).
+- Verify **BombX 1.0.0 (Build 14)** on TestFlight (Shadowrocket-style `+` Add Node page, Type Picker, Subscribe options with filter/max-nodes/TLS override, structured forms for all 10 supported protocols, QR scan & file/text import).
 - Optional next steps: M5 desktop/Android Flutter UI, or App Store Connect release submission.
 
 ## Provisional decisions in effect
@@ -42,6 +43,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Implemented Shadowrocket-style `+` Add Node page (`AddNodeView.swift`), Type Picker (`NodeTypePickerView`), Subscription Filter editor, structured forms for all 10 supported proxy protocols, and Rust `add_subscription_with_options` (filter, max_nodes, allow_insecure override, persisted across refresh); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed Phase S2–S3 (Shadowrocket Data & Settings full parity): batch node import/export/delete, proxy/DNS log split, iCloud E2EE backup, TCP vs HTTP 204 URL-Test probe, native iOS `NEOnDemandRule`, IPv6/MTU/route flags in `PacketTunnelProvider`, `refresh_all_subscriptions`, and complete `SettingsTabView`; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed Phase S1 (Shadowrocket Config/Wi-Fi Upload/Modules/4-Tab UI): SQLite `modules`, LAN Wi-Fi Upload HTTP server, local config manager & default.conf reset, UniFFI/FRB/SwiftUI 4-Tab redesign; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Completed M4.5 (Phase D — ADR-0010) T1–T4 (opt-in local mixed HTTP/SOCKS5 inbound proxy with `allow_lan`, linear-wildcard URL & Header Rewrite engine, SQLite `rewrite_rules`, `inbound.conf` atomic publish, UniFFI/FRB/SwiftUI LAN Proxy & Rewrite UI); `baseline.sh` 11/11 PASS (exit 0).

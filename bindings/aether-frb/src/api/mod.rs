@@ -4,8 +4,8 @@ use aether_facade::{
     AetherError, CompileSummary, ConfigFileView, ConnectionSummary, ControlPlaneFacade,
     DailyTrafficView, DnsLookupResult, GroupView, HostMappingView, ImportReport, LocalProxyConfig,
     MemoryPressureLevel, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
-    RuleAction, RuleMatchKind, RuleTestResult, RuleView, SubscriptionView, TelemetryEvent,
-    TelemetrySink, TrafficTick,
+    RuleAction, RuleMatchKind, RuleTestResult, RuleView, SubscriptionImportOptions,
+    SubscriptionView, TelemetryEvent, TelemetrySink, TrafficTick,
 };
 use flutter_rust_bridge::frb;
 
@@ -291,6 +291,13 @@ impl FrbControlPlane {
 
     pub fn refresh_all_subscriptions(&self) -> Result<u32, AetherError> {
         self.inner.refresh_all_subscriptions()
+    }
+
+    pub fn add_subscription_with_options(
+        &self,
+        options: SubscriptionImportOptions,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner.add_subscription_with_options(options)
     }
 }
 
