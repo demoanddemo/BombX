@@ -9,7 +9,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use aether_rules::{Action, MatchDecision, MatchHit};
+use aether_rules::{Action, MatchDecision, MatchHit, Network};
 use aether_runtime::{BuiltInTarget, GroupMember};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -21,7 +21,9 @@ use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
 use crate::rewrite::{
     RewriteAction, RewriteRule, build_synthetic_http_response, match_rewrite_rule,
 };
-use crate::route::{HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver};
+use crate::route::{
+    ConnMeta, HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver,
+};
 
 /// Persisted local inbound configuration read from `shared/state/inbound.conf`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +209,7 @@ async fn handle_socks5(
         }
     };
 
-    let Some(outbound) = pick_outbound(&generations, &selections, &target) else {
+    let Some(outbound) = pick_outbound(&generations, &selections, &target, None) else {
         let _ = client
             .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await;
@@ -266,7 +268,7 @@ async fn handle_http(
             let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
             return Ok(());
         };
-        let Some(outbound) = pick_outbound(&generations, &selections, &target) else {
+        let Some(outbound) = pick_outbound(&generations, &selections, &target, None) else {
             let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
             return Ok(());
         };
@@ -335,7 +337,11 @@ async fn handle_http(
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return Ok(());
     };
-    let Some(outbound) = pick_outbound(&generations, &selections, &target) else {
+    let user_agent = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+        .map(|(_, v)| v.as_str());
+    let Some(outbound) = pick_outbound(&generations, &selections, &target, user_agent) else {
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
         return Ok(());
     };
@@ -387,19 +393,24 @@ fn parse_host_port(raw: &str, default_port: u16) -> Option<TargetAddr> {
     Some(TargetAddr::Domain(s.to_string(), default_port))
 }
 
+/// Every local-inbound connection is TCP; `user_agent` is only known for a
+/// plaintext HTTP proxy request (not for `CONNECT` / SOCKS5).
 fn pick_outbound(
     generations: &GenerationStore,
     selections: &Arc<SelectionStore>,
     target: &TargetAddr,
+    user_agent: Option<&str>,
 ) -> Option<Arc<dyn Outbound>> {
     let Some(loaded) = generations.current() else {
         return Some(Arc::new(DirectOutbound));
     };
-    let (host, ip) = match target {
-        TargetAddr::Domain(h, _) => (Some(h.as_str()), None),
-        TargetAddr::Ip(sa) => (None, Some(sa.ip())),
+    let (host, ip, port) = match target {
+        TargetAddr::Domain(h, p) => (Some(h.as_str()), None, *p),
+        TargetAddr::Ip(sa) => (None, Some(sa.ip()), sa.port()),
     };
-    match loaded.matcher.decide(host, ip) {
+    let mut meta = ConnMeta::new(port, Network::Tcp);
+    meta.user_agent = user_agent.map(str::to_string);
+    match loaded.matcher.decide_input(&meta.input(host, ip)) {
         MatchDecision::Decided(hit) => outbound_for_hit(&loaded, selections, hit),
         MatchDecision::NeedResolve(best) => {
             let Some(h) = host else {
@@ -417,13 +428,16 @@ fn pick_outbound(
                     }
                 })
             });
-            Some(Arc::new(ResolveThenRouteOutbound::new(
-                Arc::clone(&loaded),
-                h.to_string(),
-                best,
-                router,
-                default_rule_resolver(),
-            )))
+            Some(Arc::new(
+                ResolveThenRouteOutbound::new(
+                    Arc::clone(&loaded),
+                    h.to_string(),
+                    best,
+                    router,
+                    default_rule_resolver(),
+                )
+                .with_meta(meta),
+            ))
         }
     }
 }

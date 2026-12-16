@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aether_ipc::server::TelemetryHub;
 use aether_ipc::{IpcConnectionSummary, IpcEvent};
-use aether_rules::{Action, MatchDecision, MatchHit};
+use aether_rules::{Action, MatchDecision, MatchHit, Network};
 use aether_runtime::{BuiltInTarget, GroupMember, RuntimeDnsConfig};
 use smoltcp::iface::SocketHandle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,7 +21,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::dns::{DnsEngine, DnsHandleOutcome, is_fake_ip};
 use crate::generation::{GenerationStore, LoadedGeneration, SelectionStore};
 use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
-use crate::route::{HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver};
+use crate::route::{
+    ConnMeta, HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver,
+};
 use crate::tun::packet::{
     IP_PROTO_TCP, IP_PROTO_UDP, build_ipv4_udp_packet, parse_ip_meta, parse_udp_datagram,
 };
@@ -210,6 +212,7 @@ fn decide_route(
     tailscale: Option<&Arc<crate::tailscale::TailscaleManager>>,
     host: Option<&str>,
     dst_ip: IpAddr,
+    meta: ConnMeta,
 ) -> (u64, RouteDecision) {
     // Native Tailscale / Headscale routing (100.64.0.0/10, advertised subnets like
     // 192.168.x.0/24, *.ts.net MagicDNS, or configured Exit Node) takes precedence
@@ -266,7 +269,7 @@ fn decide_route(
     } else {
         Some(dst_ip)
     };
-    let hit = match loaded.matcher.decide(host, ip_for_match) {
+    let hit = match loaded.matcher.decide_input(&meta.input(host, ip_for_match)) {
         MatchDecision::Decided(h) => h,
         MatchDecision::NeedResolve(best) => {
             // A resolving IP-CIDR / GEOIP rule could still win (ARULE_FORMAT §4.2):
@@ -288,7 +291,8 @@ fn decide_route(
                 best,
                 router,
                 default_rule_resolver(),
-            );
+            )
+            .with_meta(meta);
             return (
                 loaded.generation,
                 RouteDecision::Outbound {
@@ -540,6 +544,7 @@ pub async fn run_tun_pump_with_tailscale(
                             tailscale.as_ref(),
                             domain.as_deref(),
                             flow.dst.ip(),
+                            ConnMeta::new(flow.dst.port(), Network::Tcp),
                         );
 
                         let conn_id = next_conn_id;
@@ -810,6 +815,7 @@ pub async fn run_tun_pump_with_tailscale(
                         tailscale.as_ref(),
                         domain.as_deref(),
                         dst_sa.ip(),
+                        ConnMeta::new(dst_sa.port(), Network::Udp),
                     );
                     if let RouteDecision::Outbound { outbound, .. } = route {
                         let payload_owned = payload.to_vec();

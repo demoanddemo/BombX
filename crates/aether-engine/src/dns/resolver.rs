@@ -323,6 +323,8 @@ impl DnsEngine {
 
         // 4. Split-DNS routing via rule matcher.
         let use_proxy_dns = match matcher {
+            // Only the name is known here: port / network / User-Agent leaves
+            // of complex rules are unknown and do not match (ARULE_FORMAT §4.1).
             Some(m) => match m.decide(Some(&q.qname), None) {
                 MatchDecision::Decided(hit) | MatchDecision::NeedResolve(hit) => {
                     matches!(hit.action, Action::ProxyGroup(_))

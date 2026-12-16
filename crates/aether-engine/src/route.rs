@@ -11,13 +11,49 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-use aether_rules::{MatchDecision, MatchHit, MatchInput, RuleMatcher};
+use aether_rules::{MatchDecision, MatchHit, MatchInput, Network, RuleMatcher};
 use async_trait::async_trait;
 
 use crate::EngineError;
 use crate::generation::LoadedGeneration;
 use crate::limits;
 use crate::outbound::{BoxedStream, Outbound, TargetAddr, UdpOutboundSocket};
+
+/// Connection facts beyond host / IP that complex rules can test
+/// (`DST-PORT`, `NETWORK`, `USER-AGENT`; ARULE_FORMAT §4.1). A field left
+/// `None` is unknown, and a leaf on an unknown field does not match.
+/// `PROCESS-NAME` is never known inside the iOS tunnel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnMeta {
+    pub dst_port: Option<u16>,
+    pub network: Option<Network>,
+    /// Only for plaintext HTTP seen by the local HTTP inbound.
+    pub user_agent: Option<String>,
+}
+
+impl ConnMeta {
+    #[must_use]
+    pub fn new(dst_port: u16, network: Network) -> Self {
+        Self {
+            dst_port: Some(dst_port),
+            network: Some(network),
+            user_agent: None,
+        }
+    }
+
+    /// The matcher input for this connection.
+    #[must_use]
+    pub fn input<'a>(&'a self, host: Option<&'a str>, dst_ip: Option<IpAddr>) -> MatchInput<'a> {
+        MatchInput {
+            host,
+            dst_ip,
+            dst_port: self.dst_port,
+            network: self.network,
+            process: None,
+            user_agent: self.user_agent.as_deref(),
+        }
+    }
+}
 
 /// Runs the full ARULE_FORMAT §4.2 algorithm: first stage, then (only on
 /// `NeedResolve`) `resolve(host)` followed by `decide_after_resolve`.
@@ -34,8 +70,22 @@ where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = Option<IpAddr>>,
 {
-    // Port / network / process / User-Agent are wired in M4.6 T6.
-    let input = MatchInput::host_ip(host, dst_ip);
+    decide_with_resolve_meta(matcher, host, dst_ip, &ConnMeta::default(), resolve).await
+}
+
+/// [`decide_with_resolve`] with port / network / User-Agent (M4.6 T6).
+pub async fn decide_with_resolve_meta<F, Fut>(
+    matcher: &RuleMatcher,
+    host: Option<&str>,
+    dst_ip: Option<IpAddr>,
+    meta: &ConnMeta,
+    resolve: F,
+) -> MatchHit
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Option<IpAddr>>,
+{
+    let input = meta.input(host, dst_ip);
     match matcher.decide_input(&input) {
         MatchDecision::Decided(hit) => hit,
         MatchDecision::NeedResolve(best) => {
@@ -93,6 +143,7 @@ pub struct ResolveThenRouteOutbound {
     best: MatchHit,
     router: HitRouter,
     resolver: RuleResolver,
+    meta: ConnMeta,
     detail: Mutex<Option<(Vec<String>, Option<u32>)>>,
 }
 
@@ -111,14 +162,23 @@ impl ResolveThenRouteOutbound {
             best,
             router,
             resolver,
+            meta: ConnMeta::default(),
             detail: Mutex::new(None),
         }
     }
 
+    /// Sets the port / network / User-Agent the first stage saw, so the
+    /// second stage evaluates complex rules with the same facts.
+    #[must_use]
+    pub fn with_meta(mut self, meta: ConnMeta) -> Self {
+        self.meta = meta;
+        self
+    }
+
     async fn finalize(&self) -> Result<(MatchHit, RoutedOutbound), EngineError> {
         let resolved = (self.resolver)(self.host.clone()).await;
-        // Same input the first stage saw (host only; Fake-IP / domain flows).
-        let input = MatchInput::host_ip(Some(&self.host), None);
+        // Same input the first stage saw (host, no IP: Fake-IP / domain flows).
+        let input = self.meta.input(Some(&self.host), None);
         let hit = self
             .loaded
             .matcher
