@@ -1,17 +1,23 @@
+import Darwin
 import Foundation
 import Network
 import NetworkExtension
 import os.log
 import AetherKit
 
-/// Thin PacketTunnel shell (SPEC §6.1): configures TUN interface, discovers
-/// `utun` fd without KVC, monitors `defaultPath` and memory footprint, and
-/// delegates all data-plane work to `DataPlaneFacade` in Rust.
+/// Thin PacketTunnel shell (SPEC §6.1): configures TUN interface, bridges
+/// official `NEPacketTunnelFlow` to Rust `DataPlaneFacade` via a `SOCK_DGRAM`
+/// socketpair (zero KVC, guaranteed on iOS 16–27+), monitors `defaultPath`
+/// and memory footprint, and delegates all data-plane work to Rust.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "com.X7C6U5RBVY.bombx.packet-tunnel", category: "tunnel")
     private var facade: DataPlaneFacade?
     private var watchdog: MemoryWatchdog?
     private var pathObservation: NSKeyValueObservation?
+
+    private var bridgeFd: Int32 = -1
+    private var rustFd: Int32 = -1
+    private var isRunning: Bool = false
 
     override func startTunnel(
         options: [String: NSObject]?,
@@ -51,16 +57,33 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             try? FileManager.default.createDirectory(at: sharedDirURL, withIntermediateDirectories: true)
             let sharedDir = sharedDirURL.path
             let ipcEndpoint = containerURL.appendingPathComponent("ipc.sock").path
-            let tunFd = UtunFileDescriptor.find() ?? 0
+
+            // Create a SOCK_DGRAM socketpair so NEPacketTunnelFlow packet boundaries
+            // map 1:1 to Rust's `utun` 4-byte AF header framing on every iOS version.
+            var fds: [Int32] = [-1, -1]
+            guard Darwin.socketpair(AF_UNIX, SOCK_DGRAM, 0, &fds) == 0 else {
+                completionHandler(NSError(domain: "BombX", code: 2, userInfo: [NSLocalizedDescriptionKey: "socketpair failed"]))
+                return
+            }
+            var bufSize: Int32 = 262_144
+            for fd in fds {
+                _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+                _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+            }
+            self.bridgeFd = fds[0]
+            self.rustFd = fds[1]
+            self.isRunning = true
 
             do {
                 let dp = try DataPlaneFacade.startWithTunFd(
-                    tunFd: tunFd,
+                    tunFd: self.rustFd,
                     sharedDir: sharedDir,
                     ipcEndpoint: ipcEndpoint,
                     isMobileConstrained: true
                 )
                 self.facade = dp
+
+                self.startPacketFlowBridge()
 
                 self.pathObservation = self.observe(\.defaultPath, options: [.new]) { [weak self] provider, _ in
                     guard let self, let dp = self.facade else { return }
@@ -79,12 +102,68 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.watchdog = wd
                 wd.start()
 
-                self.logger.info("BombX PacketTunnel active (tunFd=\(tunFd))")
+                self.logger.info("BombX PacketTunnel active (bridgeFd=\(self.bridgeFd), rustFd=\(self.rustFd))")
                 completionHandler(nil)
             } catch {
+                self.closeBridgeFds()
                 self.logger.error("Failed to start DataPlaneFacade: \(error.localizedDescription, privacy: .public)")
                 completionHandler(error)
             }
+        }
+    }
+
+    private func startPacketFlowBridge() {
+        // 1. iOS NEPacketTunnelFlow -> socketpair -> Rust
+        readNextPacketsFromFlow()
+
+        // 2. Rust -> socketpair -> iOS NEPacketTunnelFlow
+        let fd = self.bridgeFd
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var buf = [UInt8](repeating: 0, count: 65_536)
+            while let self, self.isRunning, fd >= 0 {
+                let n = Darwin.read(fd, &buf, buf.count)
+                if n <= 4 {
+                    if n < 0 && errno == EINTR { continue }
+                    break
+                }
+                let af = UInt32(buf[0]) << 24 | UInt32(buf[1]) << 16 | UInt32(buf[2]) << 8 | UInt32(buf[3])
+                let proto = NSNumber(value: af)
+                let payload = Data(buf[4..<n])
+                self.packetFlow.writePackets([payload], withProtocols: [proto])
+            }
+        }
+    }
+
+    private func readNextPacketsFromFlow() {
+        guard isRunning, bridgeFd >= 0 else { return }
+        packetFlow.readPackets { [weak self] packets, protocols in
+            guard let self, self.isRunning, self.bridgeFd >= 0 else { return }
+            let fd = self.bridgeFd
+            for (pkt, proto) in zip(packets, protocols) {
+                let af = proto.uint32Value
+                var frame = Data(capacity: 4 + pkt.count)
+                frame.append(UInt8((af >> 24) & 0xFF))
+                frame.append(UInt8((af >> 16) & 0xFF))
+                frame.append(UInt8((af >> 8) & 0xFF))
+                frame.append(UInt8(af & 0xFF))
+                frame.append(pkt)
+                _ = frame.withUnsafeBytes { raw in
+                    Darwin.write(fd, raw.baseAddress, frame.count)
+                }
+            }
+            self.readNextPacketsFromFlow()
+        }
+    }
+
+    private func closeBridgeFds() {
+        isRunning = false
+        if bridgeFd >= 0 {
+            Darwin.close(bridgeFd)
+            bridgeFd = -1
+        }
+        if rustFd >= 0 {
+            Darwin.close(rustFd)
+            rustFd = -1
         }
     }
 
@@ -98,6 +177,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         watchdog = nil
         try? facade?.stop()
         facade = nil
+        closeBridgeFds()
         logger.info("BombX PacketTunnel stopped")
         completionHandler()
     }

@@ -303,6 +303,8 @@ impl DnsEngine {
         }
 
         // 3. Fake-IP synthesis for A (and AAAA when IPv6 enabled).
+        // Also answer iOS/macOS HTTPS (65) / SVCB (64) queries immediately with empty NOERROR
+        // so mDNSResponder never stalls waiting for SVCB/HTTPS records.
         if cfg.fake_ip_enabled {
             if q.qtype == QTYPE_A {
                 let ip = self.fake_ip.allocate_v4(&q.qname);
@@ -313,6 +315,9 @@ impl DnsEngine {
                 let ip = self.fake_ip.allocate_v6(&q.qname);
                 return build_aaaa_response(query_packet, ip, FAKE_IP_TTL_SECS)
                     .map(DnsHandleOutcome::Synthetic);
+            }
+            if q.qtype == 65 || q.qtype == 64 {
+                return build_empty_noerror_response(query_packet).map(DnsHandleOutcome::Synthetic);
             }
         }
 
