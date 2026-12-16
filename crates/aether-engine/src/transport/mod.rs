@@ -2,6 +2,7 @@
 //! (RFC 6455), HTTPUpgrade, and HTTP/2-based gRPC (gun) / H2 (M4.7).
 
 pub mod grpc;
+pub mod h2;
 pub mod h2pool;
 pub mod h2stream;
 pub mod httpupgrade;
@@ -28,7 +29,10 @@ pub async fn dial_transport(
     transport: &TransportConfig,
     tls: Option<&TlsConfig>,
 ) -> Result<BoxedStream, EngineError> {
-    if matches!(transport, TransportConfig::Grpc { .. }) {
+    if matches!(
+        transport,
+        TransportConfig::Grpc { .. } | TransportConfig::H2 { .. }
+    ) {
         return dial_h2_transport(server, via, transport, tls).await;
     }
 
@@ -122,6 +126,10 @@ async fn dial_h2_transport(
                 service_name,
             )?,
             h2stream::Framing::Gun,
+        ),
+        TransportConfig::H2 { path, hosts } => (
+            h2::h2_request(&h2::pick_authority(hosts, &default_authority), path)?,
+            h2stream::Framing::Raw,
         ),
         other => {
             return Err(EngineError::OutboundFailed(format!(

@@ -5,12 +5,13 @@
 
 ## Current
 - **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade**（`docs/plans/M4.7.md`, Approved 2026-12-17）, started 2026-12-17 on the owner's explicit go ("开始吧") before M4.6 sign-off; M4.6 code complete, awaiting gate copy + `[H]`
-- **Task**: M4.7 T3 done — gRPC (gun) transport: `transport/grpc.rs` (`POST /<service>/Tun`, `content-type: application/grpc`, `te: trailers`, `authority` override; a `service_name` starting with `/` is the full path), `transport/h2stream.rs` (`H2BodyStream`: hand-written gun `Hunk` codec, flow-control backpressure on write with no internal queue, response status 200 required, reset → read error), `dial_transport` routes gRPC through `H2Pool::global()` (key = server + TLS params; ALPN forced to `h2` when empty; cleartext h2 with prior knowledge without TLS; `via` → unpooled). Test `grpc_loopback` 4/4 (request shape, fragmented / coalesced messages, 1 MiB with half-close, 2 streams on 1 TCP connection, reset), stable over 8 runs; unit tests for the codec. Earlier: T2 `h2pool` (`c0cde7a`), T1 HTTPUpgrade (`26d728a`). M4.6: code complete, owner to copy gate + sign `[H]`.
+- **Task**: M4.7 T4 done — H2 transport (`transport/h2.rs`): `PUT <path>` (empty → `/`), `:authority` picked at random per stream from `hosts` (server name when empty), raw body both ways on the shared pool (`Framing::Raw`). Test `h2_transport_loopback` 3/3 (request shape, 768 KiB echo with half-close twice on one TCP connection, non-200 → read error). Earlier: T3 gRPC gun (`beaac3c`), T2 `h2pool` (`c0cde7a`), T1 HTTPUpgrade (`26d728a`). M4.6: code complete, owner to copy gate + sign `[H]`.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T4 H2 transport; `h2_transport_loopback` 3/3) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T3 gRPC gun; `grpc_loopback` 4/4) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T2 `h2pool`; `transport::h2pool` 3/3) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T1 HTTPUpgrade transport; `httpupgrade_loopback` 4/4) |
@@ -47,7 +48,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- M4.7 T4 H2, T5 Docker interop, T6 parser/export gaps, T7.
+- M4.7 T5 Docker interop, T6 parser/export gaps, T7.
 - Owner (M4.6): copy `docs/plans/M4.6/gate_proposal.sh` into `scripts/gates/m4_6.sh`, run the two `[H]` checks, sign.
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
@@ -64,6 +65,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Completed M4.7 T4 (H2 transport); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T3 (gRPC gun transport on the shared pool); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.7 T2 (shared HTTP/2 pool + `limits::H2_*`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Owner said "开始吧": started M4.7; completed T1 (HTTPUpgrade transport); `baseline.sh` 11/11 PASS (exit 0).
