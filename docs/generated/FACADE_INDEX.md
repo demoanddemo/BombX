@@ -79,6 +79,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `refresh_all_subscriptions(&self) -> Result<u32, AetherError>`
 - `run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError>`
 - `run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError>`
+- `simulate_rule(&self, url_or_domain: String, ip: Option<String>, port: Option<u16>) -> Result<RuleSimulationReport, AetherError>`
+- `audit_rules(&self) -> Result<RuleAuditReport, AetherError>`
+- `export_config_format(&self, format: String) -> Result<String, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -117,6 +120,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `UnlockServiceResult` | `service: String`, `status: String`, `region: String`, `detail: String`, `latency_ms: u32` |
 | struct | `UnlockCheckReport` | `exit_ip: String`, `country_code: String`, `colo: String`, `exit_latency_ms: u32`, `services: Vec<UnlockServiceResult>` |
 | struct | `SpeedtestResult` | `download_mbps: f64`, `bytes_transferred: u64`, `ttfb_ms: u32`, `elapsed_ms: u32`, `server_name: String` |
+| struct | `RuleSimulationReport` | `host: String`, `port: u16`, `matched_rule: String`, `matched_source: String`, `final_action: String`, `resolved_node: String`, `evaluated_count: u32`, `matched_index: Option<u32>`, `skipped_sample: Vec<String>` |
+| struct | `RuleAuditIssue` | `rule_index: u32`, `severity: String`, `kind: String`, `rule_text: String`, `reason: String` |
+| struct | `RuleAuditReport` | `total_rules: u32`, `issue_count: u32`, `issues: Vec<RuleAuditIssue>` |
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |

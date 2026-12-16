@@ -24,6 +24,8 @@ use thiserror::Error;
 #[cfg(feature = "control-plane")]
 mod dns_tool;
 #[cfg(feature = "control-plane")]
+mod rule_debug;
+#[cfg(feature = "control-plane")]
 mod sub_fetch;
 #[cfg(feature = "control-plane")]
 mod unlock_check;
@@ -287,6 +289,38 @@ pub struct SpeedtestResult {
     pub ttfb_ms: u32,
     pub elapsed_ms: u32,
     pub server_name: String,
+}
+
+/// Complete rule simulation trace for the PRD Rule Debugger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleSimulationReport {
+    pub host: String,
+    pub port: u16,
+    pub matched_rule: String,
+    pub matched_source: String,
+    pub final_action: String,
+    pub resolved_node: String,
+    pub evaluated_count: u32,
+    pub matched_index: Option<u32>,
+    pub skipped_sample: Vec<String>,
+}
+
+/// Single rule health audit issue (duplicate, shadowed, dead_after_final, unknown_target).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleAuditIssue {
+    pub rule_index: u32,
+    pub severity: String,
+    pub kind: String,
+    pub rule_text: String,
+    pub reason: String,
+}
+
+/// Aggregated rule health audit report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleAuditReport {
+    pub total_rules: u32,
+    pub issue_count: u32,
+    pub issues: Vec<RuleAuditIssue>,
 }
 
 /// Which list inside the source document a warning refers to.
@@ -663,6 +697,124 @@ mod control_plane_impl {
             }
         }
         results
+    }
+
+    pub fn collect_tagged_rules(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<crate::rule_debug::TaggedRule>, AetherError> {
+        let mut out = Vec::new();
+        if let Some(store) = &state.storage {
+            for ov in store.list_user_override_rules().map_err(map_storage_err)? {
+                if let Some(sr) = user_override_to_source_rule(&ov) {
+                    out.push(crate::rule_debug::TaggedRule {
+                        source: "用户规则",
+                        rule: sr,
+                    });
+                }
+            }
+            for sr in collect_enabled_module_rules(store)? {
+                out.push(crate::rule_debug::TaggedRule {
+                    source: "模块",
+                    rule: sr,
+                });
+            }
+        }
+        if let Some(cfg_id) = state.active_config_id.as_deref()
+            && Some(cfg_id) != state.active_profile_id.as_deref()
+            && let Some(cfg_profile) = state.profiles.get(cfg_id)
+        {
+            for r in &cfg_profile.rules {
+                out.push(crate::rule_debug::TaggedRule {
+                    source: "配置文件",
+                    rule: ir_rule_to_source(r),
+                });
+            }
+        }
+        if let Some(pid) = state.active_profile_id.as_deref()
+            && let Some(profile) = state.profiles.get(pid)
+        {
+            for r in &profile.rules {
+                out.push(crate::rule_debug::TaggedRule {
+                    source: "订阅规则",
+                    rule: ir_rule_to_source(r),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn simulate_rule(
+        state: &ControlPlaneState,
+        url_or_domain: &str,
+        ip: Option<&str>,
+        port: Option<u16>,
+    ) -> Result<crate::RuleSimulationReport, AetherError> {
+        let tagged = collect_tagged_rules(state)?;
+        let active_profile = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id));
+        let default_group = active_profile
+            .and_then(|p| p.groups.first())
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| "DIRECT".to_string());
+        let active_node_name = active_profile.and_then(|p| {
+            let sel = state
+                .selections
+                .get(&default_group)
+                .or_else(|| state.selections.get("Proxy"));
+            sel.and_then(|sid| {
+                p.nodes
+                    .iter()
+                    .find(|n| n.id == *sid || n.name == *sid)
+                    .map(|n| n.name.as_str())
+            })
+            .or_else(|| p.nodes.first().map(|n| n.name.as_str()))
+        });
+        crate::rule_debug::simulate_rule(
+            url_or_domain,
+            ip,
+            port,
+            state.routing_mode,
+            &tagged,
+            &state.rule_sets,
+            &default_group,
+            active_node_name,
+        )
+    }
+
+    pub fn audit_rules(state: &ControlPlaneState) -> Result<crate::RuleAuditReport, AetherError> {
+        let tagged = collect_tagged_rules(state)?;
+        let mut group_names = Vec::new();
+        if let Some(pid) = state.active_profile_id.as_deref()
+            && let Some(p) = state.profiles.get(pid)
+        {
+            group_names.extend(p.groups.iter().map(|g| g.name.clone()));
+        }
+        if let Some(cfg_id) = state.active_config_id.as_deref()
+            && let Some(p) = state.profiles.get(cfg_id)
+        {
+            group_names.extend(p.groups.iter().map(|g| g.name.clone()));
+        }
+        Ok(crate::rule_debug::audit_rules(&tagged, &group_names))
+    }
+
+    pub fn export_config_format(
+        state: &ControlPlaneState,
+        format: &str,
+    ) -> Result<String, AetherError> {
+        let profile = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id));
+        let extra_rules: Vec<IrRule> = state
+            .active_config_id
+            .as_deref()
+            .filter(|id| Some(*id) != state.active_profile_id.as_deref())
+            .and_then(|id| state.profiles.get(id))
+            .map(|p| p.rules.clone())
+            .unwrap_or_default();
+        crate::rule_debug::export_config_format(format, profile, &extra_rules)
     }
 
     fn ensure_default_group(profile: &mut ProfileIR) {
@@ -4736,6 +4888,47 @@ impl ControlPlaneFacade {
     /// Runs a real bounded 5 MB HTTPS download throughput speedtest against Cloudflare Global Edge.
     pub fn run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError> {
         unlock_check::run_throughput_speedtest()
+    }
+
+    /// Simulates a request (URL/domain, optional IP & port) against all active rules with a full decision trace.
+    pub fn simulate_rule(
+        &self,
+        url_or_domain: String,
+        ip: Option<String>,
+        port: Option<u16>,
+    ) -> Result<RuleSimulationReport, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::simulate_rule(&guard, &url_or_domain, ip.as_deref(), port)
+    }
+
+    /// Audits all active rules for duplicates, shadowed/unreachable rules, and unknown targets.
+    pub fn audit_rules(&self) -> Result<RuleAuditReport, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::audit_rules(&guard)
+    }
+
+    /// Exports the active nodes and rules to `"surge"`, `"clash"`, or `"singbox"` format.
+    pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::export_config_format(&guard, &format)
     }
 }
 

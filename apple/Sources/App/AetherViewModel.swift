@@ -51,6 +51,8 @@ final class AetherViewModel: ObservableObject {
     @Published var isCheckingUnlock: Bool = false
     @Published var speedtestResult: SpeedtestResult? = nil
     @Published var isRunningSpeedtest: Bool = false
+    @Published var simulationReport: RuleSimulationReport? = nil
+    @Published var auditReport: RuleAuditReport? = nil
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -871,6 +873,43 @@ final class AetherViewModel: ObservableObject {
                     self.lastError = describeError(err)
                 }
             }
+        }
+    }
+
+    func simulateRule(urlOrDomain: String, ip: String?, port: UInt16?) {
+        guard let facade else { return }
+        let cleanIp = ip?.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            self.simulationReport = try facade.simulateRule(
+                urlOrDomain: urlOrDomain,
+                ip: (cleanIp?.isEmpty == false) ? cleanIp : nil,
+                port: port
+            )
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func runRuleAudit() {
+        guard let facade else { return }
+        do {
+            self.auditReport = try facade.auditRules()
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func exportConfigFormat(_ format: String) -> String? {
+        guard let facade else { return nil }
+        do {
+            let out = try facade.exportConfigFormat(format: format)
+            self.lastError = nil
+            return out
+        } catch {
+            self.lastError = describeError(error)
+            return nil
         }
     }
 

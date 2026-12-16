@@ -6,6 +6,7 @@ struct BombXApp: App {
     @StateObject private var vm = AetherViewModel()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("app_appearance") private var appearance: Int = 0
+    @AppStorage("app_beginner_mode") private var isBeginnerMode: Bool = false
 
     private var colorScheme: ColorScheme? {
         switch appearance {
@@ -23,15 +24,17 @@ struct BombXApp: App {
                         Label("首页", systemImage: "house")
                     }
 
-                ConfigTabView(vm: vm)
-                    .tabItem {
-                        Label("配置", systemImage: "folder")
-                    }
+                if !isBeginnerMode {
+                    ConfigTabView(vm: vm)
+                        .tabItem {
+                            Label("配置", systemImage: "folder")
+                        }
 
-                DataTabView(vm: vm)
-                    .tabItem {
-                        Label("数据", systemImage: "waveform.path.ecg")
-                    }
+                    DataTabView(vm: vm)
+                        .tabItem {
+                            Label("数据", systemImage: "waveform.path.ecg")
+                        }
+                }
 
                 SettingsTabView(vm: vm)
                     .tabItem {

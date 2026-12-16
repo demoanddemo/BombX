@@ -93,7 +93,7 @@ fn inspector_create_rule_compile_publish_reload_within_budget() {
             .unwrap();
         rt.block_on(async move {
             tokio::spawn(async move {
-                for _ in 0..40 {
+                for _ in 0..200 {
                     hub_push.publish(aether_ipc::IpcEvent::ConnectionBatch {
                         generation: 1,
                         events: vec![aether_ipc::IpcConnectionSummary {

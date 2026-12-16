@@ -13,6 +13,7 @@ struct SettingsTabView: View {
 
     @AppStorage("app_language") private var language: String = "zh-Hans"
     @AppStorage("app_appearance") private var appearance: Int = 0 // 0=System, 1=Light, 2=Dark
+    @AppStorage("app_beginner_mode") private var isBeginnerMode: Bool = false
     @AppStorage("app_haptics") private var hapticsEnabled: Bool = true
     @AppStorage("clipboard_auto_detect") private var clipboardAutoDetect: Bool = true
     @AppStorage("vpn_alert_enabled") private var vpnAlertEnabled: Bool = false
@@ -35,14 +36,23 @@ struct SettingsTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                // 1. Language
+                // 1. Language & Experience Mode (Beginner vs Expert)
                 Section {
+                    Picker(selection: $isBeginnerMode) {
+                        Text("专家模式").tag(false)
+                        Text("新手极简模式").tag(true)
+                    } label: {
+                        Label("界面模式", systemImage: "sparkles.rectangle.stack")
+                    }
+
                     Picker(selection: $language) {
                         Text("中文简体").tag("zh-Hans")
                         Text("English").tag("en")
                     } label: {
                         Label("语言", systemImage: "globe")
                     }
+                } footer: {
+                    Text(isBeginnerMode ? "新手模式仅保留总开关、智能选优与节点列表；切换专家模式可解锁全部规则、调试器与模块。" : "专家模式开放完整规则调试器、.conf 编辑器、模块与流量统计。")
                 }
 
                 // 2. Advanced

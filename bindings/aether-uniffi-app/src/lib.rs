@@ -510,6 +510,73 @@ impl From<aether_facade::SpeedtestResult> for SpeedtestResult {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RuleSimulationReport {
+    pub host: String,
+    pub port: u16,
+    pub matched_rule: String,
+    pub matched_source: String,
+    pub final_action: String,
+    pub resolved_node: String,
+    pub evaluated_count: u32,
+    pub matched_index: Option<u32>,
+    pub skipped_sample: Vec<String>,
+}
+
+impl From<aether_facade::RuleSimulationReport> for RuleSimulationReport {
+    fn from(v: aether_facade::RuleSimulationReport) -> Self {
+        Self {
+            host: v.host,
+            port: v.port,
+            matched_rule: v.matched_rule,
+            matched_source: v.matched_source,
+            final_action: v.final_action,
+            resolved_node: v.resolved_node,
+            evaluated_count: v.evaluated_count,
+            matched_index: v.matched_index,
+            skipped_sample: v.skipped_sample,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RuleAuditIssue {
+    pub rule_index: u32,
+    pub severity: String,
+    pub kind: String,
+    pub rule_text: String,
+    pub reason: String,
+}
+
+impl From<aether_facade::RuleAuditIssue> for RuleAuditIssue {
+    fn from(v: aether_facade::RuleAuditIssue) -> Self {
+        Self {
+            rule_index: v.rule_index,
+            severity: v.severity,
+            kind: v.kind,
+            rule_text: v.rule_text,
+            reason: v.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RuleAuditReport {
+    pub total_rules: u32,
+    pub issue_count: u32,
+    pub issues: Vec<RuleAuditIssue>,
+}
+
+impl From<aether_facade::RuleAuditReport> for RuleAuditReport {
+    fn from(v: aether_facade::RuleAuditReport) -> Self {
+        Self {
+            total_rules: v.total_rules,
+            issue_count: v.issue_count,
+            issues: v.issues.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 impl From<aether_facade::ModuleView> for ModuleView {
     fn from(v: aether_facade::ModuleView) -> Self {
         Self {
@@ -1280,6 +1347,26 @@ impl ControlPlaneFacade {
             .run_throughput_speedtest()
             .map(Into::into)
             .map_err(Into::into)
+    }
+
+    pub fn simulate_rule(
+        &self,
+        url_or_domain: String,
+        ip: Option<String>,
+        port: Option<u16>,
+    ) -> Result<RuleSimulationReport, AetherError> {
+        self.inner
+            .simulate_rule(url_or_domain, ip, port)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn audit_rules(&self) -> Result<RuleAuditReport, AetherError> {
+        self.inner.audit_rules().map(Into::into).map_err(Into::into)
+    }
+
+    pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
+        self.inner.export_config_format(format).map_err(Into::into)
     }
 }
 

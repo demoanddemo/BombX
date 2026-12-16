@@ -4,9 +4,9 @@ use aether_facade::{
     AetherError, CompileSummary, ConfigFileView, ConnectionSummary, ControlPlaneFacade,
     DailyTrafficView, DnsLookupResult, GroupView, HostMappingView, ImportReport, LocalProxyConfig,
     MemoryPressureLevel, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
-    RuleAction, RuleMatchKind, RuleTestResult, RuleView, SpeedtestResult,
-    SubscriptionImportOptions, SubscriptionView, TelemetryEvent, TelemetrySink, TrafficTick,
-    UnlockCheckReport,
+    RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
+    SpeedtestResult, SubscriptionImportOptions, SubscriptionView, TelemetryEvent, TelemetrySink,
+    TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -315,6 +315,23 @@ impl FrbControlPlane {
 
     pub fn run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError> {
         self.inner.run_throughput_speedtest()
+    }
+
+    pub fn simulate_rule(
+        &self,
+        url_or_domain: String,
+        ip: Option<String>,
+        port: Option<u16>,
+    ) -> Result<RuleSimulationReport, AetherError> {
+        self.inner.simulate_rule(url_or_domain, ip, port)
+    }
+
+    pub fn audit_rules(&self) -> Result<RuleAuditReport, AetherError> {
+        self.inner.audit_rules()
+    }
+
+    pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
+        self.inner.export_config_format(format)
     }
 }
 

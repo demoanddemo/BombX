@@ -74,9 +74,15 @@ struct ConfigTabView: View {
                     }
 
                     NavigationLink {
-                        RuleTesterSubView(vm: vm)
+                        RuleDebuggerView(vm: vm)
                     } label: {
-                        Label("测试规则", systemImage: "flask")
+                        HStack {
+                            Label("规则调试器 & 体检", systemImage: "flask")
+                            Spacer()
+                            Text("模拟 • 体检 • 导出")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     NavigationLink {
