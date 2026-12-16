@@ -9,7 +9,7 @@ use aether_rules::{
     CompileOptions, MatchDecision, MatchInput, Network, RuleExpr, RuleMatcher, SourceRule,
     compile_rules,
 };
-use aether_runtime::{BuiltInTarget, ProtocolConfig};
+use aether_runtime::{BuiltInTarget, ProtocolConfig, TransportConfig};
 
 use crate::{
     AetherError, ErrorCode, RoutingMode, RuleAuditIssue, RuleAuditReport, RuleSimulationReport,
@@ -679,6 +679,16 @@ fn export_surge_conf(nodes: &[IrNode], rules: &[&IrRule]) -> String {
     let mut node_names = Vec::new();
     for n in nodes {
         let name = n.name.replace([',', '='], "_");
+        let tr = match surge_transport(&n.transport) {
+            Ok(tr) => tr,
+            Err(kind) => {
+                // Surge has no such transport: a node without it would not work.
+                out.push_str(&format!(
+                    "# {name}: skipped, Surge does not support the {kind} transport\n"
+                ));
+                continue;
+            }
+        };
         let line = match &n.protocol {
             ProtocolConfig::Shadowsocks {
                 method, password, ..
@@ -693,13 +703,13 @@ fn export_surge_conf(nodes: &[IrNode], rules: &[&IrRule]) -> String {
                     .and_then(|t| t.server_name.as_deref())
                     .unwrap_or(&n.server);
                 format!(
-                    "{name} = trojan, {}, {}, password={password}, sni={sni}",
+                    "{name} = trojan, {}, {}, password={password}, sni={sni}{tr}",
                     n.server, n.port
                 )
             }
             ProtocolConfig::Vmess { uuid, security, .. } => {
                 format!(
-                    "{name} = vmess, {}, {}, username={uuid}, encrypt-method={security}",
+                    "{name} = vmess, {}, {}, username={uuid}, encrypt-method={security}{tr}",
                     n.server, n.port
                 )
             }
@@ -782,6 +792,7 @@ fn export_clash_yaml(nodes: &[IrNode], rules: &[&IrRule]) -> String {
     let mut names = Vec::new();
     for n in nodes {
         let safe_name = n.name.replace('"', "'");
+        let tr = clash_transport(&n.transport);
         let entry = match &n.protocol {
             ProtocolConfig::Shadowsocks {
                 method, password, ..
@@ -790,11 +801,11 @@ fn export_clash_yaml(nodes: &[IrNode], rules: &[&IrRule]) -> String {
                 n.server, n.port
             ),
             ProtocolConfig::Trojan { password } => format!(
-                "  - {{name: \"{safe_name}\", type: trojan, server: {}, port: {}, password: \"{password}\"}}\n",
+                "  - {{name: \"{safe_name}\", type: trojan, server: {}, port: {}, password: \"{password}\"{tr}}}\n",
                 n.server, n.port
             ),
             ProtocolConfig::Vless { uuid, .. } => format!(
-                "  - {{name: \"{safe_name}\", type: vless, server: {}, port: {}, uuid: \"{uuid}\", tls: true}}\n",
+                "  - {{name: \"{safe_name}\", type: vless, server: {}, port: {}, uuid: \"{uuid}\", tls: true{tr}}}\n",
                 n.server, n.port
             ),
             ProtocolConfig::Vmess {
@@ -802,7 +813,7 @@ fn export_clash_yaml(nodes: &[IrNode], rules: &[&IrRule]) -> String {
                 alter_id,
                 security,
             } => format!(
-                "  - {{name: \"{safe_name}\", type: vmess, server: {}, port: {}, uuid: \"{uuid}\", alterId: {alter_id}, cipher: {security}}}\n",
+                "  - {{name: \"{safe_name}\", type: vmess, server: {}, port: {}, uuid: \"{uuid}\", alterId: {alter_id}, cipher: {security}{tr}}}\n",
                 n.server, n.port
             ),
             ProtocolConfig::Hysteria2 { password, .. } => format!(
@@ -874,6 +885,7 @@ fn export_singbox_json(nodes: &[IrNode], rules: &[&IrRule]) -> String {
     let mut tags = Vec::new();
     for n in nodes {
         let tag = n.name.replace('"', "'");
+        let tr = singbox_transport(&n.transport);
         let obj = match &n.protocol {
             ProtocolConfig::Shadowsocks {
                 method, password, ..
@@ -882,11 +894,15 @@ fn export_singbox_json(nodes: &[IrNode], rules: &[&IrRule]) -> String {
                 n.server, n.port
             ),
             ProtocolConfig::Trojan { password } => format!(
-                r#"    {{"type": "trojan", "tag": "{tag}", "server": "{}", "server_port": {}, "password": "{password}", "tls": {{"enabled": true}}}}"#,
+                r#"    {{"type": "trojan", "tag": "{tag}", "server": "{}", "server_port": {}, "password": "{password}", "tls": {{"enabled": true}}{tr}}}"#,
                 n.server, n.port
             ),
             ProtocolConfig::Vless { uuid, .. } => format!(
-                r#"    {{"type": "vless", "tag": "{tag}", "server": "{}", "server_port": {}, "uuid": "{uuid}", "tls": {{"enabled": true}}}}"#,
+                r#"    {{"type": "vless", "tag": "{tag}", "server": "{}", "server_port": {}, "uuid": "{uuid}", "tls": {{"enabled": true}}{tr}}}"#,
+                n.server, n.port
+            ),
+            ProtocolConfig::Vmess { uuid, security, .. } => format!(
+                r#"    {{"type": "vmess", "tag": "{tag}", "server": "{}", "server_port": {}, "uuid": "{uuid}", "security": "{security}"{tr}}}"#,
                 n.server, n.port
             ),
             ProtocolConfig::Hysteria2 { password, .. } => format!(
@@ -952,6 +968,128 @@ fn export_singbox_json(nodes: &[IrNode], rules: &[&IrRule]) -> String {
         all_outbounds.join(",\n"),
         route_rules.join(",\n")
     )
+}
+
+/// Surge proxy-line suffix for a transport; `Err` names a transport Surge
+/// lacks (gRPC, HTTP/2, HTTPUpgrade, QUIC-only are not Surge options).
+fn surge_transport(t: &TransportConfig) -> Result<String, &'static str> {
+    match t {
+        TransportConfig::Tcp | TransportConfig::Quic => Ok(String::new()),
+        TransportConfig::Ws {
+            path,
+            host,
+            headers,
+            ..
+        } => {
+            let mut hdrs: Vec<String> = host.iter().map(|h| format!("Host:{h}")).collect();
+            hdrs.extend(headers.iter().map(|(k, v)| format!("{k}:{v}")));
+            let hdrs = if hdrs.is_empty() {
+                String::new()
+            } else {
+                format!(", ws-headers={}", hdrs.join("|"))
+            };
+            Ok(format!(", ws=true, ws-path={path}{hdrs}"))
+        }
+        TransportConfig::Grpc { .. } => Err("gRPC"),
+        TransportConfig::H2 { .. } => Err("HTTP/2"),
+        TransportConfig::HttpUpgrade { .. } => Err("HTTPUpgrade"),
+    }
+}
+
+fn q(s: &str) -> String {
+    serde_json::Value::String(s.to_string()).to_string()
+}
+
+/// Clash/mihomo flow-mapping fields for a transport (leading `, `).
+fn clash_transport(t: &TransportConfig) -> String {
+    let headers_of = |host: &Option<String>, headers: &[(String, String)]| {
+        let mut h: Vec<String> = host.iter().map(|v| format!("Host: {}", q(v))).collect();
+        h.extend(headers.iter().map(|(k, v)| format!("{}: {}", q(k), q(v))));
+        if h.is_empty() {
+            String::new()
+        } else {
+            format!(", headers: {{{}}}", h.join(", "))
+        }
+    };
+    match t {
+        TransportConfig::Tcp | TransportConfig::Quic => String::new(),
+        TransportConfig::Ws {
+            path,
+            host,
+            headers,
+            ..
+        } => format!(
+            ", network: ws, ws-opts: {{path: {}{}}}",
+            q(path),
+            headers_of(host, headers)
+        ),
+        TransportConfig::HttpUpgrade {
+            path,
+            host,
+            headers,
+        } => format!(
+            ", network: ws, ws-opts: {{path: {}{}, v2ray-http-upgrade: true}}",
+            q(path),
+            headers_of(host, headers)
+        ),
+        TransportConfig::Grpc { service_name, .. } => format!(
+            ", network: grpc, grpc-opts: {{grpc-service-name: {}}}",
+            q(service_name)
+        ),
+        TransportConfig::H2 { path, hosts } => format!(
+            ", network: h2, h2-opts: {{host: [{}], path: {}}}",
+            hosts.iter().map(|h| q(h)).collect::<Vec<_>>().join(", "),
+            q(path)
+        ),
+    }
+}
+
+/// sing-box `"transport"` member for a transport (leading `, `).
+fn singbox_transport(t: &TransportConfig) -> String {
+    use serde_json::json;
+    let v = match t {
+        TransportConfig::Tcp | TransportConfig::Quic => return String::new(),
+        TransportConfig::Ws {
+            path,
+            host,
+            headers,
+            ..
+        } => {
+            let mut h = serde_json::Map::new();
+            if let Some(host) = host {
+                h.insert("Host".into(), json!(host));
+            }
+            for (k, v) in headers {
+                h.insert(k.clone(), json!(v));
+            }
+            json!({"type": "ws", "path": path, "headers": h})
+        }
+        TransportConfig::HttpUpgrade {
+            path,
+            host,
+            headers,
+        } => {
+            let mut v = json!({"type": "httpupgrade", "path": path});
+            if let Some(obj) = v.as_object_mut() {
+                if let Some(host) = host {
+                    obj.insert("host".into(), json!(host));
+                }
+                if !headers.is_empty() {
+                    let h: serde_json::Map<String, serde_json::Value> =
+                        headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+                    obj.insert("headers".into(), serde_json::Value::Object(h));
+                }
+            }
+            v
+        }
+        TransportConfig::Grpc { service_name, .. } => {
+            json!({"type": "grpc", "service_name": service_name})
+        }
+        TransportConfig::H2 { path, hosts } => {
+            json!({"type": "http", "host": hosts, "path": path})
+        }
+    };
+    format!(r#", "transport": {v}"#)
 }
 
 fn map_sb_target(t: &RuleTarget) -> String {

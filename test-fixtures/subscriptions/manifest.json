@@ -827,6 +827,130 @@
           }
         ]
       }
+    },
+    {
+      "file": "clash/transports.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 4,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "VLESS gRPC",
+          "protocol": "Vless"
+        },
+        {
+          "name": "VMess H2 list",
+          "protocol": "Vmess"
+        },
+        {
+          "name": "VMess H2 string host",
+          "protocol": "Vmess"
+        },
+        {
+          "name": "Trojan HTTPUpgrade",
+          "protocol": "Trojan"
+        }
+      ]
+    },
+    {
+      "file": "singbox/transports.json",
+      "detected_format": "SingBox",
+      "expect": {
+        "result": "ok",
+        "nodes": 4,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "VLESS gRPC",
+          "protocol": "Vless"
+        },
+        {
+          "name": "VMess H2",
+          "protocol": "Vmess"
+        },
+        {
+          "name": "VMess H2 string host",
+          "protocol": "Vmess"
+        },
+        {
+          "name": "Trojan HTTPUpgrade",
+          "protocol": "Trojan"
+        }
+      ]
+    },
+    {
+      "file": "uri/transports.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 5,
+        "groups": 0,
+        "rules": 0,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "VLESS gRPC",
+          "protocol": "Vless"
+        },
+        {
+          "name": "VLESS H2",
+          "protocol": "Vless"
+        },
+        {
+          "name": "Trojan HTTPUpgrade",
+          "protocol": "Trojan"
+        },
+        {
+          "name": "VMess gRPC no path",
+          "protocol": "Vmess"
+        },
+        {
+          "name": "VMess HTTPUpgrade",
+          "protocol": "Vmess"
+        }
+      ]
+    },
+    {
+      "file": "shadowrocket/transports.conf",
+      "detected_format": "ShadowrocketConf",
+      "expect": {
+        "result": "ok",
+        "nodes": 5,
+        "groups": 0,
+        "rules": 1,
+        "warnings": []
+      },
+      "node_checks": [
+        {
+          "name": "VLESS gRPC",
+          "protocol": "Vless"
+        },
+        {
+          "name": "VMess H2",
+          "protocol": "Vmess"
+        },
+        {
+          "name": "Trojan HTTPUpgrade",
+          "protocol": "Trojan"
+        },
+        {
+          "name": "VMess WS",
+          "protocol": "Vmess"
+        },
+        {
+          "name": "Trojan Surge WS",
+          "protocol": "Trojan"
+        }
+      ]
     }
   ]
 }

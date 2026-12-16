@@ -469,23 +469,46 @@ fn build_singbox_transport(obj: &Map<String, Value>, otype: &str) -> TransportCo
             service_name: json_str(tr, "service_name").unwrap_or("").to_string(),
             authority: None,
         },
-        "httpupgrade" => TransportConfig::HttpUpgrade {
-            path: json_str(tr, "path").unwrap_or("/").to_string(),
-            host: json_str(tr, "host").map(str::to_string),
-            headers: Vec::new(),
-        },
+        "httpupgrade" => {
+            // `headers` values are a string or a list of strings; `Host`
+            // there stands in for a missing `host`.
+            let mut host = json_str(tr, "host").map(str::to_string);
+            let mut headers = Vec::new();
+            if let Some(h) = tr.get("headers").and_then(Value::as_object) {
+                for (k, v) in h {
+                    let value = match v {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Array(a) => a.iter().find_map(Value::as_str).map(str::to_string),
+                        _ => None,
+                    };
+                    let Some(value) = value else { continue };
+                    if k.eq_ignore_ascii_case("host") {
+                        if host.is_none() {
+                            host = Some(value);
+                        }
+                    } else {
+                        headers.push((k.clone(), value));
+                    }
+                }
+            }
+            TransportConfig::HttpUpgrade {
+                path: json_str(tr, "path").unwrap_or("/").to_string(),
+                host,
+                headers,
+            }
+        }
         "http" => TransportConfig::H2 {
             path: json_str(tr, "path").unwrap_or("/").to_string(),
-            hosts: tr
-                .get("host")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            // A list in sing-box; a single string is accepted too.
+            hosts: match tr.get("host") {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                Some(Value::String(h)) => vec![h.clone()],
+                _ => Vec::new(),
+            },
         },
         "quic" => TransportConfig::Quic,
         _ => TransportConfig::Tcp,

@@ -435,13 +435,26 @@ fn parse_vmess(rest: &str, index: u32) -> Result<IrNode, EntryFailure> {
             max_early_data: None,
             early_data_header_name: None,
         },
+        // v2rayN: `path` is the service name; an absent path means none
+        // (not "/", which would be taken as a full request path).
         "grpc" => TransportConfig::Grpc {
-            service_name: path,
+            service_name: obj
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             authority: host,
+        },
+        "httpupgrade" => TransportConfig::HttpUpgrade {
+            path,
+            host,
+            headers: Vec::new(),
         },
         "h2" | "http" => TransportConfig::H2 {
             path,
-            hosts: host.into_iter().collect(),
+            hosts: host
+                .map(|h| h.split(',').map(|s| s.trim().to_string()).collect())
+                .unwrap_or_default(),
         },
         "quic" => TransportConfig::Quic,
         _ => TransportConfig::Tcp,

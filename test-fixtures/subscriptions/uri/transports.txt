@@ -1,0 +1,6 @@
+# Aether fixture (M4.7 T6): gRPC / H2 / HTTPUpgrade in share links
+vless://00000000-0000-4000-8000-000000000091@203.0.113.90:443?encryption=none&security=tls&sni=grpc.example.com&type=grpc&serviceName=svc-name&authority=auth.example.com#VLESS%20gRPC
+vless://00000000-0000-4000-8000-000000000092@203.0.113.91:443?encryption=none&security=tls&type=h2&host=a.example.com,b.example.com&path=%2Fh2#VLESS%20H2
+trojan://fixture-trojan-pass@203.0.113.92:443?security=tls&type=httpupgrade&host=up.example.com&path=%2Fup#Trojan%20HTTPUpgrade
+vmess://eyJ2IjoiMiIsInBzIjoiVk1lc3MgZ1JQQyBubyBwYXRoIiwiYWRkIjoiMjAzLjAuMTEzLjkzIiwicG9ydCI6IjQ0MyIsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDk0IiwiYWlkIjoiMCIsInNjeSI6ImF1dG8iLCJuZXQiOiJncnBjIiwiaG9zdCI6ImF1dGguZXhhbXBsZS5jb20iLCJ0bHMiOiJ0bHMifQ==
+vmess://eyJ2IjoiMiIsInBzIjoiVk1lc3MgSFRUUFVwZ3JhZGUiLCJhZGQiOiIyMDMuMC4xMTMuOTQiLCJwb3J0IjoiNDQzIiwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwOTUiLCJhaWQiOiIwIiwic2N5IjoiYXV0byIsIm5ldCI6Imh0dHB1cGdyYWRlIiwiaG9zdCI6InVwLmV4YW1wbGUuY29tIiwicGF0aCI6Ii91cCIsInRscyI6InRscyJ9

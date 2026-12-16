@@ -1,0 +1,47 @@
+# Aether fixture (M4.7 T6): gRPC / H2 / HTTPUpgrade field mapping in Clash/mihomo
+proxies:
+  - name: "VLESS gRPC"
+    type: vless
+    server: 203.0.113.70
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000071
+    tls: true
+    servername: grpc.example.com
+    network: grpc
+    grpc-opts:
+      grpc-service-name: svc-name
+  - name: "VMess H2 list"
+    type: vmess
+    server: 203.0.113.71
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000072
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: h2
+    h2-opts:
+      host: [a.example.com, b.example.com]
+      path: /h2
+  - name: "VMess H2 string host"
+    type: vmess
+    server: 203.0.113.72
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000073
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: h2
+    h2-opts:
+      host: c.example.com
+  - name: "Trojan HTTPUpgrade"
+    type: trojan
+    server: 203.0.113.73
+    port: 443
+    password: fixture-trojan-pass
+    network: ws
+    ws-opts:
+      path: /up
+      headers:
+        Host: up.example.com
+        X-Test: "1"
+      v2ray-http-upgrade: true

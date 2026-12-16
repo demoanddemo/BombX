@@ -477,15 +477,37 @@ fn build_clash_transport(map: &yaml_rust2::yaml::Hash, ptype: &str) -> Transport
                 .and_then(|m| yaml_str(m, "path"))
                 .unwrap_or("/")
                 .to_string();
-            let host = ws_map
+            let header_map = ws_map
                 .and_then(|m| map_get(m, "headers"))
-                .and_then(Yaml::as_hash)
+                .and_then(Yaml::as_hash);
+            let host = header_map
                 .and_then(|h| yaml_str(h, "Host"))
                 .map(str::to_string);
+            // Headers other than `Host` are kept in source order.
+            let headers: Vec<(String, String)> = header_map
+                .map(|h| {
+                    h.iter()
+                        .filter_map(|(k, v)| Some((k.as_str()?, v.as_str()?)))
+                        .filter(|(k, _)| *k != "Host")
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // mihomo spells V2Ray HTTPUpgrade as `ws-opts.v2ray-http-upgrade`.
+            if ws_map
+                .and_then(|m| yaml_bool(m, "v2ray-http-upgrade"))
+                .unwrap_or(false)
+            {
+                return TransportConfig::HttpUpgrade {
+                    path,
+                    host,
+                    headers,
+                };
+            }
             TransportConfig::Ws {
                 path,
                 host,
-                headers: Vec::new(),
+                headers,
                 max_early_data: ws_map
                     .and_then(|m| yaml_u64(m, "max-early-data"))
                     .and_then(|v| u32::try_from(v).ok()),
@@ -510,16 +532,16 @@ fn build_clash_transport(map: &yaml_rust2::yaml::Hash, ptype: &str) -> Transport
                 .and_then(|m| yaml_str(m, "path"))
                 .unwrap_or("/")
                 .to_string();
-            let hosts = h2_map
-                .and_then(|m| map_get(m, "host"))
-                .and_then(Yaml::as_vec)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Yaml::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
+            // `host` is a list in mihomo; a single string is accepted too.
+            let hosts = match h2_map.and_then(|m| map_get(m, "host")) {
+                Some(Yaml::Array(arr)) => arr
+                    .iter()
+                    .filter_map(Yaml::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                Some(Yaml::String(h)) => vec![h.clone()],
+                _ => Vec::new(),
+            };
             TransportConfig::H2 { path, hosts }
         }
         _ => TransportConfig::Tcp,

@@ -500,6 +500,8 @@ fn parse_sr_proxy_line(line: &str, index: u32) -> Result<IrNode, ParseWarning> {
 
     let transport = if matches!(ptype.as_str(), "hysteria2" | "hy2" | "tuic") {
         TransportConfig::Quic
+    } else if matches!(ptype.as_str(), "vless" | "vmess" | "trojan") {
+        sr_transport(&kv)
     } else {
         TransportConfig::Tcp
     };
@@ -517,4 +519,66 @@ fn parse_sr_proxy_line(line: &str, index: u32) -> Result<IrNode, ParseWarning> {
         tls,
         udp_enabled: true,
     })
+}
+
+/// Transport of a VLESS / VMess / Trojan line: Shadowrocket's
+/// `obfs=websocket|grpc|h2|httpupgrade` with `obfs-host` / `obfs-uri` (or
+/// `path`), or Surge's `ws=true` with `ws-path` / `ws-headers=Host:x|K:v`.
+/// For gRPC the service name is `grpc-service-name`, else `obfs-uri` / `path`
+/// without its leading `/`.
+fn sr_transport(kv: &HashMap<String, String>) -> TransportConfig {
+    let get = |k: &str| kv.get(k).map(String::as_str).filter(|v| !v.is_empty());
+    let path = get("obfs-uri").or_else(|| get("path"));
+    let host = get("obfs-host").map(str::to_string);
+    let obfs = get("obfs").map(str::to_ascii_lowercase);
+    match obfs.as_deref() {
+        Some("websocket" | "ws") => TransportConfig::Ws {
+            path: path.unwrap_or("/").to_string(),
+            host,
+            headers: Vec::new(),
+            max_early_data: None,
+            early_data_header_name: None,
+        },
+        Some("grpc") => TransportConfig::Grpc {
+            service_name: get("grpc-service-name")
+                .or(path)
+                .unwrap_or("")
+                .trim_start_matches('/')
+                .to_string(),
+            authority: host,
+        },
+        Some("h2" | "http") => TransportConfig::H2 {
+            path: path.unwrap_or("/").to_string(),
+            hosts: host
+                .map(|h| h.split('|').map(|s| s.trim().to_string()).collect())
+                .unwrap_or_default(),
+        },
+        Some("httpupgrade") => TransportConfig::HttpUpgrade {
+            path: path.unwrap_or("/").to_string(),
+            host,
+            headers: Vec::new(),
+        },
+        _ if get("ws").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1") => {
+            let mut host = None;
+            let mut headers = Vec::new();
+            for pair in get("ws-headers").unwrap_or("").split('|') {
+                if let Some((k, v)) = pair.split_once(':') {
+                    let (k, v) = (k.trim(), v.trim().trim_matches('"'));
+                    if k.eq_ignore_ascii_case("host") {
+                        host = Some(v.to_string());
+                    } else if !k.is_empty() {
+                        headers.push((k.to_string(), v.to_string()));
+                    }
+                }
+            }
+            TransportConfig::Ws {
+                path: get("ws-path").unwrap_or("/").to_string(),
+                host,
+                headers,
+                max_early_data: None,
+                early_data_header_name: None,
+            }
+        }
+        _ => TransportConfig::Tcp,
+    }
 }
