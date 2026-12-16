@@ -34,6 +34,9 @@ final class AetherViewModel: ObservableObject {
     @Published var localProxyConfig: LocalProxyConfig = LocalProxyConfig(enabled: false, port: 7890, allowLan: false)
     @Published var rewriteRules: [RewriteRuleView] = []
     @Published var rewriteTestResult: RewriteTestResult? = nil
+    @Published var configFiles: [ConfigFileView] = []
+    @Published var modules: [ModuleView] = []
+    @Published var wifiUploadUrl: String? = nil
     @Published var recentConnections: [ConnectionSummary] = []
     @Published var latestTick: TrafficTick? = nil
     @Published var downloadHistory: [UInt64] = []
@@ -99,6 +102,8 @@ final class AetherViewModel: ObservableObject {
             self.dailyTraffic = try facade.getDailyTraffic(days: 7)
             self.localProxyConfig = try facade.getLocalProxyConfig()
             self.rewriteRules = try facade.listRewriteRules()
+            self.configFiles = try facade.listConfigFiles()
+            self.modules = try facade.listModules()
             if self.activeProfileId == nil {
                 self.activeProfileId = self.subscriptions.first?.profileId
             }
@@ -477,6 +482,107 @@ final class AetherViewModel: ObservableObject {
         } catch {
             self.lastError = describeError(error)
         }
+    }
+
+    func activateConfigFile(profileId: String) {
+        guard let facade else { return }
+        do {
+            let _ = try facade.activateConfigFile(profileId: profileId)
+            self.activeProfileId = profileId
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func getConfigRawContent(profileId: String) -> String {
+        guard let facade else { return "" }
+        return (try? facade.getConfigRawContent(profileId: profileId)) ?? ""
+    }
+
+    func resetDefaultConfig() {
+        guard let facade else { return }
+        do {
+            let def = try facade.resetDefaultConfig()
+            self.activeProfileId = def.profileId
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func saveModule(name: String?, rawContent: String, sourceUrl: String? = nil) {
+        guard let facade else { return }
+        do {
+            let _ = try facade.saveModule(name: name, rawContent: rawContent, sourceUrl: sourceUrl)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func fetchModuleUrl(url: String) {
+        guard let facade else { return }
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.fetchModuleUrl(url: url)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success:
+                    self.lastError = nil
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func setModuleEnabled(moduleId: String, enabled: Bool) {
+        guard let facade else { return }
+        do {
+            try facade.setModuleEnabled(moduleId: moduleId, enabled: enabled)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func deleteModule(moduleId: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteModule(moduleId: moduleId)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func startWifiUpload(port: UInt16 = 8080) {
+        guard let facade else { return }
+        do {
+            self.wifiUploadUrl = try facade.startWifiUpload(port: port)
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func stopWifiUpload() {
+        guard let facade else { return }
+        let _ = try? facade.stopWifiUpload()
+        self.wifiUploadUrl = nil
+        refreshViews()
     }
 
     func toggleTunnel() {

@@ -410,6 +410,52 @@ impl From<aether_facade::RewriteTestResult> for RewriteTestResult {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source_url: Option<String>,
+    pub enabled: bool,
+    pub updated_at_ms: u64,
+}
+
+impl From<aether_facade::ModuleView> for ModuleView {
+    fn from(v: aether_facade::ModuleView) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            description: v.description,
+            source_url: v.source_url,
+            enabled: v.enabled,
+            updated_at_ms: v.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ConfigFileView {
+    pub profile_id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub updated_at_ms: u64,
+    pub is_active: bool,
+    pub is_default: bool,
+}
+
+impl From<aether_facade::ConfigFileView> for ConfigFileView {
+    fn from(v: aether_facade::ConfigFileView) -> Self {
+        Self {
+            profile_id: v.profile_id,
+            name: v.name,
+            size_bytes: v.size_bytes,
+            updated_at_ms: v.updated_at_ms,
+            is_active: v.is_active,
+            is_default: v.is_default,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum WarningScope {
     Node,
@@ -1007,6 +1053,77 @@ impl ControlPlaneFacade {
             .test_rewrite_url(url)
             .map(Into::into)
             .map_err(Into::into)
+    }
+
+    pub fn list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError> {
+        self.inner
+            .list_config_files()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn activate_config_file(&self, profile_id: String) -> Result<CompileSummary, AetherError> {
+        self.inner
+            .activate_config_file(profile_id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn get_config_raw_content(&self, profile_id: String) -> Result<String, AetherError> {
+        self.inner
+            .get_config_raw_content(profile_id)
+            .map_err(Into::into)
+    }
+
+    pub fn reset_default_config(&self) -> Result<ConfigFileView, AetherError> {
+        self.inner
+            .reset_default_config()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_modules(&self) -> Result<Vec<ModuleView>, AetherError> {
+        self.inner
+            .list_modules()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn save_module(
+        &self,
+        name: Option<String>,
+        raw_content: String,
+        source_url: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        self.inner
+            .save_module(name, raw_content, source_url)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn fetch_module_url(&self, url: String) -> Result<ModuleView, AetherError> {
+        self.inner
+            .fetch_module_url(url)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_module_enabled(&self, module_id: String, enabled: bool) -> Result<(), AetherError> {
+        self.inner
+            .set_module_enabled(module_id, enabled)
+            .map_err(Into::into)
+    }
+
+    pub fn delete_module(&self, module_id: String) -> Result<(), AetherError> {
+        self.inner.delete_module(module_id).map_err(Into::into)
+    }
+
+    pub fn start_wifi_upload(&self, port: u16) -> Result<String, AetherError> {
+        self.inner.start_wifi_upload(port).map_err(Into::into)
+    }
+
+    pub fn stop_wifi_upload(&self) -> Result<(), AetherError> {
+        self.inner.stop_wifi_upload().map_err(Into::into)
     }
 }
 

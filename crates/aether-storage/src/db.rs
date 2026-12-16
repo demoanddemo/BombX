@@ -70,6 +70,18 @@ pub struct StoredRewriteRule {
     pub enabled: bool,
 }
 
+/// Persisted Shadowrocket/Surge-compatible configuration module (`#!name=`, `#!desc=`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredModule {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source_url: Option<String>,
+    pub raw_content: String,
+    pub enabled: bool,
+    pub updated_at_ms: i64,
+}
+
 /// Control-plane SQLite store.
 pub struct Storage {
     conn: Connection,
@@ -151,6 +163,16 @@ impl Storage {
                 action TEXT NOT NULL,
                 replacement TEXT,
                 enabled INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS modules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                source_url TEXT,
+                raw_content TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at_ms INTEGER NOT NULL
             );
             "#,
         )?;
@@ -605,6 +627,74 @@ impl Storage {
         let n = self
             .conn
             .execute("DELETE FROM rewrite_rules WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    /// Inserts or updates a configuration module.
+    pub fn save_module(&self, module: &StoredModule) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO modules (id, name, description, source_url, raw_content, enabled, updated_at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                source_url = excluded.source_url,
+                raw_content = excluded.raw_content,
+                enabled = excluded.enabled,
+                updated_at_ms = excluded.updated_at_ms
+            "#,
+            params![
+                module.id,
+                module.name,
+                module.description,
+                module.source_url,
+                module.raw_content,
+                if module.enabled { 1i64 } else { 0i64 },
+                module.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all saved modules ordered by updated_at_ms DESC.
+    pub fn list_modules(&self) -> Result<Vec<StoredModule>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, description, source_url, raw_content, enabled, updated_at_ms FROM modules ORDER BY updated_at_ms DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let en: i64 = r.get(5)?;
+            Ok(StoredModule {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                source_url: r.get(3)?,
+                raw_content: r.get(4)?,
+                enabled: en != 0,
+                updated_at_ms: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Toggles a module's enabled state.
+    pub fn set_module_enabled(&self, id: &str, enabled: bool) -> Result<bool, StorageError> {
+        let n = self.conn.execute(
+            "UPDATE modules SET enabled = ?2 WHERE id = ?1",
+            params![id, if enabled { 1i64 } else { 0i64 }],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Deletes a module by ID.
+    pub fn delete_module(&self, id: &str) -> Result<bool, StorageError> {
+        let n = self
+            .conn
+            .execute("DELETE FROM modules WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
 }

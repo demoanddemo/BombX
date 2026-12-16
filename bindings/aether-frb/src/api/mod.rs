@@ -1,11 +1,11 @@
 //! Public Dart-facing API scanned by `flutter_rust_bridge_codegen`.
 
 use aether_facade::{
-    AetherError, CompileSummary, ConnectionSummary, ControlPlaneFacade, DailyTrafficView,
-    DnsLookupResult, GroupView, HostMappingView, ImportReport, LocalProxyConfig,
-    MemoryPressureLevel, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
-    RuleMatchKind, RuleTestResult, RuleView, SubscriptionView, TelemetryEvent, TelemetrySink,
-    TrafficTick,
+    AetherError, CompileSummary, ConfigFileView, ConnectionSummary, ControlPlaneFacade,
+    DailyTrafficView, DnsLookupResult, GroupView, HostMappingView, ImportReport, LocalProxyConfig,
+    MemoryPressureLevel, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
+    RuleAction, RuleMatchKind, RuleTestResult, RuleView, SubscriptionView, TelemetryEvent,
+    TelemetrySink, TrafficTick,
 };
 use flutter_rust_bridge::frb;
 
@@ -212,6 +212,55 @@ impl FrbControlPlane {
 
     pub fn test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError> {
         self.inner.test_rewrite_url(url)
+    }
+
+    pub fn list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError> {
+        self.inner.list_config_files()
+    }
+
+    pub fn activate_config_file(&self, profile_id: String) -> Result<CompileSummary, AetherError> {
+        self.inner.activate_config_file(profile_id)
+    }
+
+    pub fn get_config_raw_content(&self, profile_id: String) -> Result<String, AetherError> {
+        self.inner.get_config_raw_content(profile_id)
+    }
+
+    pub fn reset_default_config(&self) -> Result<ConfigFileView, AetherError> {
+        self.inner.reset_default_config()
+    }
+
+    pub fn list_modules(&self) -> Result<Vec<ModuleView>, AetherError> {
+        self.inner.list_modules()
+    }
+
+    pub fn save_module(
+        &self,
+        name: Option<String>,
+        raw_content: String,
+        source_url: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        self.inner.save_module(name, raw_content, source_url)
+    }
+
+    pub fn fetch_module_url(&self, url: String) -> Result<ModuleView, AetherError> {
+        self.inner.fetch_module_url(url)
+    }
+
+    pub fn set_module_enabled(&self, module_id: String, enabled: bool) -> Result<(), AetherError> {
+        self.inner.set_module_enabled(module_id, enabled)
+    }
+
+    pub fn delete_module(&self, module_id: String) -> Result<(), AetherError> {
+        self.inner.delete_module(module_id)
+    }
+
+    pub fn start_wifi_upload(&self, port: u16) -> Result<String, AetherError> {
+        self.inner.start_wifi_upload(port)
+    }
+
+    pub fn stop_wifi_upload(&self) -> Result<(), AetherError> {
+        self.inner.stop_wifi_upload()
     }
 }
 

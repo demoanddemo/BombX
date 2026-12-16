@@ -25,6 +25,8 @@ use thiserror::Error;
 mod dns_tool;
 #[cfg(feature = "control-plane")]
 mod sub_fetch;
+#[cfg(feature = "control-plane")]
+mod wifi_upload;
 
 // ---------------------------------------------------------------------------
 // Shared Error Model
@@ -219,6 +221,28 @@ pub struct RewriteTestResult {
     pub output: String,
 }
 
+/// Shadowrocket/Surge-compatible configuration module (`#!name=`, `#!desc=`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source_url: Option<String>,
+    pub enabled: bool,
+    pub updated_at_ms: u64,
+}
+
+/// Local configuration file summary shown in the Shadowrocket-style Config tab.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigFileView {
+    pub profile_id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub updated_at_ms: u64,
+    pub is_active: bool,
+    pub is_default: bool,
+}
+
 /// Which list inside the source document a warning refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WarningScope {
@@ -403,7 +427,7 @@ pub struct ControlPlaneFacade {
     data_dir: String,
     shared_dir: String,
     ipc_endpoint: String,
-    state: std::sync::Mutex<control_plane_impl::ControlPlaneState>,
+    state: std::sync::Arc<std::sync::Mutex<control_plane_impl::ControlPlaneState>>,
 }
 
 #[cfg(feature = "control-plane")]
@@ -426,15 +450,16 @@ mod control_plane_impl {
         BuiltInTarget, GroupMember, GroupStrategy as RtGroupStrategy, ProtocolKind,
     };
     use aether_storage::{
-        LogRedactor, Storage, StorageError, StoredRewriteRule, StoredSubscription, UserOverrideRule,
+        LogRedactor, Storage, StorageError, StoredModule, StoredRewriteRule, StoredSubscription,
+        UserOverrideRule,
     };
 
     use super::{
-        AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConnectionSummary,
-        DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView, ImportReport,
-        LocalProxyConfig, NodeView, ParseWarning, ParseWarningCode, ProxyProtocol, RewriteRuleView,
-        RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind, RuleTestResult, RuleView,
-        SubscriptionView, WarningScope,
+        AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConfigFileView,
+        ConnectionSummary, DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView,
+        ImportReport, LocalProxyConfig, ModuleView, NodeView, ParseWarning, ParseWarningCode,
+        ProxyProtocol, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind,
+        RuleTestResult, RuleView, SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -446,6 +471,7 @@ mod control_plane_impl {
         pub routing_mode: RoutingMode,
         pub node_rtts: HashMap<String, u32>,
         pub rule_sets: HashMap<String, Vec<SourceRule>>,
+        pub wifi_upload: Option<crate::wifi_upload::WifiUploadServer>,
         pub next_profile_seq: u64,
         pub next_generation: u64,
         pub next_rule_seq: u64,
@@ -884,6 +910,7 @@ mod control_plane_impl {
                             rules.push(sr);
                         }
                     }
+                    rules.extend(collect_enabled_module_rules(store)?);
                 }
                 rules.extend(profile.rules.iter().map(ir_rule_to_source));
                 let has_final = rules.iter().any(|r| matches!(r, SourceRule::Final { .. }));
@@ -2144,6 +2171,7 @@ mod control_plane_impl {
                     source_rules.push(sr);
                 }
             }
+            source_rules.extend(collect_enabled_module_rules(store)?);
         }
         if let Some(pid) = state.active_profile_id.as_deref()
             && let Some(profile) = state.profiles.get(pid)
@@ -2597,6 +2625,360 @@ mod control_plane_impl {
         })
     }
 
+    fn parse_module_metadata(raw: &str) -> (Option<String>, String) {
+        let mut name = None;
+        let mut desc = String::new();
+        for line in raw.lines().take(20) {
+            let t = line.trim();
+            if let Some(v) = t.strip_prefix("#!name=") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    name = Some(s.to_string());
+                }
+            } else if let Some(v) = t.strip_prefix("#!desc=") {
+                desc = v.trim().to_string();
+            }
+        }
+        (name, desc)
+    }
+
+    pub fn collect_enabled_module_rules(store: &Storage) -> Result<Vec<SourceRule>, AetherError> {
+        let mut out = Vec::new();
+        for m in store.list_modules().map_err(map_storage_err)? {
+            if !m.enabled {
+                continue;
+            }
+            let mut in_rule_section = false;
+            for line in m.raw_content.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+                    continue;
+                }
+                if t.starts_with('[') && t.ends_with(']') {
+                    in_rule_section = t.eq_ignore_ascii_case("[Rule]");
+                    continue;
+                }
+                if !in_rule_section {
+                    continue;
+                }
+                let parts: Vec<&str> = t.split(',').map(str::trim).collect();
+                if parts.len() >= 3 {
+                    let kind = parts[0].to_ascii_uppercase();
+                    let pat = parts[1].to_string();
+                    let target = parts[2].to_string();
+                    match kind.as_str() {
+                        "DOMAIN" => out.push(SourceRule::DomainExact {
+                            domain: pat,
+                            target,
+                        }),
+                        "DOMAIN-SUFFIX" => out.push(SourceRule::DomainSuffix {
+                            suffix: pat,
+                            target,
+                        }),
+                        "DOMAIN-KEYWORD" => out.push(SourceRule::DomainKeyword {
+                            keyword: pat,
+                            target,
+                        }),
+                        "IP-CIDR" | "IP-CIDR6" => out.push(SourceRule::IpCidr {
+                            cidr: pat,
+                            target,
+                            no_resolve: parts.iter().any(|p| p.eq_ignore_ascii_case("no-resolve")),
+                        }),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_config_files(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<ConfigFileView>, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(Vec::new());
+        };
+        let default_id = store
+            .get_setting("default_profile_id")
+            .map_err(map_storage_err)?;
+        let active_id = state.active_profile_id.as_deref();
+        let subs = store.list_subscriptions().map_err(map_storage_err)?;
+        Ok(subs
+            .into_iter()
+            .map(|s| {
+                let is_active = active_id == Some(s.profile_id.as_str());
+                let is_default = default_id.as_deref() == Some(s.profile_id.as_str())
+                    || s.name.eq_ignore_ascii_case("default.conf");
+                ConfigFileView {
+                    profile_id: s.profile_id.clone(),
+                    name: if s.name.is_empty() {
+                        format!("{}.conf", s.profile_id)
+                    } else {
+                        s.name
+                    },
+                    size_bytes: s.raw_content.len() as u64,
+                    updated_at_ms: s.updated_at_ms.max(0) as u64,
+                    is_active,
+                    is_default,
+                }
+            })
+            .collect())
+    }
+
+    pub fn activate_config_file(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        profile_id: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        if !state.profiles.contains_key(profile_id)
+            && let Some(store) = &state.storage
+            && let Some(sub) = store
+                .load_subscription(profile_id)
+                .map_err(map_storage_err)?
+            && !sub.raw_content.trim().is_empty()
+        {
+            let mut outcome = parse_subscription(&sub.raw_content).map_err(map_ir_err)?;
+            outcome.profile.profile_id = profile_id.to_string();
+            ensure_default_group(&mut outcome.profile);
+            state
+                .profiles
+                .insert(profile_id.to_string(), outcome.profile);
+        }
+        if let Some(store) = &state.storage {
+            store
+                .set_setting("active_profile_id", profile_id)
+                .map_err(map_storage_err)?;
+        }
+        compile_and_activate(state, shared_dir, ipc_endpoint, profile_id)
+    }
+
+    pub fn get_config_raw_content(
+        state: &ControlPlaneState,
+        profile_id: &str,
+    ) -> Result<String, AetherError> {
+        let Some(store) = &state.storage else {
+            return Err(AetherError::new(
+                ErrorCode::StorageError,
+                "storage not initialized",
+                false,
+            ));
+        };
+        let Some(sub) = store
+            .load_subscription(profile_id)
+            .map_err(map_storage_err)?
+        else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("config '{profile_id}' not found"),
+                false,
+            ));
+        };
+        Ok(sub.raw_content)
+    }
+
+    pub fn reset_default_config(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+    ) -> Result<ConfigFileView, AetherError> {
+        // Compliant default.conf template (SPEC §6.1: zero bundled proxy nodes).
+        let default_conf = "[General]\nbypass-system = true\nskip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local\ndns-server = 223.5.5.5, 1.1.1.1\n\n[Rule]\nDOMAIN-SUFFIX,cn,DIRECT\nIP-CIDR,192.168.0.0/16,DIRECT,no-resolve\nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve\nIP-CIDR,172.16.0.0/12,DIRECT,no-resolve\nIP-CIDR,127.0.0.0/8,DIRECT,no-resolve\nFINAL,DIRECT\n";
+        let profile_id = "default-conf".to_string();
+        let updated_at_ms = now_ms();
+
+        let profile = ProfileIR {
+            profile_id: profile_id.clone(),
+            rules: vec![
+                IrRule::DomainSuffix {
+                    suffix: "cn".to_string(),
+                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
+                },
+                IrRule::IpCidr {
+                    cidr: "192.168.0.0/16".to_string(),
+                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
+                    no_resolve: true,
+                },
+                IrRule::IpCidr {
+                    cidr: "10.0.0.0/8".to_string(),
+                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
+                    no_resolve: true,
+                },
+                IrRule::Final {
+                    target: RuleTarget::BuiltIn(BuiltInTarget::Direct),
+                },
+            ],
+            ..Default::default()
+        };
+
+        if let Some(store) = &state.storage {
+            let stored = StoredSubscription {
+                profile_id: profile_id.clone(),
+                name: "default.conf".to_string(),
+                source_url: None,
+                user_agent: None,
+                updated_at_ms,
+                ir_json: "{}".to_string(),
+                raw_content: default_conf.to_string(),
+                upload_bytes: None,
+                download_bytes: None,
+                total_bytes: None,
+                expire_unix: None,
+            };
+            store
+                .save_subscription_full(&stored)
+                .map_err(map_storage_err)?;
+            store
+                .set_setting("default_profile_id", &profile_id)
+                .map_err(map_storage_err)?;
+            store
+                .set_setting("active_profile_id", &profile_id)
+                .map_err(map_storage_err)?;
+        }
+
+        state.profiles.insert(profile_id.clone(), profile);
+        state.subscription_views.insert(
+            profile_id.clone(),
+            SubscriptionView {
+                profile_id: profile_id.clone(),
+                name: "default.conf".to_string(),
+                source_url: None,
+                node_count: 0,
+                updated_at_ms: updated_at_ms.max(0) as u64,
+                upload_bytes: None,
+                download_bytes: None,
+                total_bytes: None,
+                expire_unix: None,
+            },
+        );
+        let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
+
+        Ok(ConfigFileView {
+            profile_id,
+            name: "default.conf".to_string(),
+            size_bytes: default_conf.len() as u64,
+            updated_at_ms: updated_at_ms.max(0) as u64,
+            is_active: true,
+            is_default: true,
+        })
+    }
+
+    pub fn list_modules(state: &ControlPlaneState) -> Result<Vec<ModuleView>, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(Vec::new());
+        };
+        let rows = store.list_modules().map_err(map_storage_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|m| ModuleView {
+                id: m.id,
+                name: m.name,
+                description: m.description,
+                source_url: m.source_url,
+                enabled: m.enabled,
+                updated_at_ms: m.updated_at_ms.max(0) as u64,
+            })
+            .collect())
+    }
+
+    pub fn save_module(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        name_override: Option<&str>,
+        raw_content: String,
+        source_url: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        if raw_content.trim().is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "module content must not be empty",
+                false,
+            ));
+        }
+        let (parsed_name, desc) = parse_module_metadata(&raw_content);
+        state.next_rule_seq = state.next_rule_seq.saturating_add(1);
+        let id = format!("mod-{}-{}", now_ms(), state.next_rule_seq);
+        let name = name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or(parsed_name)
+            .unwrap_or_else(|| format!("Module {}", state.next_rule_seq));
+        let updated_at_ms = now_ms();
+
+        let stored = StoredModule {
+            id: id.clone(),
+            name: name.clone(),
+            description: desc.clone(),
+            source_url: source_url.clone(),
+            raw_content,
+            enabled: true,
+            updated_at_ms,
+        };
+        if let Some(store) = &state.storage {
+            store.save_module(&stored).map_err(map_storage_err)?;
+        }
+        if let Some(pid) = state.active_profile_id.clone() {
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(ModuleView {
+            id,
+            name,
+            description: desc,
+            source_url,
+            enabled: true,
+            updated_at_ms: updated_at_ms.max(0) as u64,
+        })
+    }
+
+    pub fn set_module_enabled(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        module_id: &str,
+        enabled: bool,
+    ) -> Result<(), AetherError> {
+        if let Some(store) = &state.storage {
+            let updated = store
+                .set_module_enabled(module_id, enabled)
+                .map_err(map_storage_err)?;
+            if !updated {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("module '{module_id}' not found"),
+                    false,
+                ));
+            }
+        }
+        if let Some(pid) = state.active_profile_id.clone() {
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_module(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        module_id: &str,
+    ) -> Result<(), AetherError> {
+        if let Some(store) = &state.storage {
+            let deleted = store.delete_module(module_id).map_err(map_storage_err)?;
+            if !deleted {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("module '{module_id}' not found"),
+                    false,
+                ));
+            }
+        }
+        if let Some(pid) = state.active_profile_id.clone() {
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(())
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -2640,7 +3022,7 @@ impl ControlPlaneFacade {
             data_dir,
             shared_dir,
             ipc_endpoint,
-            state: std::sync::Mutex::new(state),
+            state: std::sync::Arc::new(std::sync::Mutex::new(state)),
         })
     }
 
@@ -3263,6 +3645,200 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::test_rewrite_url(&guard, &url)
+    }
+
+    /// Lists all local configuration files with size, modified timestamp, active & default flags.
+    pub fn list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_config_files(&guard)
+    }
+
+    /// Switches active configuration to `profile_id`, recompiles and hot-reloads.
+    pub fn activate_config_file(&self, profile_id: String) -> Result<CompileSummary, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::activate_config_file(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &profile_id,
+        )
+    }
+
+    /// Returns the raw text of a saved configuration file (for viewing/exporting).
+    pub fn get_config_raw_content(&self, profile_id: String) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_config_raw_content(&guard, &profile_id)
+    }
+
+    /// Creates or restores a clean `default.conf` (zero bundled nodes) and activates it.
+    pub fn reset_default_config(&self) -> Result<ConfigFileView, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::reset_default_config(&mut guard, &self.shared_dir, &self.ipc_endpoint)
+    }
+
+    /// Lists all saved Shadowrocket/Surge-style configuration modules.
+    pub fn list_modules(&self) -> Result<Vec<ModuleView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_modules(&guard)
+    }
+
+    /// Saves a new configuration module (`#!name=`, `#!desc=`, `[Rule]`), enables it, and recompiles.
+    pub fn save_module(
+        &self,
+        name: Option<String>,
+        raw_content: String,
+        source_url: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::save_module(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            name.as_deref(),
+            raw_content,
+            source_url,
+        )
+    }
+
+    /// Fetches a remote module file over HTTP/HTTPS, saves and enables it.
+    pub fn fetch_module_url(&self, url: String) -> Result<ModuleView, AetherError> {
+        let fetched = sub_fetch::fetch_subscription_url(&url, None)?;
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::save_module(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            fetched.suggested_name.as_deref(),
+            fetched.body,
+            Some(url),
+        )
+    }
+
+    /// Enables or disables a module and recompiles the active profile.
+    pub fn set_module_enabled(&self, module_id: String, enabled: bool) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_module_enabled(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &module_id,
+            enabled,
+        )
+    }
+
+    /// Deletes a module by ID and recompiles the active profile.
+    pub fn delete_module(&self, module_id: String) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::delete_module(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &module_id,
+        )
+    }
+
+    /// Starts the temporary LAN Wi-Fi Upload HTTP server (default port 8080) and returns its URL.
+    pub fn start_wifi_upload(&self, port: u16) -> Result<String, AetherError> {
+        let state_arc = std::sync::Arc::clone(&self.state);
+        let shared_dir = self.shared_dir.clone();
+        let ipc_endpoint = self.ipc_endpoint.clone();
+
+        let srv = wifi_upload::start_wifi_upload_server(port, move |filename, content| {
+            let mut guard = state_arc
+                .lock()
+                .map_err(|_| "control-plane state lock poisoned".to_string())?;
+            let report =
+                control_plane_impl::import_subscription(&mut guard, &content, Some(&filename))
+                    .map_err(|e| e.message)?;
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &shared_dir,
+                &ipc_endpoint,
+                &report.profile_id,
+            )
+            .map_err(|e| e.message)?;
+            Ok(format!("{} ({} nodes)", filename, report.imported_nodes))
+        })?;
+
+        let url = srv.url.clone();
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        guard.wifi_upload = Some(srv);
+        Ok(url)
+    }
+
+    /// Stops the LAN Wi-Fi Upload HTTP server if running.
+    pub fn stop_wifi_upload(&self) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        if let Some(srv) = guard.wifi_upload.take() {
+            srv.stop();
+        }
+        Ok(())
     }
 }
 

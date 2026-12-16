@@ -58,6 +58,17 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `add_rewrite_rule(&self, pattern: String, action: String, replacement: Option<String>) -> Result<String, AetherError>`
 - `delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError>`
 - `test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError>`
+- `list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError>`
+- `activate_config_file(&self, profile_id: String) -> Result<CompileSummary, AetherError>`
+- `get_config_raw_content(&self, profile_id: String) -> Result<String, AetherError>`
+- `reset_default_config(&self) -> Result<ConfigFileView, AetherError>`
+- `list_modules(&self) -> Result<Vec<ModuleView>, AetherError>`
+- `save_module(&self, name: Option<String>, raw_content: String, source_url: Option<String>) -> Result<ModuleView, AetherError>`
+- `fetch_module_url(&self, url: String) -> Result<ModuleView, AetherError>`
+- `set_module_enabled(&self, module_id: String, enabled: bool) -> Result<(), AetherError>`
+- `delete_module(&self, module_id: String) -> Result<(), AetherError>`
+- `start_wifi_upload(&self, port: u16) -> Result<String, AetherError>`
+- `stop_wifi_upload(&self) -> Result<(), AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -90,6 +101,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `LocalProxyConfig` | `enabled: bool`, `port: u16`, `allow_lan: bool` |
 | struct | `RewriteRuleView` | `id: String`, `pattern: String`, `action: String`, `replacement: Option<String>`, `enabled: bool` |
 | struct | `RewriteTestResult` | `matched: bool`, `rule_id: Option<String>`, `action: String`, `output: String` |
+| struct | `ModuleView` | `id: String`, `name: String`, `description: String`, `source_url: Option<String>`, `enabled: bool`, `updated_at_ms: u64` |
+| struct | `ConfigFileView` | `profile_id: String`, `name: String`, `size_bytes: u64`, `updated_at_ms: u64`, `is_active: bool`, `is_default: bool` |
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
