@@ -56,6 +56,12 @@ final class AetherViewModel: ObservableObject {
     @Published var routeExplanation: DomainRouteExplanation? = nil
     @Published var domainPins: [DomainPinEntry] = []
     @Published var moduleAudits: [ModuleAuditReport] = []
+    @Published var aiConfig: AiConfigView? = nil
+    @Published var aiRuleProposal: AiRuleProposal? = nil
+    @Published var aiDiagnosis: AiDiagnosisReport? = nil
+    @Published var isAiWorking: Bool = false
+    @Published var canRollbackAiEdit: Bool = false
+    @Published var aiStatusBanner: String? = nil
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -988,6 +994,97 @@ final class AetherViewModel: ObservableObject {
     func verifyAllModulesIntegrity() {
         guard let facade else { return }
         self.moduleAudits = (try? facade.verifyAllModulesIntegrity()) ?? []
+    }
+
+    func loadAiConfig() {
+        guard let facade else { return }
+        self.aiConfig = try? facade.getAiConfig()
+    }
+
+    func saveAiConfig(baseUrl: String, model: String, apiKey: String?, redactCredentials: Bool) {
+        guard let facade else { return }
+        do {
+            self.aiConfig = try facade.saveAiConfig(
+                baseUrl: baseUrl,
+                model: model,
+                apiKey: apiKey,
+                redactCredentials: redactCredentials
+            )
+            self.aiStatusBanner = "AI 模型配置已保存"
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func proposeAiRuleEdit(instruction: String) {
+        guard let facade else { return }
+        self.isAiWorking = true
+        self.aiStatusBanner = nil
+        Task.detached { [facade] in
+            do {
+                let proposal = try facade.aiProposeRuleEdit(instruction: instruction)
+                await MainActor.run {
+                    self.aiRuleProposal = proposal
+                    self.isAiWorking = false
+                    self.lastError = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self.isAiWorking = false
+                    self.lastError = describeError(error)
+                }
+            }
+        }
+    }
+
+    func applyAiRuleProposal(rules: [String]) {
+        guard let facade else { return }
+        do {
+            let res = try facade.applyAiRuleProposal(addedRules: rules)
+            self.canRollbackAiEdit = res.canRollback
+            self.aiStatusBanner = "已应用 \(res.appliedCount) 条规则并热重载（Generation #\(res.generation)）"
+            self.lastError = nil
+            self.refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func rollbackLastAiEdit() {
+        guard let facade else { return }
+        do {
+            let summary = try facade.rollbackLastAiEdit()
+            self.canRollbackAiEdit = false
+            self.aiStatusBanner = "已回滚上次 AI 变更（Generation #\(summary.generation)）"
+            self.lastError = nil
+            self.refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func diagnoseIssueWithAi(symptom: String, targetHost: String?) {
+        guard let facade else { return }
+        self.isAiWorking = true
+        self.aiStatusBanner = nil
+        let cleanHost = targetHost?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let optHost = (cleanHost?.isEmpty == false) ? cleanHost : nil
+        Task.detached { [facade] in
+            do {
+                let report = try facade.aiDiagnoseIssue(symptom: symptom, targetHost: optHost)
+                await MainActor.run {
+                    self.aiDiagnosis = report
+                    self.isAiWorking = false
+                    self.lastError = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self.isAiWorking = false
+                    self.lastError = describeError(error)
+                }
+            }
+        }
     }
 
     func toggleTunnel() {

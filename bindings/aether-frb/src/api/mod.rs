@@ -1,13 +1,13 @@
 //! Public Dart-facing API scanned by `flutter_rust_bridge_codegen`.
 
 use aether_facade::{
-    AetherError, CompileSummary, ConfigFileView, ConnectionSummary, ControlPlaneFacade,
-    DailyTrafficView, DnsLookupResult, DomainPinEntry, DomainRouteExplanation, GroupView,
-    HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel, ModuleAuditReport,
-    ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
-    RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
-    SpeedtestResult, SubscriptionImportOptions, SubscriptionView, TelemetryEvent, TelemetrySink,
-    TrafficTick, UnlockCheckReport,
+    AetherError, AiApplyResult, AiConfigView, AiDiagnosisReport, AiRuleProposal, CompileSummary,
+    ConfigFileView, ConnectionSummary, ControlPlaneFacade, DailyTrafficView, DnsLookupResult,
+    DomainPinEntry, DomainRouteExplanation, GroupView, HostMappingView, ImportReport,
+    LocalProxyConfig, MemoryPressureLevel, ModuleAuditReport, ModuleView, NodeView,
+    RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleAuditReport, RuleMatchKind,
+    RuleSimulationReport, RuleTestResult, RuleView, SpeedtestResult, SubscriptionImportOptions,
+    SubscriptionView, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -374,6 +374,44 @@ impl FrbControlPlane {
 
     pub fn verify_all_modules_integrity(&self) -> Result<Vec<ModuleAuditReport>, AetherError> {
         self.inner.verify_all_modules_integrity()
+    }
+
+    pub fn get_ai_config(&self) -> Result<AiConfigView, AetherError> {
+        self.inner.get_ai_config()
+    }
+
+    pub fn save_ai_config(
+        &self,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+        redact_credentials: bool,
+    ) -> Result<AiConfigView, AetherError> {
+        self.inner
+            .save_ai_config(base_url, model, api_key, redact_credentials)
+    }
+
+    pub fn ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError> {
+        self.inner.ai_propose_rule_edit(instruction)
+    }
+
+    pub fn apply_ai_rule_proposal(
+        &self,
+        added_rules: Vec<String>,
+    ) -> Result<AiApplyResult, AetherError> {
+        self.inner.apply_ai_rule_proposal(added_rules)
+    }
+
+    pub fn rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError> {
+        self.inner.rollback_last_ai_edit()
+    }
+
+    pub fn ai_diagnose_issue(
+        &self,
+        symptom: String,
+        target_host: Option<String>,
+    ) -> Result<AiDiagnosisReport, AetherError> {
+        self.inner.ai_diagnose_issue(symptom, target_host)
     }
 }
 

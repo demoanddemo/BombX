@@ -89,6 +89,12 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `audit_module_content(&self, name: String, raw_content: String, module_id: Option<String>) -> Result<ModuleAuditReport, AetherError>`
 - `lock_module_hash(&self, module_id: String) -> Result<String, AetherError>`
 - `verify_all_modules_integrity(&self) -> Result<Vec<ModuleAuditReport>, AetherError>`
+- `get_ai_config(&self) -> Result<AiConfigView, AetherError>`
+- `save_ai_config(&self, base_url: String, model: String, api_key: Option<String>, redact_credentials: bool) -> Result<AiConfigView, AetherError>`
+- `ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError>`
+- `apply_ai_rule_proposal(&self, added_rules: Vec<String>) -> Result<AiApplyResult, AetherError>`
+- `rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError>`
+- `ai_diagnose_issue(&self, symptom: String, target_host: Option<String>) -> Result<AiDiagnosisReport, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -147,5 +153,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `DomainRouteExplanation` | `domain: String`, `recommended_node: String`, `pinned_node: Option<String>`, `reason: String`, `matched_rule_summary: String`, `latency_ms: Option<u32>`, `candidates: Vec<NodeRouteCandidate>` |
 | struct | `ModulePermissionItem` | `kind: String`, `risk_level: String`, `summary: String`, `targets: Vec<String>` |
 | struct | `ModuleAuditReport` | `module_id: Option<String>`, `name: String`, `sha256_hex: String`, `pinned_sha256: Option<String>`, `hash_locked: bool`, `hash_mismatch: bool`, `overall_risk: String`, `summary: String`, `permissions: Vec<ModulePermissionItem>` |
+| struct | `AiConfigView` | `base_url: String`, `model: String`, `api_key_set: bool`, `api_key_masked: String`, `redact_credentials: bool` |
+| struct | `AiRuleProposal` | `used_llm: bool`, `explanation: String`, `added_rules: Vec<String>`, `diff_preview: String`, `redacted_prompt_preview: String` |
+| struct | `AiApplyResult` | `applied_count: u32`, `generation: u64`, `can_rollback: bool` |
+| struct | `AiDiagnosisReport` | `used_llm: bool`, `summary: String`, `root_cause: String`, `suggested_steps: Vec<String>`, `suggested_rule: Option<String>`, `redacted_context_preview: String` |
 | struct | `ControlPlaneFacade` |  |
 | struct | `DataPlaneFacade` |  |

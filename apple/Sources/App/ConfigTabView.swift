@@ -98,6 +98,18 @@ struct ConfigTabView: View {
                     }
 
                     NavigationLink {
+                        AiAssistantView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("AI 配置助手", systemImage: "wand.and.stars")
+                            Spacer()
+                            Text("自然语言 • 诊断 • 回滚")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
                         RulesAndToolsView(vm: vm)
                     } label: {
                         Label("规则 / 重写 / DNS 工具箱", systemImage: "slider.horizontal.3")

@@ -999,6 +999,88 @@ impl From<aether_facade::ModuleAuditReport> for ModuleAuditReport {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AiConfigView {
+    pub base_url: String,
+    pub model: String,
+    pub api_key_set: bool,
+    pub api_key_masked: String,
+    pub redact_credentials: bool,
+}
+
+impl From<aether_facade::AiConfigView> for AiConfigView {
+    fn from(v: aether_facade::AiConfigView) -> Self {
+        Self {
+            base_url: v.base_url,
+            model: v.model,
+            api_key_set: v.api_key_set,
+            api_key_masked: v.api_key_masked,
+            redact_credentials: v.redact_credentials,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AiRuleProposal {
+    pub used_llm: bool,
+    pub explanation: String,
+    pub added_rules: Vec<String>,
+    pub diff_preview: String,
+    pub redacted_prompt_preview: String,
+}
+
+impl From<aether_facade::AiRuleProposal> for AiRuleProposal {
+    fn from(v: aether_facade::AiRuleProposal) -> Self {
+        Self {
+            used_llm: v.used_llm,
+            explanation: v.explanation,
+            added_rules: v.added_rules,
+            diff_preview: v.diff_preview,
+            redacted_prompt_preview: v.redacted_prompt_preview,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AiApplyResult {
+    pub applied_count: u32,
+    pub generation: u64,
+    pub can_rollback: bool,
+}
+
+impl From<aether_facade::AiApplyResult> for AiApplyResult {
+    fn from(v: aether_facade::AiApplyResult) -> Self {
+        Self {
+            applied_count: v.applied_count,
+            generation: v.generation,
+            can_rollback: v.can_rollback,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AiDiagnosisReport {
+    pub used_llm: bool,
+    pub summary: String,
+    pub root_cause: String,
+    pub suggested_steps: Vec<String>,
+    pub suggested_rule: Option<String>,
+    pub redacted_context_preview: String,
+}
+
+impl From<aether_facade::AiDiagnosisReport> for AiDiagnosisReport {
+    fn from(v: aether_facade::AiDiagnosisReport) -> Self {
+        Self {
+            used_llm: v.used_llm,
+            summary: v.summary,
+            root_cause: v.root_cause,
+            suggested_steps: v.suggested_steps,
+            suggested_rule: v.suggested_rule,
+            redacted_context_preview: v.redacted_context_preview,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Callback Interface
 // ---------------------------------------------------------------------------
@@ -1537,6 +1619,61 @@ impl ControlPlaneFacade {
         self.inner
             .verify_all_modules_integrity()
             .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn get_ai_config(&self) -> Result<AiConfigView, AetherError> {
+        self.inner
+            .get_ai_config()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn save_ai_config(
+        &self,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+        redact_credentials: bool,
+    ) -> Result<AiConfigView, AetherError> {
+        self.inner
+            .save_ai_config(base_url, model, api_key, redact_credentials)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError> {
+        self.inner
+            .ai_propose_rule_edit(instruction)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn apply_ai_rule_proposal(
+        &self,
+        added_rules: Vec<String>,
+    ) -> Result<AiApplyResult, AetherError> {
+        self.inner
+            .apply_ai_rule_proposal(added_rules)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError> {
+        self.inner
+            .rollback_last_ai_edit()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn ai_diagnose_issue(
+        &self,
+        symptom: String,
+        target_host: Option<String>,
+    ) -> Result<AiDiagnosisReport, AetherError> {
+        self.inner
+            .ai_diagnose_issue(symptom, target_host)
+            .map(Into::into)
             .map_err(Into::into)
     }
 }

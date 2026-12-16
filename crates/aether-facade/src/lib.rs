@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[cfg(feature = "control-plane")]
+mod ai_assistant;
+#[cfg(feature = "control-plane")]
 mod dns_tool;
 #[cfg(feature = "control-plane")]
 mod module_audit;
@@ -554,6 +556,45 @@ pub struct ModuleAuditReport {
     pub permissions: Vec<ModulePermissionItem>,
 }
 
+/// BYOK AI Assistant configuration (API key is always masked, PRD Phase P3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfigView {
+    pub base_url: String,
+    pub model: String,
+    pub api_key_set: bool,
+    pub api_key_masked: String,
+    pub redact_credentials: bool,
+}
+
+/// Natural-language rule edit proposal with structured diff preview (PRD Phase P3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiRuleProposal {
+    pub used_llm: bool,
+    pub explanation: String,
+    pub added_rules: Vec<String>,
+    pub diff_preview: String,
+    pub redacted_prompt_preview: String,
+}
+
+/// Result of applying an AI rule proposal (with 1-tap rollback support).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiApplyResult {
+    pub applied_count: u32,
+    pub generation: u64,
+    pub can_rollback: bool,
+}
+
+/// AI / local root-cause diagnosis report for failed connections or routing issues.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiDiagnosisReport {
+    pub used_llm: bool,
+    pub summary: String,
+    pub root_cause: String,
+    pub suggested_steps: Vec<String>,
+    pub suggested_rule: Option<String>,
+    pub redacted_context_preview: String,
+}
+
 /// Smoke-test helper for Milestone 0 cross-language binding verification.
 pub fn hello_facade() -> String {
     format!("aether-facade v{}", env!("CARGO_PKG_VERSION"))
@@ -1007,6 +1048,341 @@ mod control_plane_impl {
                 crate::module_audit::audit_module(Some(&m.id), &m.name, &m.raw_content, pinned)
             })
             .collect())
+    }
+
+    pub fn get_ai_config(state: &ControlPlaneState) -> crate::AiConfigView {
+        crate::ai_assistant::load_ai_config(state.storage.as_ref())
+    }
+
+    pub fn save_ai_config(
+        state: &ControlPlaneState,
+        base_url: &str,
+        model: &str,
+        api_key: Option<&str>,
+        redact_credentials: bool,
+    ) -> Result<crate::AiConfigView, AetherError> {
+        let store = state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
+        })?;
+        crate::ai_assistant::save_ai_config(store, base_url, model, api_key, redact_credentials)
+    }
+
+    fn collect_redacted_ai_context(
+        state: &ControlPlaneState,
+        redact: bool,
+        target_host: Option<&str>,
+    ) -> (Vec<String>, String) {
+        let mut group_names = Vec::new();
+        let mut extra_secrets = Vec::new();
+        if let Some(pid) = state.active_profile_id.as_deref()
+            && let Some(p) = state.profiles.get(pid)
+        {
+            group_names.extend(p.groups.iter().map(|g| g.name.clone()));
+            for n in &p.nodes {
+                match &n.protocol {
+                    aether_runtime::ProtocolConfig::Trojan { password }
+                    | aether_runtime::ProtocolConfig::Hysteria2 { password, .. }
+                    | aether_runtime::ProtocolConfig::AnyTls { password, .. }
+                    | aether_runtime::ProtocolConfig::Shadowsocks { password, .. } => {
+                        extra_secrets.push(password.clone());
+                    }
+                    aether_runtime::ProtocolConfig::Vless { uuid, .. }
+                    | aether_runtime::ProtocolConfig::Vmess { uuid, .. } => {
+                        extra_secrets.push(uuid.clone());
+                    }
+                    aether_runtime::ProtocolConfig::Tuic { uuid, password, .. } => {
+                        extra_secrets.push(uuid.clone());
+                        extra_secrets.push(password.clone());
+                    }
+                    aether_runtime::ProtocolConfig::WireGuard { private_key, .. } => {
+                        extra_secrets.push(private_key.clone());
+                    }
+                    aether_runtime::ProtocolConfig::Socks5 { password, .. }
+                    | aether_runtime::ProtocolConfig::Http { password, .. } => {
+                        if let Some(pw) = password {
+                            extra_secrets.push(pw.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let node_count = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id))
+            .map_or(0, |p| p.nodes.len());
+        let fastest_rtt = state.node_rtts.values().copied().min();
+        let sim_line = target_host
+            .and_then(|h| simulate_rule(state, h, None, None).ok())
+            .map(|s| {
+                format!(
+                    "rule_match({}) = {} -> {}",
+                    s.host, s.matched_rule, s.final_action
+                )
+            })
+            .unwrap_or_default();
+        let audit_summary = audit_rules(state)
+            .map(|a| {
+                format!(
+                    "total_rules={}, issue_count={}",
+                    a.total_rules, a.issue_count
+                )
+            })
+            .unwrap_or_default();
+
+        let raw = format!(
+            "routing_mode={:?}\nnode_count={}\nfastest_rtt_ms={:?}\ngroups=[{}]\naudit=({})\n{}",
+            state.routing_mode,
+            node_count,
+            fastest_rtt,
+            group_names.join(", "),
+            audit_summary,
+            sim_line
+        );
+        let redacted = crate::ai_assistant::redact_context(&raw, redact, &extra_secrets);
+        (group_names, redacted)
+    }
+
+    pub fn ai_propose_rule_edit(
+        state: &ControlPlaneState,
+        instruction: &str,
+    ) -> Result<crate::AiRuleProposal, AetherError> {
+        let cfg = crate::ai_assistant::load_ai_config(state.storage.as_ref());
+        let raw_key = crate::ai_assistant::load_raw_api_key(state.storage.as_ref());
+        let (groups, redacted_ctx) =
+            collect_redacted_ai_context(state, cfg.redact_credentials, None);
+        crate::ai_assistant::propose_rule_edit(
+            &cfg,
+            raw_key.as_deref(),
+            instruction,
+            &groups,
+            &redacted_ctx,
+        )
+    }
+
+    pub fn apply_ai_rule_proposal(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        added_rules: &[String],
+    ) -> Result<crate::AiApplyResult, AetherError> {
+        let store = state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
+        })?;
+        let mut added_ids: Vec<String> = Vec::new();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+
+        for line in added_rules {
+            let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let kind = match parts[0].to_ascii_uppercase().as_str() {
+                "DOMAIN" => "DomainExact",
+                "DOMAIN-SUFFIX" => "DomainSuffix",
+                "DOMAIN-KEYWORD" => "DomainKeyword",
+                "IP-CIDR" | "IP-CIDR6" => "IpCidr",
+                _ => continue,
+            };
+            let target_policy = parts[2].trim();
+            if target_policy.is_empty() {
+                continue;
+            }
+            state.next_rule_seq = state.next_rule_seq.saturating_add(1);
+            let rule_id = format!("ai-{}-{}", now_ms, state.next_rule_seq);
+            store
+                .insert_user_override_rule(&UserOverrideRule {
+                    id: rule_id.clone(),
+                    match_kind: kind.to_string(),
+                    pattern: parts[1].to_string(),
+                    action_json: target_policy.to_string(),
+                    created_at_ms: now_ms,
+                })
+                .map_err(map_storage_err)?;
+            added_ids.push(rule_id);
+        }
+
+        if !added_ids.is_empty() {
+            store
+                .set_setting(
+                    crate::ai_assistant::AI_ROLLBACK_RULE_IDS_KEY,
+                    &added_ids.join("\n"),
+                )
+                .map_err(map_storage_err)?;
+        }
+
+        let generation = if let Some(pid) = state.active_profile_id.clone() {
+            compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?.generation
+        } else {
+            state.next_generation
+        };
+
+        Ok(crate::AiApplyResult {
+            applied_count: added_ids.len() as u32,
+            generation,
+            can_rollback: !added_ids.is_empty(),
+        })
+    }
+
+    pub fn rollback_last_ai_edit(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        let store = state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
+        })?;
+        let raw_ids = store
+            .get_setting(crate::ai_assistant::AI_ROLLBACK_RULE_IDS_KEY)
+            .map_err(map_storage_err)?
+            .unwrap_or_default();
+        let ids: Vec<&str> = raw_ids
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "no AI rule edit available to rollback",
+                false,
+            ));
+        }
+        for id in ids {
+            let _ = store.delete_user_override_rule(id);
+        }
+        store
+            .set_setting(crate::ai_assistant::AI_ROLLBACK_RULE_IDS_KEY, "")
+            .map_err(map_storage_err)?;
+
+        if let Some(pid) = state.active_profile_id.clone() {
+            compile_and_activate(state, shared_dir, ipc_endpoint, &pid)
+        } else {
+            Ok(CompileSummary {
+                generation: state.next_generation,
+                runtime_bytes: 0,
+                rule_blob_bytes: 0,
+                rule_count: 0,
+                compile_ms: 0,
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    pub fn ai_diagnose_issue(
+        state: &ControlPlaneState,
+        symptom: &str,
+        target_host: Option<&str>,
+    ) -> Result<crate::AiDiagnosisReport, AetherError> {
+        let cfg = crate::ai_assistant::load_ai_config(state.storage.as_ref());
+        let raw_key = crate::ai_assistant::load_raw_api_key(state.storage.as_ref());
+        let (_, redacted_ctx) =
+            collect_redacted_ai_context(state, cfg.redact_credentials, target_host);
+
+        let node_count = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id))
+            .map_or(0, |p| p.nodes.len());
+        let sim = target_host.and_then(|h| simulate_rule(state, h, None, None).ok());
+
+        let (local_root, mut local_steps, suggested_rule) = if node_count == 0 {
+            (
+                "当前未激活任何有效代理节点（节点数为 0），所有代理规则均会回退直连或超时。"
+                    .to_string(),
+                vec![
+                    "1. 前往「首页」点击右上角「+」导入机场订阅或手动添加节点。".to_string(),
+                    "2. 点击「测速」确认至少有 1 个节点延迟正常。".to_string(),
+                ],
+                None,
+            )
+        } else if state.routing_mode == RoutingMode::Direct {
+            (
+                "当前全局路由处于「直连（Direct）」模式，所有流量均绕过代理节点。".to_string(),
+                vec![
+                    "1. 前往「首页 -> 全局路由」切换回「配置（规则分流）」或「代理」。".to_string(),
+                    "2. 重新开启连接开关即可恢复代理访问。".to_string(),
+                ],
+                None,
+            )
+        } else if let Some(ref s) = sim {
+            let act_upper = s.final_action.to_ascii_uppercase();
+            if act_upper == "DIRECT" {
+                (
+                    format!(
+                        "目标站点「{}」当前命中了直连规则（{}），流量未经过代理节点。",
+                        s.host, s.matched_rule
+                    ),
+                    vec![
+                        format!("1. 为 {} 添加高优先级代理规则覆盖直连。", s.host),
+                        "2. 或前往「配置 -> 智能路由解释 & 固定」为其绑定专属高速节点。"
+                            .to_string(),
+                    ],
+                    Some(format!("DOMAIN-SUFFIX,{},PROXY", s.host)),
+                )
+            } else if act_upper == "REJECT" {
+                (
+                    format!(
+                        "目标站点「{}」当前被拦截规则命中（{}），请求已被主动拒绝。",
+                        s.host, s.matched_rule
+                    ),
+                    vec![
+                        format!("1. 为 {} 添加高优先级放行规则（PROXY 或 DIRECT）。", s.host),
+                        "2. 检查是否在「配置 -> 模块」启用了过于激进的去广告模块。".to_string(),
+                    ],
+                    Some(format!("DOMAIN-SUFFIX,{},PROXY", s.host)),
+                )
+            } else {
+                (
+                    format!(
+                        "目标站点「{}」已正确命中代理规则（{} -> {}），若仍无法打开，通常是当前出口节点 IP 被风控或延迟过高。",
+                        s.host, s.matched_rule, s.final_action
+                    ),
+                    vec![
+                        "1. 点击首页「智能选优」自动切换至最低延迟健康节点。".to_string(),
+                        "2. 前往「数据 -> 网络实验室」检测当前节点对目标服务的解锁状态。"
+                            .to_string(),
+                        format!(
+                            "3. 如需固定地区出口，在「智能路由解释」中将 {} 固定至对应地区节点。",
+                            s.host
+                        ),
+                    ],
+                    None,
+                )
+            }
+        } else {
+            (
+                "未检测到明显配置中断；建议指定具体打不开的域名（如 claude.ai / x.com）进行规则与节点联合定位。".to_string(),
+                vec![
+                    "1. 填入具体无法访问的域名再次点击「AI 诊断」。".to_string(),
+                    "2. 运行「配置 -> 规则调试器 & 体检」检查是否存在冲突或无效策略组。".to_string(),
+                ],
+                None,
+            )
+        };
+
+        if let Ok(audit) = audit_rules(state)
+            && audit.issue_count > 0
+        {
+            local_steps.push(format!(
+                "附加提醒：规则体检发现 {} 个潜在问题（重复/覆盖/无效策略组），建议前往「规则调试器 & 体检」查看。",
+                audit.issue_count
+            ));
+        }
+
+        crate::ai_assistant::diagnose_issue(
+            &cfg,
+            raw_key.as_deref(),
+            symptom,
+            target_host,
+            &redacted_ctx,
+            &local_root,
+            local_steps,
+            suggested_rule,
+        )
     }
 
     pub fn export_config_format(
@@ -5275,6 +5651,102 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::verify_all_modules_integrity(&guard)
+    }
+
+    /// Returns the current BYOK AI Assistant configuration (API key is always masked).
+    pub fn get_ai_config(&self) -> Result<AiConfigView, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        Ok(control_plane_impl::get_ai_config(&guard))
+    }
+
+    /// Saves BYOK AI Assistant configuration (`api_key = None` keeps existing key).
+    pub fn save_ai_config(
+        &self,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+        redact_credentials: bool,
+    ) -> Result<AiConfigView, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::save_ai_config(
+            &guard,
+            &base_url,
+            &model,
+            api_key.as_deref(),
+            redact_credentials,
+        )
+    }
+
+    /// Generates a structured rule-edit proposal with diff preview from natural language.
+    pub fn ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::ai_propose_rule_edit(&guard, &instruction)
+    }
+
+    /// Applies a previewed AI rule proposal, recording a 1-tap rollback snapshot first.
+    pub fn apply_ai_rule_proposal(
+        &self,
+        added_rules: Vec<String>,
+    ) -> Result<AiApplyResult, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::apply_ai_rule_proposal(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &added_rules,
+        )
+    }
+
+    /// Rolls back the most recently applied AI rule edit and recompiles runtime rules.
+    pub fn rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::rollback_last_ai_edit(&mut guard, &self.shared_dir, &self.ipc_endpoint)
+    }
+
+    /// Diagnoses a connection or routing issue using redacted context (BYOK LLM or local fallback).
+    pub fn ai_diagnose_issue(
+        &self,
+        symptom: String,
+        target_host: Option<String>,
+    ) -> Result<AiDiagnosisReport, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::ai_diagnose_issue(&guard, &symptom, target_host.as_deref())
     }
 }
 
