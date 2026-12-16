@@ -1,5 +1,7 @@
-//! Shared outbound transport layers: TCP, TLS (`tokio-rustls`), and WebSocket (RFC 6455).
+//! Shared outbound transport layers: TCP, TLS (`tokio-rustls`), WebSocket
+//! (RFC 6455), HTTPUpgrade, and HTTP/2-based gRPC (gun) / H2 (M4.7).
 
+pub mod httpupgrade;
 pub mod reality;
 pub mod tls;
 pub mod utls;
@@ -10,6 +12,7 @@ use aether_runtime::{TlsConfig, TransportConfig};
 use crate::EngineError;
 use crate::outbound::{BoxedStream, DirectOutbound, Outbound, TargetAddr};
 
+pub use httpupgrade::{PrefixedStream, connect_httpupgrade};
 pub use reality::{RealityStream, connect_reality};
 pub use tls::{build_tls_client_config, wrap_tls};
 pub use ws::WsStream;
@@ -51,6 +54,15 @@ pub async fn dial_transport(
             let ws_host = host.as_deref().unwrap_or(&server_host);
             let ws = WsStream::connect(stream, ws_host, path, headers).await?;
             Ok(Box::new(ws))
+        }
+        TransportConfig::HttpUpgrade {
+            path,
+            host,
+            headers,
+        } => {
+            let up_host = host.as_deref().unwrap_or(&server_host);
+            let up = connect_httpupgrade(stream, up_host, path, headers).await?;
+            Ok(Box::new(up))
         }
         other => Err(EngineError::OutboundFailed(format!(
             "transport {other:?} not yet implemented"
