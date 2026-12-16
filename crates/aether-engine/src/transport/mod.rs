@@ -1,6 +1,7 @@
 //! Shared outbound transport layers: TCP, TLS (`tokio-rustls`), WebSocket
 //! (RFC 6455), HTTPUpgrade, and HTTP/2-based gRPC (gun) / H2 (M4.7).
 
+pub mod h2pool;
 pub mod httpupgrade;
 pub mod reality;
 pub mod tls;

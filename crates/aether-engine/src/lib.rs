@@ -61,4 +61,24 @@ pub mod limits {
     pub const RULE_RESOLVE_TIMEOUT_MS: u64 = 2_000;
     /// Failover dial timeout for connections routed after a rule-time resolve.
     pub const RULE_FALLBACK_DIAL_TIMEOUT_MS: u64 = 5_000;
+
+    // HTTP/2 transports (gRPC / H2, ADR-0013). Tightened for the iOS tunnel
+    // instead of the `h2` defaults: received-but-unread data per connection
+    // is bounded by `H2_CONN_WINDOW`.
+    /// Initial per-stream receive window.
+    pub const H2_STREAM_WINDOW: u32 = 128 * 1024;
+    /// Initial per-connection receive window.
+    pub const H2_CONN_WINDOW: u32 = 1024 * 1024;
+    /// Largest HTTP/2 frame we accept (the RFC 9113 minimum).
+    pub const H2_MAX_FRAME: u32 = 16 * 1024;
+    /// Data buffered for sending per stream before writes wait.
+    pub const H2_MAX_SEND_BUFFER: usize = 64 * 1024;
+    /// Streams opened on one pooled connection before another is dialled.
+    pub const H2_MAX_CONCURRENT_STREAMS: usize = 32;
+    /// Pooled connections per node + TLS parameters.
+    pub const H2_MAX_CONNS_PER_NODE: usize = 4;
+    /// A pooled connection with no open stream for this long is closed.
+    pub const H2_IDLE_CLOSE_SECS: u64 = 60;
+    /// Upper bound for TCP + TLS + HTTP/2 handshake of a pooled connection.
+    pub const H2_CONNECT_TIMEOUT_MS: u64 = 10_000;
 }

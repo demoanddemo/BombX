@@ -5,12 +5,13 @@
 
 ## Current
 - **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade**（`docs/plans/M4.7.md`, Approved 2026-12-17）, started 2026-12-17 on the owner's explicit go ("开始吧") before M4.6 sign-off; M4.6 code complete, awaiting gate copy + `[H]`
-- **Task**: M4.7 T1 done — HTTPUpgrade transport (`aether-engine/src/transport/httpupgrade.rs`): `GET` + `Connection: Upgrade` / `Upgrade: websocket`, requires `101` + `Upgrade: websocket`, then raw bytes; bytes sent with the 101 are kept (`PrefixedStream`); `host` / `path` / extra headers (a `Host` header overrides). `dial_transport` wired. Test `httpupgrade_loopback` 4/4. M4.6 (previous): T1–T7 code complete; gate proposal self-test all `[A]` PASS, 2 SKIP; owner to copy gate + sign `[H]`.
+- **Task**: M4.7 T2 done — shared HTTP/2 client pool `aether-engine/src/transport/h2pool.rs` (ADR-0013): keyed by node + TLS params, least-loaded live connection below `H2_MAX_CONCURRENT_STREAMS`, new connection up to `H2_MAX_CONNS_PER_NODE`, then shared; a failure on a reused connection retires it and retries once on a fresh one; idle close after `H2_IDLE_CLOSE_SECS`; `handshake_unpooled` for `via`. New `limits::H2_*` (stream window 128 KiB, connection window 1 MiB, max frame 16 KiB, send buffer 64 KiB, 32 streams/conn, 4 conns/node, idle 60 s, connect timeout 10 s). Unit tests `transport::h2pool` 3/3. T1 HTTPUpgrade (`26d728a`). M4.6: code complete, owner to copy gate + sign `[H]`.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T2 `h2pool`; `transport::h2pool` 3/3) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.7 T1 HTTPUpgrade transport; `httpupgrade_loopback` 4/4) |
 | 2026-12-17 | `docs/plans/M4.6/gate_proposal.sh` (scratch copy, absolute `source` paths) | 2 | `RESULT: INCOMPLETE (2 skipped) — not a pass` (all 19 runnable `[A]` PASS; SKIP fuzz + bench budget; p99 429 ns) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T6 data-plane `ConnMeta`; `complex_route` 3/3, `need_resolve_route` 7/7) |
@@ -45,7 +46,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- M4.7 T2: shared HTTP/2 client pool `transport/h2pool.rs` (ADR-0013, `limits::H2_*`), then T3 gRPC (gun), T4 H2, T5 Docker interop, T6 parser/export gaps, T7.
+- M4.7 T3 gRPC (gun) on `H2Pool`, T4 H2, T5 Docker interop, T6 parser/export gaps, T7.
 - Owner (M4.6): copy `docs/plans/M4.6/gate_proposal.sh` into `scripts/gates/m4_6.sh`, run the two `[H]` checks, sign.
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
@@ -62,6 +63,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Completed M4.7 T2 (shared HTTP/2 pool + `limits::H2_*`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Owner said "开始吧": started M4.7; completed T1 (HTTPUpgrade transport); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.6 T6 (data plane passes port / network / plaintext-HTTP UA) and T7 (gate proposal self-test: all `[A]` PASS, 2 SKIP); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Completed M4.6 T5 (simulator / audit / export understand complex rules; `ApproximateMatch`); `baseline.sh` 11/11 PASS (exit 0).
