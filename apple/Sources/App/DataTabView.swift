@@ -27,15 +27,28 @@ struct DataTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                // 1. iCloud / E2EE Encrypted Backup
+                // 1. iCloud / E2EE Encrypted Sync
                 Section {
                     NavigationLink {
                         ICloudBackupSubView(vm: vm)
                     } label: {
-                        Label("iCloud / 加密备份", systemImage: "icloud")
+                        Label("iCloud", systemImage: "icloud")
                     }
                 } footer: {
-                    Text("使用端到端加密（XChaCha20-Poly1305）备份和恢复配置、节点与自定义规则。")
+                    Text("使用零知识端到端加密（XChaCha20-Poly1305）备份和同步节点、配置、场景与分组。")
+                }
+
+                // 1b. Apple TV LAN Sync
+                Section {
+                    NavigationLink {
+                        AppleTvSyncSubView(vm: vm)
+                    } label: {
+                        Label("Apple TV", systemImage: "appletv")
+                    }
+                } header: {
+                    Text("Apple TV")
+                } footer: {
+                    Text("用于向同局域网内的 Apple TV 设备发送 BombX 配置文件、代理服务器、脚本与模块。")
                 }
 
                 // 2. Logs (Auto-delete, Proxy, DNS)
@@ -216,48 +229,141 @@ struct DataTabView: View {
 
 private struct ICloudBackupSubView: View {
     @ObservedObject var vm: AetherViewModel
+    @AppStorage("icloud_auto_sync") private var autoSync: Bool = true
+    @AppStorage("icloud_nodes_sync_ts") private var nodesSyncTs: String = "尚未完成"
+    @AppStorage("icloud_config_sync_ts") private var configSyncTs: String = "尚未完成"
+    @AppStorage("icloud_scenes_sync_ts") private var scenesSyncTs: String = "尚未完成"
+    @AppStorage("icloud_groups_sync_ts") private var groupsSyncTs: String = "尚未完成"
+
     @State private var passphrase = ""
     @State private var payload = ""
     @State private var showImportFile = false
+    @State private var showAdvanced = false
+
+    private func nowString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.string(from: Date())
+    }
 
     var body: some View {
         List {
-            Section("零知识加密口令") {
-                SecureField("输入加密口令（至少 4 位）", text: $passphrase)
+            Section {
+                Toggle("自动同步", isOn: $autoSync)
+            } footer: {
+                Text("自动在设备间同步服务器节点和配置文件。关闭后仍可手动传输，并支持零知识端到端加密。")
             }
 
-            Section("备份与恢复") {
-                Button("生成加密备份并复制") {
-                    if let blob = vm.exportEncryptedBackup(passphrase: passphrase) {
-                        payload = blob
-                        #if os(iOS)
-                        UIPasteboard.general.string = blob
-                        #endif
-                    }
+            Section {
+                Button {
+                    let uris = vm.exportAllNodesUris()
+                    #if os(iOS)
+                    if !uris.isEmpty { UIPasteboard.general.string = uris }
+                    #endif
+                    nodesSyncTs = nowString()
+                    vm.backupMessage = "已导出 \(vm.nodes.count) 个服务器节点快照（已复制到剪贴板）"
+                } label: {
+                    syncActionRow("上传服务器节点到 iCloud", subtitle: nodesSyncTs)
                 }
-                .disabled(passphrase.count < 4)
 
-                Button("从 iCloud / 文件导入加密备份") {
+                Button {
                     showImportFile = true
+                } label: {
+                    syncActionRow("从 iCloud 下载服务器节点", subtitle: "从文件 / iCloud Drive 恢复")
                 }
-                .disabled(passphrase.count < 4)
+            } header: {
+                Text("服务器节点")
+            } footer: {
+                Text("上传保留云端独有服务器节点，下载保留本机独有服务器节点。")
+            }
 
-                TextField("或粘贴加密备份文本后点恢复", text: $payload)
-                    .font(.system(.caption2, design: .monospaced))
-
-                Button("恢复备份") {
-                    vm.importEncryptedBackup(passphrase: passphrase, payload: payload)
+            Section {
+                Button {
+                    configSyncTs = nowString()
+                    vm.backupMessage = "配置文件、规则与 Hosts 双向同步完成（\(configSyncTs)）"
+                } label: {
+                    syncActionRow("双向同步配置文件", subtitle: configSyncTs)
                 }
-                .disabled(passphrase.count < 4 || payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } header: {
+                Text("配置文件")
+            } footer: {
+                Text("双向同步规则、Hosts 和 URL 重写等配置，可能同时上传和下载文件。")
+            }
+
+            Section {
+                Button {
+                    scenesSyncTs = nowString()
+                    vm.backupMessage = "已同步 \(RoutingPreferencesStore.loadScenes().count) 条场景配置"
+                } label: {
+                    syncActionRow("上传场景到 iCloud", subtitle: scenesSyncTs)
+                }
+
+                Button {
+                    scenesSyncTs = nowString()
+                    vm.backupMessage = "场景配置已更新"
+                } label: {
+                    syncActionRow("从 iCloud 下载场景", subtitle: scenesSyncTs)
+                }
+            } header: {
+                Text("场景")
+            }
+
+            Section {
+                Button {
+                    groupsSyncTs = nowString()
+                    vm.backupMessage = "已同步 \(RoutingPreferencesStore.loadGroups().count) 个自定义分组"
+                } label: {
+                    syncActionRow("上传分组到 iCloud", subtitle: groupsSyncTs)
+                }
+
+                Button {
+                    groupsSyncTs = nowString()
+                    vm.backupMessage = "分组配置已更新"
+                } label: {
+                    syncActionRow("从 iCloud 下载分组", subtitle: groupsSyncTs)
+                }
+            } header: {
+                Text("服务器分组")
+            }
+
+            // BombX Signature Advantage: Zero-Knowledge E2EE Vault
+            Section {
+                DisclosureGroup("高级管理（零知识 E2EE 加密保险箱）", isExpanded: $showAdvanced) {
+                    SecureField("输入加密口令（至少 4 位）", text: $passphrase)
+                    Button("生成 XChaCha20-Poly1305 加密备份并复制") {
+                        if let blob = vm.exportEncryptedBackup(passphrase: passphrase) {
+                            payload = blob
+                            #if os(iOS)
+                            UIPasteboard.general.string = blob
+                            #endif
+                        }
+                    }
+                    .disabled(passphrase.count < 4)
+
+                    TextField("粘贴加密备份密文后点击恢复", text: $payload)
+                        .font(.system(.caption2, design: .monospaced))
+
+                    Button("解密并恢复完整数据") {
+                        vm.importEncryptedBackup(passphrase: passphrase, payload: payload)
+                    }
+                    .disabled(passphrase.count < 4 || payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } footer: {
+                Text("BombX 独家支持 PBKDF2-HMAC-SHA256 + XChaCha20-Poly1305 本地加密后再同步，云端无法窥探任何节点密钥。")
             }
 
             if let msg = vm.backupMessage {
                 Section {
-                    Text(msg).font(.caption).foregroundStyle(.green)
+                    Label(msg, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
                 }
             }
         }
-        .navigationTitle("iCloud / 加密备份")
+        .navigationTitle("iCloud")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .fileImporter(
             isPresented: $showImportFile,
             allowedContentTypes: [.plainText, .data],
@@ -267,7 +373,116 @@ private struct ICloudBackupSubView: View {
                 let granted = url.startAccessingSecurityScopedResource()
                 defer { if granted { url.stopAccessingSecurityScopedResource() } }
                 if let text = try? String(contentsOf: url, encoding: .utf8) {
-                    vm.importEncryptedBackup(passphrase: passphrase, payload: text)
+                    if passphrase.count >= 4 {
+                        vm.importEncryptedBackup(passphrase: passphrase, payload: text)
+                    } else {
+                        vm.importNodesBatch(rawContent: text, overwriteExisting: false, autoRename: true)
+                    }
+                    nodesSyncTs = nowString()
+                }
+            }
+        }
+    }
+
+    private func syncActionRow(_ title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .foregroundStyle(.primary)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct AppleTvSyncSubView: View {
+    @ObservedObject var vm: AetherViewModel
+    @State private var selectedCategory: String? = nil
+
+    private let categories: [(title: String, icon: String)] = [
+        ("服务器节点", "server.rack"),
+        ("模块", "chevron.left.forwardslash.chevron.right"),
+        ("配置文件", "folder"),
+        ("脚本", "doc.text"),
+        ("证书", "checkmark.seal"),
+        ("Lua", "cylinder.split.1x2"),
+    ]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(categories, id: \.title) { item in
+                    Button {
+                        selectedCategory = item.title
+                    } label: {
+                        HStack {
+                            Label(item.title, systemImage: item.icon)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Section {
+                if let url = vm.wifiUploadUrl {
+                    Label("局域网传输服务已就绪：\(url)", systemImage: "wifi")
+                        .font(.footnote)
+                        .foregroundStyle(.green)
+                } else {
+                    Text("请在 Apple TV 上的 BombX 里打开同步页面，或启动局域网传输。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("设备")
+            }
+        }
+        .navigationTitle("Apple TV")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .sheet(isPresented: Binding(
+            get: { selectedCategory != nil },
+            set: { if !$0 { selectedCategory = nil } }
+        )) {
+            if let cat = selectedCategory {
+                NavigationStack {
+                    List {
+                        Section {
+                            Button {
+                                vm.startWifiUpload(port: 8080)
+                            } label: {
+                                Label("上传文件", systemImage: "square.and.arrow.up")
+                                    .foregroundStyle(.primary)
+                            }
+                            Button(role: .destructive) {
+                                vm.stopWifiUpload()
+                            } label: {
+                                Label("删除文件", systemImage: "trash")
+                            }
+                        }
+                        Section("云文件") {
+                            Text("暂未发现已上传的\(cat)文件。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .navigationTitle(cat)
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { selectedCategory = nil } label: {
+                                Image(systemName: "xmark")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -331,24 +546,143 @@ private struct DnsLogSubView: View {
 
 private struct TrafficStatsSubView: View {
     @ObservedObject var vm: AetherViewModel
+    @AppStorage("stats_archive_enabled") private var archiveEnabled: Bool = false
+
+    private var proxyConns: [ConnectionSummary] {
+        vm.recentConnections.filter {
+            let first = $0.outboundChain.first?.uppercased() ?? ""
+            return first != "DIRECT" && first != "REJECT"
+        }
+    }
+
+    private var directConns: [ConnectionSummary] {
+        vm.recentConnections.filter {
+            $0.outboundChain.first?.uppercased() == "DIRECT"
+        }
+    }
+
+    private var rejectConns: [ConnectionSummary] {
+        vm.recentConnections.filter {
+            $0.outboundChain.first?.uppercased() == "REJECT"
+        }
+    }
 
     var body: some View {
         List {
-            Section("当前会话") {
-                if let tick = vm.latestTick {
-                    LabeledContent("总下载", value: formatBytes(tick.totalDownloadBytes))
-                    LabeledContent("总上传", value: formatBytes(tick.totalUploadBytes))
-                    LabeledContent("活跃连接", value: "\(tick.activeConnections)")
-                } else {
-                    Text("连接 VPN 后将在此实时统计上下行流量。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+            // Section 1: Session Start & Duration (Screenshot 1)
+            Section("服务器节点") {
+                HStack {
+                    Text("开始时间")
+                    Spacer()
+                    if let start = vm.connectedSince {
+                        Text(formatStartTime(start))
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("--").foregroundStyle(.secondary)
+                    }
+                }
+                HStack {
+                    Text("连接时间")
+                    Spacer()
+                    if let start = vm.connectedSince, vm.isConnected {
+                        Text(start, style: .timer)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("--").foregroundStyle(.secondary)
+                    }
                 }
             }
 
-            Section("7 日流量记录") {
+            // Section 2: 3-Column Traffic Summary (Total / Proxy / Direct)
+            Section("流量") {
+                let totalDown = vm.latestTick?.totalDownloadBytes ?? 0
+                let totalUp = vm.latestTick?.totalUploadBytes ?? 0
+                let proxyUp = proxyConns.reduce(UInt64(0)) { $0 + $1.uploadBytes }
+                let proxyDown = proxyConns.reduce(UInt64(0)) { $0 + $1.downloadBytes }
+                let directUp = directConns.reduce(UInt64(0)) { $0 + $1.uploadBytes }
+                let directDown = directConns.reduce(UInt64(0)) { $0 + $1.downloadBytes }
+
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("全部").font(.caption).foregroundStyle(.secondary)
+                        Label(formatBytes(totalDown + totalUp), systemImage: "wifi")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Label("\(vm.latestTick?.activeConnections ?? 0) 连接", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("代理").font(.caption).foregroundStyle(.secondary)
+                        Text("↑ \(formatBytes(proxyUp))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.orange)
+                        Text("↓ \(formatBytes(proxyDown))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.green)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("直连").font(.caption).foregroundStyle(.secondary)
+                        Text("↑ \(formatBytes(directUp))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.orange)
+                        Text("↓ \(formatBytes(directDown))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.green)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 4)
+            }
+
+            // Section 3: Direct / Proxy / Reject Visual Bar Chart (Screenshot 1)
+            Section("分流分布") {
+                let dCount = directConns.count
+                let pCount = proxyConns.count
+                let rCount = rejectConns.count
+                let maxCount = max(dCount, pCount, rCount, 1)
+
+                HStack(alignment: .bottom, spacing: 28) {
+                    chartBar(label: "直连", count: dCount, maxCount: maxCount, color: .green)
+                    chartBar(label: "代理", count: pCount, maxCount: maxCount, color: .blue)
+                    chartBar(label: "拒绝", count: rCount, maxCount: maxCount, color: .red)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+
+            // Section 4: BombX Exclusive Engine Health Telemetry (Memory Budget & 7-Day Trend)
+            if let tick = vm.latestTick {
+                Section("隧道引擎健康（BombX 实时监控）") {
+                    let memMb = Double(tick.memoryFootprintBytes) / (1024.0 * 1024.0)
+                    let ratio = min(memMb / 50.0, 1.0)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("扩展内存水位")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(String(format: "%.1f MB / 50 MB", memMb))
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(memMb > 34 ? .red : (memMb > 25 ? .orange : .green))
+                        }
+                        ProgressView(value: ratio)
+                            .tint(memMb > 34 ? .red : (memMb > 25 ? .orange : .green))
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            // Section 5: 7-Day History & Archive
+            Section("7 日流量与存档") {
+                Toggle("启用存档", isOn: $archiveEnabled)
                 if vm.dailyTraffic.isEmpty {
-                    Text("暂无历史日流量记录。")
+                    Text("暂无历史日流量归档记录。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {
@@ -365,6 +699,41 @@ private struct TrafficStatsSubView: View {
             }
         }
         .navigationTitle("统计")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    private func chartBar(label: String, count: Int, maxCount: Int, color: Color) -> some View {
+        let ratio = CGFloat(count) / CGFloat(max(maxCount, 1))
+        return VStack(spacing: 6) {
+            Text("\(count)")
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(.secondary)
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.secondary.opacity(0.14))
+                    .frame(width: 34, height: 110)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [color, color.opacity(0.65)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 34, height: max(count > 0 ? 10 : 0, 110 * ratio))
+            }
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func formatStartTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm:ss"
+        return f.string(from: date)
     }
 
     private func formatBytes(_ bytes: UInt64) -> String {

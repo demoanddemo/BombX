@@ -70,6 +70,7 @@ enum RouteDecision {
     },
     Outbound {
         outbound: Arc<dyn Outbound>,
+        fallback: Option<(Arc<dyn Outbound>, String)>,
         chain: Vec<String>,
         rule_priority: Option<u32>,
     },
@@ -181,6 +182,26 @@ fn pick_group_outbound(
     (Arc::new(DirectOutbound), vec!["DIRECT".to_string()])
 }
 
+fn pick_fallback_outbound(
+    loaded: &LoadedGeneration,
+    registry: &OutboundRegistry,
+    primary_chain: &[String],
+) -> Option<(Arc<dyn Outbound>, String)> {
+    let primary_id = primary_chain.last().map(String::as_str).unwrap_or("");
+    if primary_id.eq_ignore_ascii_case("DIRECT") {
+        return None;
+    }
+    for node in &loaded.profile.nodes {
+        if node.id != primary_id
+            && node.name != primary_id
+            && let Some(ob) = registry.get(&node.id)
+        {
+            return Some((ob, format!("fallback:{}", node.name)));
+        }
+    }
+    None
+}
+
 fn decide_route(
     generations: &GenerationStore,
     selections: &SelectionStore,
@@ -193,6 +214,7 @@ fn decide_route(
             0,
             RouteDecision::Outbound {
                 outbound: Arc::new(DirectOutbound),
+                fallback: None,
                 chain: vec!["DIRECT".to_string()],
                 rule_priority: None,
             },
@@ -210,6 +232,7 @@ fn decide_route(
             loaded.generation,
             RouteDecision::Outbound {
                 outbound: Arc::new(DirectOutbound),
+                fallback: None,
                 chain: vec!["DIRECT".to_string()],
                 rule_priority: None,
             },
@@ -232,14 +255,17 @@ fn decide_route(
         },
         Action::Direct => RouteDecision::Outbound {
             outbound: Arc::new(DirectOutbound),
+            fallback: None,
             chain: vec!["DIRECT".to_string()],
             rule_priority: Some(hit.priority),
         },
         Action::ProxyGroup(group_idx) => {
             let reg = resolve_registry(&loaded, registry_cache);
             let (outbound, chain) = pick_group_outbound(&loaded, selections, &reg, group_idx);
+            let fallback = pick_fallback_outbound(&loaded, &reg, &chain);
             RouteDecision::Outbound {
                 outbound,
+                fallback,
                 chain,
                 rule_priority: Some(hit.priority),
             }
@@ -434,7 +460,8 @@ pub async fn run_tun_pump(
                             }
                             RouteDecision::Outbound {
                                 outbound,
-                                chain,
+                                fallback,
+                                mut chain,
                                 rule_priority,
                             } => {
                                 let (to_remote_tx, mut to_remote_rx) =
@@ -465,11 +492,26 @@ pub async fn run_tun_pump(
 
                                 tokio::spawn(async move {
                                     let dial_start = Instant::now();
-                                    let dial_res = tokio::time::timeout(
+                                    let mut dial_res = tokio::time::timeout(
                                         DIAL_TIMEOUT,
                                         outbound.dial_tcp(&target, None),
                                     )
                                     .await;
+                                    // Transparent automatic failover: if primary proxy dial fails
+                                    // or times out, seamlessly retry once on a healthy fallback node.
+                                    if !matches!(dial_res, Ok(Ok(_)))
+                                        && let Some((fb_ob, fb_label)) = fallback
+                                    {
+                                        let fb_res = tokio::time::timeout(
+                                            Duration::from_secs(5),
+                                            fb_ob.dial_tcp(&target, None),
+                                        )
+                                        .await;
+                                        if matches!(fb_res, Ok(Ok(_))) {
+                                            chain.push(fb_label);
+                                            dial_res = fb_res;
+                                        }
+                                    }
                                     let handshake_ms = u32::try_from(dial_start.elapsed().as_millis())
                                         .unwrap_or(u32::MAX);
 

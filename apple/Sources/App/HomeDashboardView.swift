@@ -4,14 +4,18 @@ import AetherKit
 import UIKit
 #endif
 
-/// Shadowrocket-style Home tab: connection switch, Global Routing entry,
-/// connectivity test, collapsible subscription & local node cards with
-/// country flags, protocol/UDP subtitles, and color-coded RTT badges.
+/// BombX Flagship Home Dashboard:
+/// - Modern Hero Connection Card with live throughput gradient sparkline & active node badge
+/// - Signature "智能选优" (1-tap probe & auto-switch to fastest healthy node)
+/// - Global Routing entry, Connectivity Test & Latency Sort Quick Dock
+/// - Collapsible Subscription & Local Node cards with country flags, signal bars & RTT pills
 struct HomeDashboardView: View {
     @ObservedObject var vm: AetherViewModel
 
     @AppStorage("routing_scene_mode_active", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var sceneModeActive: Bool = false
+    @AppStorage("haptic_feedback_enabled")
+    private var hapticEnabled: Bool = true
 
     @State private var showQRScanner = false
     @State private var showAddNode = false
@@ -28,9 +32,9 @@ struct HomeDashboardView: View {
         }
     }
 
-    private var activeNodeName: String? {
+    private var activeNode: NodeView? {
         guard let activeId = vm.activeNodeId else { return nil }
-        return vm.nodes.first(where: { $0.id == activeId })?.name
+        return vm.nodes.first(where: { $0.id == activeId })
     }
 
     private var displayedNodes: [NodeView] {
@@ -48,44 +52,137 @@ struct HomeDashboardView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Card 1: Connection Switch + Global Routing + Connectivity Test
+                // Hero Connection & Smart Optimization Card
                 Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: vm.isConnected ? "paperplane.circle.fill" : "paperplane.circle")
-                            .font(.system(size: 32))
-                            .foregroundStyle(vm.isConnected ? Color.accentColor : Color.secondary)
+                    VStack(spacing: 14) {
+                        HStack(spacing: 14) {
+                            ZStack {
+                                Circle()
+                                    .fill(
+                                        vm.isConnected
+                                            ? LinearGradient(
+                                                colors: [.green.opacity(0.22), .mint.opacity(0.10)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                            : LinearGradient(
+                                                colors: [Color.secondary.opacity(0.14), Color.secondary.opacity(0.06)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                    )
+                                    .frame(width: 48, height: 48)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(vm.isConnected ? "已连接" : "未连接")
-                                .font(.headline)
-                            if let tick = vm.latestTick, vm.isConnected {
-                                Text("↓ \(formatBps(tick.downloadBps))  ↑ \(formatBps(tick.uploadBps))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            } else if let activeName = activeNodeName {
-                                Text(activeName)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            } else {
-                                Text(vm.nodes.isEmpty ? "尚未添加节点" : "共 \(vm.nodes.count) 个节点就绪")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Image(systemName: vm.isConnected ? "bolt.shield.fill" : "shield")
+                                    .font(.system(size: 22, weight: .semibold))
+                                    .foregroundStyle(vm.isConnected ? .green : .secondary)
+                            }
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(vm.isConnected ? "已加密连接" : "未连接")
+                                        .font(.headline)
+                                    if vm.isConnected {
+                                        Circle()
+                                            .fill(.green)
+                                            .frame(width: 7, height: 7)
+                                    }
+                                }
+
+                                if let node = activeNode {
+                                    HStack(spacing: 4) {
+                                        Text(NodeDisplayHelper.flagEmoji(for: node))
+                                            .font(.caption)
+                                        Text(node.name)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                } else {
+                                    Text(vm.nodes.isEmpty ? "尚未添加节点" : "共 \(vm.nodes.count) 个节点就绪")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Spacer()
+
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { vm.isConnected },
+                                    set: { _ in
+                                        triggerHaptic(.medium)
+                                        vm.toggleTunnel()
+                                    }
+                                )
+                            )
+                            .labelsHidden()
+                            .tint(.green)
+                        }
+
+                        // Live throughput pills + area sparkline when connected
+                        if vm.isConnected {
+                            HStack(spacing: 10) {
+                                speedPill(
+                                    icon: "arrow.down",
+                                    color: .green,
+                                    text: formatBps(vm.latestTick?.downloadBps ?? 0)
+                                )
+                                speedPill(
+                                    icon: "arrow.up",
+                                    color: .blue,
+                                    text: formatBps(vm.latestTick?.uploadBps ?? 0)
+                                )
+                                Spacer()
+                                if let activeRtt = activeNode?.rttMs {
+                                    RttBadge(rttMs: activeRtt)
+                                }
+                            }
+
+                            if !vm.downloadHistory.isEmpty {
+                                GradientSpeedSparkline(samples: vm.downloadHistory)
+                                    .frame(height: 38)
                             }
                         }
 
-                        Spacer()
+                        // 3-Action Smart Quick Dock (BombX Signature UX)
+                        HStack(spacing: 8) {
+                            quickActionButton(
+                                title: "智能选优",
+                                icon: "wand.and.stars",
+                                tint: .accentColor,
+                                isBusy: vm.isProbing,
+                                disabled: vm.isProbing || vm.nodes.isEmpty
+                            ) {
+                                triggerHaptic(.light)
+                                vm.smartSelectFastestNode()
+                            }
 
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { vm.isConnected },
-                                set: { _ in vm.toggleTunnel() }
-                            )
-                        )
-                        .labelsHidden()
+                            quickActionButton(
+                                title: "延迟测速",
+                                icon: "speedometer",
+                                tint: .primary,
+                                isBusy: false,
+                                disabled: vm.isProbing || vm.nodes.isEmpty
+                            ) {
+                                triggerHaptic(.light)
+                                vm.probeAllNodes()
+                            }
+
+                            quickActionButton(
+                                title: sortNodesByRtt ? "已排序" : "延迟排序",
+                                icon: "arrow.up.arrow.down",
+                                tint: sortNodesByRtt ? .accentColor : .primary,
+                                isBusy: false,
+                                disabled: vm.nodes.isEmpty
+                            ) {
+                                triggerHaptic(.light)
+                                withAnimation(.snappy) { sortNodesByRtt.toggle() }
+                            }
+                        }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
 
                     NavigationLink {
                         GlobalRoutingView(vm: vm)
@@ -95,46 +192,34 @@ struct HomeDashboardView: View {
                                 .foregroundStyle(.primary)
                             Spacer()
                             Text(routingModeLabel)
-                                .foregroundStyle(.secondary)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.accentColor.opacity(0.12))
+                                .clipShape(Capsule())
                         }
                     }
+                }
 
-                    HStack {
-                        Button {
-                            vm.probeAllNodes()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Label("连通性测试", systemImage: "speedometer")
-                                    .foregroundStyle(.primary)
-                                if vm.isProbing {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(vm.isProbing || vm.nodes.isEmpty)
-
-                        Spacer()
-
-                        if !vm.nodes.isEmpty {
+                // Smart Auto-Select result banner
+                if let banner = vm.smartBanner {
+                    Section {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(Color.accentColor)
+                            Text(banner)
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                            Spacer()
                             Button {
-                                withAnimation { sortNodesByRtt.toggle() }
+                                withAnimation { vm.smartBanner = nil }
                             } label: {
-                                Label(
-                                    sortNodesByRtt ? "已按延迟排序" : "按延迟排序",
-                                    systemImage: "arrow.up.arrow.down"
-                                )
-                                .font(.caption)
-                                .foregroundStyle(sortNodesByRtt ? Color.accentColor : Color.secondary)
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
                         }
-                    }
-
-                    if !vm.downloadHistory.isEmpty && vm.isConnected {
-                        SpeedSparkline(samples: vm.downloadHistory)
-                            .frame(height: 36)
                     }
                 }
 
@@ -167,9 +252,9 @@ struct HomeDashboardView: View {
                     }
                 }
 
-                // Policy Groups quick switcher (when multi-group Clash/Surge config is active)
+                // Policy Groups quick switcher (when multi-group Clash/Shadowrocket config is active)
                 if vm.groups.count > 1 {
-                    Section("策略组") {
+                    Section("应用分流策略组") {
                         ForEach(vm.groups, id: \.id) { group in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
@@ -187,6 +272,7 @@ struct HomeDashboardView: View {
                                         ForEach(group.memberIds, id: \.self) { member in
                                             let selected = group.activeNodeId == member
                                             Button(member) {
+                                                triggerHaptic(.light)
                                                 vm.selectNode(groupId: group.id, nodeId: member)
                                             }
                                             .buttonStyle(.bordered)
@@ -201,7 +287,7 @@ struct HomeDashboardView: View {
                     }
                 }
 
-                // Collapsible Subscription Cards (matching Shadowrocket Screenshot 5)
+                // Collapsible Subscription Cards
                 if !vm.subscriptions.isEmpty {
                     ForEach(vm.subscriptions, id: \.profileId) { sub in
                         let isActiveProfile = vm.activeProfileId == sub.profileId
@@ -213,7 +299,7 @@ struct HomeDashboardView: View {
                                 isExpanded: isExpanded,
                                 isBusy: vm.isBusy,
                                 onToggleExpand: {
-                                    withAnimation {
+                                    withAnimation(.snappy) {
                                         if isExpanded {
                                             expandedSubIds.remove(sub.profileId)
                                         } else {
@@ -225,6 +311,7 @@ struct HomeDashboardView: View {
                                     }
                                 },
                                 onRefresh: {
+                                    triggerHaptic(.light)
                                     vm.refreshSubscription(profileId: sub.profileId)
                                 }
                             )
@@ -247,7 +334,7 @@ struct HomeDashboardView: View {
                     // Local Nodes Card when there are manual nodes without remote subscriptions
                     Section {
                         Button {
-                            withAnimation { localSectionExpanded.toggle() }
+                            withAnimation(.snappy) { localSectionExpanded.toggle() }
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: localSectionExpanded ? "chevron.down" : "chevron.right")
@@ -328,9 +415,55 @@ struct HomeDashboardView: View {
         }
     }
 
+    private func speedPill(icon: String, color: Color, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(color)
+            Text(text)
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.10))
+        .clipShape(Capsule())
+    }
+
+    private func quickActionButton(
+        title: String,
+        icon: String,
+        tint: Color,
+        isBusy: Bool,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if isBusy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: icon)
+                        .font(.caption.weight(.semibold))
+                }
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(disabled ? Color.secondary : tint)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
     private func nodeRow(_ node: NodeView) -> some View {
         let isSelected = vm.activeNodeId == node.id
         return Button {
+            triggerHaptic(.light)
             vm.selectNode(groupId: vm.defaultGroupId, nodeId: node.id)
         } label: {
             HStack(spacing: 10) {
@@ -360,6 +493,13 @@ struct HomeDashboardView: View {
             .padding(.vertical, 2)
         }
         .buttonStyle(.plain)
+    }
+
+    private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        #if os(iOS)
+        guard hapticEnabled else { return }
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+        #endif
     }
 
     private func formatBps(_ bps: UInt64) -> String {
@@ -467,13 +607,18 @@ private struct RttBadge: View {
     var body: some View {
         if let ms = rttMs {
             let color: Color = ms < 150 ? .green : (ms < 400 ? .orange : .red)
-            Text("\(ms) ms")
-                .font(.caption2.monospacedDigit().weight(.semibold))
-                .foregroundStyle(color)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(color.opacity(0.14))
-                .clipShape(Capsule())
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+                Text("\(ms) ms")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(color)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.13))
+            .clipShape(Capsule())
         } else {
             Text("--")
                 .font(.caption2.monospacedDigit())
@@ -486,24 +631,45 @@ private struct RttBadge: View {
     }
 }
 
-private struct SpeedSparkline: View {
+private struct GradientSpeedSparkline: View {
     let samples: [UInt64]
 
     var body: some View {
         GeometryReader { geo in
             let maxVal = max(Double(samples.max() ?? 1), 1.0)
-            Path { path in
-                for (idx, val) in samples.enumerated() {
-                    let x = geo.size.width * CGFloat(idx) / CGFloat(max(samples.count - 1, 1))
-                    let y = geo.size.height * (1.0 - CGFloat(Double(val) / maxVal))
-                    if idx == 0 {
-                        path.move(to: CGPoint(x: x, y: y))
-                    } else {
+            let count = max(samples.count - 1, 1)
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: geo.size.height))
+                    for (idx, val) in samples.enumerated() {
+                        let x = geo.size.width * CGFloat(idx) / CGFloat(count)
+                        let y = geo.size.height * (1.0 - CGFloat(Double(val) / maxVal))
                         path.addLine(to: CGPoint(x: x, y: y))
                     }
+                    path.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height))
+                    path.closeSubpath()
                 }
+                .fill(
+                    LinearGradient(
+                        colors: [Color.green.opacity(0.28), Color.green.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                Path { path in
+                    for (idx, val) in samples.enumerated() {
+                        let x = geo.size.width * CGFloat(idx) / CGFloat(count)
+                        let y = geo.size.height * (1.0 - CGFloat(Double(val) / maxVal))
+                        if idx == 0 {
+                            path.move(to: CGPoint(x: x, y: y))
+                        } else {
+                            path.addLine(to: CGPoint(x: x, y: y))
+                        }
+                    }
+                }
+                .stroke(Color.green, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }
-            .stroke(Color.accentColor, lineWidth: 2)
         }
     }
 }

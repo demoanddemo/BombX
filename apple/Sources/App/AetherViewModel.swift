@@ -45,6 +45,8 @@ final class AetherViewModel: ObservableObject {
     @Published var lastError: String? = nil
     @Published var diagnosticsText: String? = nil
     @Published var backupMessage: String? = nil
+    @Published var connectedSince: Date? = nil
+    @Published var smartBanner: String? = nil
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -228,9 +230,23 @@ final class AetherViewModel: ObservableObject {
     }
 
     func probeAllNodes() {
+        probeAllNodes(autoSelectFastest: false)
+    }
+
+    /// Signature BombX feature: probes all nodes using the configured method
+    /// (TCP or HTTP 204 URL-Test) and automatically switches to the lowest-latency
+    /// healthy node with haptic feedback.
+    func smartSelectFastestNode() {
+        probeAllNodes(autoSelectFastest: true)
+    }
+
+    private func probeAllNodes(autoSelectFastest: Bool) {
         guard let facade, !isProbing else { return }
         self.isProbing = true
         self.lastError = nil
+        if autoSelectFastest {
+            self.smartBanner = "正在智能测速并优选最快节点..."
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
                 try facade.probeAllNodes()
@@ -242,7 +258,21 @@ final class AetherViewModel: ObservableObject {
                 case .success(let updated):
                     self.nodes = updated
                     self.lastError = nil
+                    if autoSelectFastest {
+                        if let best = updated
+                            .filter({ $0.rttMs != nil })
+                            .min(by: { ($0.rttMs ?? UInt32.max) < ($1.rttMs ?? UInt32.max) }),
+                           let ms = best.rttMs
+                        {
+                            self.selectNode(groupId: self.defaultGroupId, nodeId: best.id)
+                            let flag = NodeDisplayHelper.flagEmoji(for: best)
+                            self.smartBanner = "已自动切换至最优节点：\(flag) \(best.name) (\(ms) ms)"
+                        } else {
+                            self.smartBanner = "未检测到可用低延迟节点，请检查网络或订阅"
+                        }
+                    }
                 case .failure(let err):
+                    self.smartBanner = nil
                     self.lastError = describeError(err)
                 }
             }
@@ -829,6 +859,7 @@ final class AetherViewModel: ObservableObject {
         case .connected:
             self.isConnected = true
             self.statusText = "Connected"
+            self.connectedSince = mgr.connection.connectedDate ?? self.connectedSince ?? Date()
         case .connecting, .reasserting:
             self.isConnected = true
             self.statusText = "Connecting"
@@ -838,6 +869,7 @@ final class AetherViewModel: ObservableObject {
         case .disconnected, .invalid:
             self.isConnected = false
             self.statusText = "Disconnected"
+            self.connectedSince = nil
         @unknown default:
             break
         }

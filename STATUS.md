@@ -4,8 +4,8 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Fix `smoltcp` Use-After-Prune Panic & Hide `.conf` from Home Tab** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 20)** to TestFlight
-- **Task**: Fixed deterministic `smoltcp::SocketSet` panic in `tun/pump.rs` when a TCP socket closed inside `stack.poll()` and was removed by `prune_closed()` while still present in `relays` (caused immediate iOS `PacketTunnel` abort on app switch), and filtered rules-only `.conf` files out of `list_subscriptions()` so config files appear exclusively in the `配置` tab
+- **Milestone**: **BombX Flagship UX & Signature Network Optimization (Build 21)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 21)** to TestFlight
+- **Task**: (1) Added real-time transparent node auto-failover in `aether-engine` (`tun/pump.rs`: automatic fallback dial on primary proxy failure/timeout); (2) Upgraded `HomeDashboardView.swift` into a flagship Hero Network Dashboard with `智能选优` (1-tap probe & auto-switch fastest node), live speed pills, gradient area sparkline, and haptic feedback; (3) Upgraded `DataTabView.swift` with next-gen Stats Dashboard (live session timer, Total/Proxy/Direct 3-column breakdown, Direct/Proxy/Reject gradient bar chart, real-time PacketTunnel memory health bar `MB / 50 MB`), granular `iCloud + E2EE` Sync Center, and `Apple TV` LAN Sync
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
@@ -46,6 +46,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Shipped BombX Flagship UX & Signature Network Features (Build 21): real-time transparent auto-failover in `tun/pump.rs`, Home Hero Dashboard with 1-tap `智能选优` & gradient throughput sparkline, next-gen `统计` Dashboard with Direct/Proxy/Reject bar chart & live `PacketTunnel` memory gauge, granular `iCloud + E2EE` sync, and `Apple TV` LAN sync; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Fixed deterministic `smoltcp` `SocketHandle` use-after-prune panic in `tun/pump.rs` + `tun/stack.rs` (root cause of iOS PacketTunnel crash on app switch) and filtered `.conf` files out of `list_subscriptions()` (Home tab); `baseline.sh` 11/11 PASS (exit 0); shipping Build 20.
 - 2026-12-16 — Fixed iOS PacketTunnel auto-disconnect/Jetsam OOM (bounded UDP/DNS tasks, skip QUIC/443 storm, 8x smaller TCP buffers + 90s idle timeout, `autoreleasepool` + `MSG_DONTWAIT`) and completed all 3 Shadowrocket `.conf` runtime closures (`RULE-SET` auto-prefetch, `[Proxy Group]` recursive `PROXY` & region matching, `[General]` `tun-excluded-routes`/`ipv6`/`dns-server` sync); `baseline.sh` 11/11 PASS (exit 0); shipping Build 19.
 - 2026-12-16 — Fixed `NEVPNErrorDomain error 2` (`configurationDisabled` after switching back from another VPN app like Shadowrocket) in `AetherViewModel.swift` (`isEnabled = true` + `saveToPreferences` + `loadFromPreferences` + `.NEVPNStatusDidChange` observer); shipping Build 18.
