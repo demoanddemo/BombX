@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[cfg(feature = "control-plane")]
+mod dns_tool;
+#[cfg(feature = "control-plane")]
 mod sub_fetch;
 
 // ---------------------------------------------------------------------------
@@ -145,6 +147,49 @@ pub struct SubscriptionView {
     pub download_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
     pub expire_unix: Option<u64>,
+}
+
+/// Read-only view of a routing rule (user override or subscription rule).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleView {
+    pub id: String,
+    pub match_kind: String,
+    pub pattern: String,
+    pub target: String,
+    pub is_user_override: bool,
+}
+
+/// Result of evaluating a domain against the active rule set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleTestResult {
+    pub domain: String,
+    pub matched_rule: String,
+    pub action: String,
+    pub rule_priority: Option<u32>,
+}
+
+/// Custom `[Host]` domain -> IP mapping entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostMappingView {
+    pub domain: String,
+    pub ip: String,
+}
+
+/// Daily aggregated upload/download traffic bucket (`YYYY-MM-DD`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyTrafficView {
+    pub day_key: String,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+}
+
+/// Result of a DNS diagnostic lookup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsLookupResult {
+    pub domain: String,
+    pub ips: Vec<String>,
+    pub elapsed_ms: u32,
+    pub server: String,
 }
 
 /// Which list inside the source document a warning refers to.
@@ -359,9 +404,9 @@ mod control_plane_impl {
 
     use super::{
         AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConnectionSummary,
-        ErrorCode, GroupStrategy, GroupView, ImportReport, NodeView, ParseWarning,
-        ParseWarningCode, ProxyProtocol, RoutingMode, RuleAction, RuleMatchKind, SubscriptionView,
-        WarningScope,
+        DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView, ImportReport,
+        NodeView, ParseWarning, ParseWarningCode, ProxyProtocol, RoutingMode, RuleAction,
+        RuleMatchKind, RuleTestResult, RuleView, SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -372,6 +417,7 @@ mod control_plane_impl {
         pub active_profile_id: Option<String>,
         pub routing_mode: RoutingMode,
         pub node_rtts: HashMap<String, u32>,
+        pub rule_sets: HashMap<String, Vec<SourceRule>>,
         pub next_profile_seq: u64,
         pub next_generation: u64,
         pub next_rule_seq: u64,
@@ -825,6 +871,7 @@ mod control_plane_impl {
             &CompileOptions {
                 generation,
                 groups,
+                rule_sets: state.rule_sets.clone(),
                 ..Default::default()
             },
         )
@@ -1752,6 +1799,412 @@ mod control_plane_impl {
         handle.join().unwrap_or_default()
     }
 
+    pub fn probe_nodes_via_ipc(ipc_endpoint: &str) -> Option<HashMap<String, u32>> {
+        match send_ipc_oneshot(ipc_endpoint, aether_ipc::IpcRequest::GetHealthSnapshot) {
+            Ok(aether_ipc::IpcResponse::HealthSnapshot { nodes }) if !nodes.is_empty() => {
+                let mut map = HashMap::new();
+                for n in nodes {
+                    if let Some(ms) = n.rtt_ms {
+                        map.insert(n.node_id, ms);
+                    }
+                }
+                Some(map)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn parse_ruleset_text(raw: &str) -> Vec<SourceRule> {
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("payload:")
+            {
+                continue;
+            }
+            let cleaned = trimmed
+                .strip_prefix("- ")
+                .unwrap_or(trimmed)
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"');
+            if cleaned.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = cleaned.split(',').map(str::trim).collect();
+            if parts.len() >= 2 {
+                let kind = parts[0].to_ascii_uppercase();
+                let val = parts[1].to_string();
+                let target = String::new(); // filled by compiler when expanding RULE-SET
+                match kind.as_str() {
+                    "DOMAIN" => out.push(SourceRule::DomainExact {
+                        domain: val,
+                        target,
+                    }),
+                    "DOMAIN-SUFFIX" => out.push(SourceRule::DomainSuffix {
+                        suffix: val,
+                        target,
+                    }),
+                    "DOMAIN-KEYWORD" => out.push(SourceRule::DomainKeyword {
+                        keyword: val,
+                        target,
+                    }),
+                    "IP-CIDR" | "IP-CIDR6" => out.push(SourceRule::IpCidr {
+                        cidr: val,
+                        target,
+                        no_resolve: parts.iter().any(|p| p.eq_ignore_ascii_case("no-resolve")),
+                    }),
+                    _ => {}
+                }
+            } else if let Some(suffix) = cleaned
+                .strip_prefix("+.")
+                .or_else(|| cleaned.strip_prefix('.'))
+            {
+                out.push(SourceRule::DomainSuffix {
+                    suffix: suffix.to_string(),
+                    target: String::new(),
+                });
+            } else if cleaned.contains('/') {
+                out.push(SourceRule::IpCidr {
+                    cidr: cleaned.to_string(),
+                    target: String::new(),
+                    no_resolve: true,
+                });
+            } else if cleaned.contains('.') {
+                out.push(SourceRule::DomainExact {
+                    domain: cleaned.to_string(),
+                    target: String::new(),
+                });
+            }
+        }
+        out
+    }
+
+    pub fn list_rules(state: &ControlPlaneState) -> Result<Vec<RuleView>, AetherError> {
+        let mut out = Vec::new();
+        if let Some(store) = &state.storage {
+            for ov in store.list_user_override_rules().map_err(map_storage_err)? {
+                out.push(RuleView {
+                    id: ov.id,
+                    match_kind: ov.match_kind,
+                    pattern: ov.pattern,
+                    target: ov.action_json.trim().trim_matches('"').to_string(),
+                    is_user_override: true,
+                });
+            }
+        }
+        if let Some(pid) = state.active_profile_id.as_deref()
+            && let Some(profile) = state.profiles.get(pid)
+        {
+            for (idx, rule) in profile.rules.iter().take(500).enumerate() {
+                let (kind, pat, tgt) = match rule {
+                    IrRule::DomainExact { domain, target } => (
+                        "DOMAIN".to_string(),
+                        domain.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::DomainSuffix { suffix, target } => (
+                        "DOMAIN-SUFFIX".to_string(),
+                        suffix.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::DomainKeyword { keyword, target } => (
+                        "DOMAIN-KEYWORD".to_string(),
+                        keyword.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::IpCidr { cidr, target, .. } => (
+                        "IP-CIDR".to_string(),
+                        cidr.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::GeoIp { code, target, .. } => (
+                        "GEOIP".to_string(),
+                        code.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::GeoSite { code, target } => (
+                        "GEOSITE".to_string(),
+                        code.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::RuleSet { name, target } => (
+                        "RULE-SET".to_string(),
+                        name.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::ProcessName { name, target } => (
+                        "PROCESS-NAME".to_string(),
+                        name.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::Final { target } => (
+                        "FINAL".to_string(),
+                        "*".to_string(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::Unsupported { raw, .. } => {
+                        ("RAW".to_string(), raw.clone(), "SKIP".to_string())
+                    }
+                };
+                out.push(RuleView {
+                    id: format!("sub-rule-{idx}"),
+                    match_kind: kind,
+                    pattern: pat,
+                    target: tgt,
+                    is_user_override: false,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn add_user_rule(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        match_kind: RuleMatchKind,
+        pattern: String,
+        action: RuleAction,
+    ) -> Result<String, AetherError> {
+        let trimmed = pattern.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "rule pattern must not be empty",
+                false,
+            ));
+        }
+        state.next_rule_seq = state.next_rule_seq.saturating_add(1);
+        let rule_id = format!("user-rule-{}-{}", now_ms(), state.next_rule_seq);
+        let ov = UserOverrideRule {
+            id: rule_id.clone(),
+            created_at_ms: now_ms(),
+            match_kind: match_kind_to_str(match_kind).to_string(),
+            pattern: trimmed,
+            action_json: rule_action_to_target(&action),
+        };
+        if let Some(store) = &state.storage {
+            store
+                .insert_user_override_rule(&ov)
+                .map_err(map_storage_err)?;
+        }
+        if let Some(pid) = state.active_profile_id.clone() {
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(rule_id)
+    }
+
+    pub fn delete_user_rule(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        rule_id: &str,
+    ) -> Result<(), AetherError> {
+        if let Some(store) = &state.storage {
+            let deleted = store
+                .delete_user_override_rule(rule_id)
+                .map_err(map_storage_err)?;
+            if !deleted {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("user rule '{rule_id}' not found"),
+                    false,
+                ));
+            }
+        }
+        if let Some(pid) = state.active_profile_id.clone() {
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(())
+    }
+
+    fn domain_matches_source_rule(
+        host_lower: &str,
+        rule: &SourceRule,
+        rule_sets: &HashMap<String, Vec<SourceRule>>,
+    ) -> Option<(String, String)> {
+        match rule {
+            SourceRule::DomainExact { domain, target } => {
+                if host_lower == domain.trim().to_ascii_lowercase() {
+                    Some((format!("DOMAIN,{domain}"), target.clone()))
+                } else {
+                    None
+                }
+            }
+            SourceRule::DomainSuffix { suffix, target } => {
+                let s = suffix.trim().trim_start_matches('.').to_ascii_lowercase();
+                if host_lower == s || host_lower.ends_with(&format!(".{s}")) {
+                    Some((format!("DOMAIN-SUFFIX,{suffix}"), target.clone()))
+                } else {
+                    None
+                }
+            }
+            SourceRule::DomainKeyword { keyword, target } => {
+                if host_lower.contains(&keyword.trim().to_ascii_lowercase()) {
+                    Some((format!("DOMAIN-KEYWORD,{keyword}"), target.clone()))
+                } else {
+                    None
+                }
+            }
+            SourceRule::RuleSet { name, target } => {
+                if let Some(entries) = rule_sets.get(name) {
+                    for sub in entries {
+                        if domain_matches_source_rule(host_lower, sub, rule_sets).is_some() {
+                            return Some((format!("RULE-SET,{name}"), target.clone()));
+                        }
+                    }
+                }
+                None
+            }
+            SourceRule::Final { target } => Some(("FINAL".to_string(), target.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn test_domain_rule(
+        state: &ControlPlaneState,
+        domain: &str,
+    ) -> Result<RuleTestResult, AetherError> {
+        let host = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "domain must not be empty",
+                false,
+            ));
+        }
+
+        let default_group = state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id))
+            .and_then(|p| p.groups.first())
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| "DIRECT".to_string());
+
+        match state.routing_mode {
+            RoutingMode::Direct => {
+                return Ok(RuleTestResult {
+                    domain: host,
+                    matched_rule: "MODE,DIRECT".to_string(),
+                    action: "DIRECT".to_string(),
+                    rule_priority: Some(0),
+                });
+            }
+            RoutingMode::Global => {
+                return Ok(RuleTestResult {
+                    domain: host,
+                    matched_rule: "MODE,GLOBAL".to_string(),
+                    action: default_group,
+                    rule_priority: Some(0),
+                });
+            }
+            RoutingMode::Rule => {}
+        }
+
+        let mut source_rules: Vec<SourceRule> = Vec::new();
+        if let Some(store) = &state.storage {
+            for ov in store.list_user_override_rules().map_err(map_storage_err)? {
+                if let Some(sr) = user_override_to_source_rule(&ov) {
+                    source_rules.push(sr);
+                }
+            }
+        }
+        if let Some(pid) = state.active_profile_id.as_deref()
+            && let Some(profile) = state.profiles.get(pid)
+        {
+            source_rules.extend(profile.rules.iter().map(ir_rule_to_source));
+        }
+
+        for (idx, rule) in source_rules.iter().enumerate() {
+            if let Some((matched_rule, action)) =
+                domain_matches_source_rule(&host, rule, &state.rule_sets)
+            {
+                return Ok(RuleTestResult {
+                    domain: host,
+                    matched_rule,
+                    action,
+                    rule_priority: Some(idx as u32),
+                });
+            }
+        }
+
+        Ok(RuleTestResult {
+            domain: host,
+            matched_rule: "FINAL (implicit)".to_string(),
+            action: default_group,
+            rule_priority: None,
+        })
+    }
+
+    pub fn list_host_mappings(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<HostMappingView>, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(Vec::new());
+        };
+        let rows = store.list_host_mappings().map_err(map_storage_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|(domain, ip)| HostMappingView { domain, ip })
+            .collect())
+    }
+
+    pub fn set_host_mapping(
+        state: &ControlPlaneState,
+        domain: &str,
+        ip: &str,
+    ) -> Result<(), AetherError> {
+        let d = domain.trim().to_ascii_lowercase();
+        let ip_trimmed = ip.trim();
+        if d.is_empty() || ip_trimmed.parse::<std::net::IpAddr>().is_err() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "invalid domain or IP address for [Host] mapping",
+                false,
+            ));
+        }
+        if let Some(store) = &state.storage {
+            store
+                .set_host_mapping(&d, ip_trimmed)
+                .map_err(map_storage_err)?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_host_mapping(state: &ControlPlaneState, domain: &str) -> Result<(), AetherError> {
+        if let Some(store) = &state.storage {
+            store
+                .delete_host_mapping(domain.trim())
+                .map_err(map_storage_err)?;
+        }
+        Ok(())
+    }
+
+    pub fn get_daily_traffic(
+        state: &ControlPlaneState,
+        days: u32,
+    ) -> Result<Vec<DailyTrafficView>, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(Vec::new());
+        };
+        let rows = store
+            .list_daily_traffic(days.clamp(1, 90))
+            .map_err(map_storage_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|(day_key, t)| DailyTrafficView {
+                day_key,
+                upload_bytes: t.upload_bytes,
+                download_bytes: t.download_bytes,
+            })
+            .collect())
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -2087,24 +2540,32 @@ impl ControlPlaneFacade {
         Ok(guard.routing_mode)
     }
 
-    /// Concurrently TCP-probes all nodes in the active profile (1500 ms timeout)
+    /// Concurrently probes all nodes in the active profile (1500 ms timeout)
     /// and returns updated `NodeView`s with measured `rtt_ms` and `health_score`.
+    ///
+    /// When the data plane (PacketTunnel) is running, delegates probing over IPC
+    /// so RTT reflects true remote network latency (bypassing local `utun`/`smoltcp`).
+    /// Falls back to local TCP connect when the tunnel is stopped.
     pub fn probe_all_nodes(&self) -> Result<Vec<NodeView>, AetherError> {
-        let targets: Vec<(String, String, u16)> = {
-            let guard = self.state.lock().map_err(|_| {
-                AetherError::new(
-                    ErrorCode::InternalError,
-                    "control-plane state lock poisoned",
-                    false,
-                )
-            })?;
-            control_plane_impl::list_nodes(&guard, None)
-                .into_iter()
-                .map(|n| (n.id, n.server, n.port))
-                .collect()
-        };
-
-        let rtts = control_plane_impl::probe_nodes_tcp(targets);
+        let rtts =
+            if let Some(ipc_rtts) = control_plane_impl::probe_nodes_via_ipc(&self.ipc_endpoint) {
+                ipc_rtts
+            } else {
+                let targets: Vec<(String, String, u16)> = {
+                    let guard = self.state.lock().map_err(|_| {
+                        AetherError::new(
+                            ErrorCode::InternalError,
+                            "control-plane state lock poisoned",
+                            false,
+                        )
+                    })?;
+                    control_plane_impl::list_nodes(&guard, None)
+                        .into_iter()
+                        .map(|n| (n.id, n.server, n.port))
+                        .collect()
+                };
+                control_plane_impl::probe_nodes_tcp(targets)
+            };
 
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
@@ -2131,6 +2592,165 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::add_manual_node(&mut guard, &self.shared_dir, &self.ipc_endpoint, &uri)
+    }
+
+    /// Lists user override rules followed by active subscription rules.
+    pub fn list_rules(&self) -> Result<Vec<RuleView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_rules(&guard)
+    }
+
+    /// Adds a user override rule, recompiles, and hot-reloads the active profile.
+    pub fn add_user_rule(
+        &self,
+        match_kind: RuleMatchKind,
+        pattern: String,
+        action: RuleAction,
+    ) -> Result<String, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::add_user_rule(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            match_kind,
+            pattern,
+            action,
+        )
+    }
+
+    /// Deletes a user override rule by ID and recompiles the active profile.
+    pub fn delete_user_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::delete_user_rule(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &rule_id,
+        )
+    }
+
+    /// Evaluates `domain` against the active routing mode, user overrides, and subscription rules.
+    pub fn test_domain_rule(&self, domain: String) -> Result<RuleTestResult, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::test_domain_rule(&guard, &domain)
+    }
+
+    /// Fetches a remote `RULE-SET` list over HTTP/HTTPS, caches its parsed entries,
+    /// and recompiles the active profile. Returns the number of parsed rule entries.
+    pub fn fetch_remote_ruleset(&self, url: String, name: String) -> Result<u32, AetherError> {
+        let clean_name = name.trim().to_string();
+        if clean_name.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "ruleset name must not be empty",
+                false,
+            ));
+        }
+        let fetched = sub_fetch::fetch_subscription_url(&url, None)?;
+        let parsed = control_plane_impl::parse_ruleset_text(&fetched.body);
+        let count = parsed.len() as u32;
+
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        if let Some(store) = &guard.storage {
+            let _ = store.set_setting(&format!("ruleset:{clean_name}"), &fetched.body);
+        }
+        guard.rule_sets.insert(clean_name, parsed);
+        if let Some(pid) = guard.active_profile_id.clone() {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            )?;
+        }
+        Ok(count)
+    }
+
+    /// Lists all custom `[Host]` domain -> IP mappings.
+    pub fn list_host_mappings(&self) -> Result<Vec<HostMappingView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_host_mappings(&guard)
+    }
+
+    /// Adds or updates a custom `[Host]` domain -> IP mapping.
+    pub fn set_host_mapping(&self, domain: String, ip: String) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_host_mapping(&guard, &domain, &ip)
+    }
+
+    /// Deletes a custom `[Host]` mapping by domain.
+    pub fn delete_host_mapping(&self, domain: String) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::delete_host_mapping(&guard, &domain)
+    }
+
+    /// Performs a direct UDP DNS `A` lookup for the DNS Diagnostic Toolbox.
+    pub fn dns_lookup(
+        &self,
+        domain: String,
+        server: Option<String>,
+    ) -> Result<DnsLookupResult, AetherError> {
+        dns_tool::udp_dns_lookup(&domain, server.as_deref())
+    }
+
+    /// Returns up to `days` recent daily traffic records ordered oldest-to-newest.
+    pub fn get_daily_traffic(&self, days: u32) -> Result<Vec<DailyTrafficView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_daily_traffic(&guard, days)
     }
 }
 
@@ -2186,7 +2806,71 @@ mod data_plane_impl {
                     | IpcRequest::SubscribeTelemetry { .. }
                     | IpcRequest::UnsubscribeTelemetry => Ok(IpcResponse::Ack),
                     IpcRequest::GetHealthSnapshot => {
-                        Ok(IpcResponse::HealthSnapshot { nodes: Vec::new() })
+                        let Some(loaded) = self.generations.current() else {
+                            return Ok(IpcResponse::HealthSnapshot { nodes: Vec::new() });
+                        };
+                        let mut join_set = tokio::task::JoinSet::new();
+                        for node in &loaded.profile.nodes {
+                            let id = node.id.clone();
+                            let target = match node.server.parse::<std::net::IpAddr>() {
+                                Ok(ip) => aether_engine::TargetAddr::Ip(std::net::SocketAddr::new(
+                                    ip, node.port,
+                                )),
+                                Err(_) => aether_engine::TargetAddr::Domain(
+                                    node.server.clone(),
+                                    node.port,
+                                ),
+                            };
+                            join_set.spawn(async move {
+                                let start = std::time::Instant::now();
+                                let res = tokio::time::timeout(
+                                    std::time::Duration::from_millis(1500),
+                                    <aether_engine::DirectOutbound as aether_engine::Outbound>::dial_tcp(
+                                        &aether_engine::DirectOutbound,
+                                        &target,
+                                        None,
+                                    ),
+                                )
+                                .await;
+                                match res {
+                                    Ok(Ok(_stream)) => {
+                                        let ms = u32::try_from(start.elapsed().as_millis())
+                                            .unwrap_or(u32::MAX)
+                                            .max(1);
+                                        let score = if ms < 100 {
+                                            100
+                                        } else if ms < 250 {
+                                            85
+                                        } else if ms < 500 {
+                                            65
+                                        } else if ms < 1000 {
+                                            40
+                                        } else {
+                                            20
+                                        };
+                                        aether_ipc::NodeHealthSnapshot {
+                                            node_id: id,
+                                            score,
+                                            rtt_ms: Some(ms),
+                                            success_ratio_permille: 1000,
+                                        }
+                                    }
+                                    _ => aether_ipc::NodeHealthSnapshot {
+                                        node_id: id,
+                                        score: 0,
+                                        rtt_ms: None,
+                                        success_ratio_permille: 0,
+                                    },
+                                }
+                            });
+                        }
+                        let mut nodes = Vec::new();
+                        while let Some(joined) = join_set.join_next().await {
+                            if let Ok(snap) = joined {
+                                nodes.push(snap);
+                            }
+                        }
+                        Ok(IpcResponse::HealthSnapshot { nodes })
                     }
                 }
             })

@@ -1,8 +1,9 @@
 //! Public Dart-facing API scanned by `flutter_rust_bridge_codegen`.
 
 use aether_facade::{
-    AetherError, CompileSummary, ConnectionSummary, ControlPlaneFacade, GroupView, ImportReport,
-    MemoryPressureLevel, NodeView, RoutingMode, RuleAction, RuleMatchKind, SubscriptionView,
+    AetherError, CompileSummary, ConnectionSummary, ControlPlaneFacade, DailyTrafficView,
+    DnsLookupResult, GroupView, HostMappingView, ImportReport, MemoryPressureLevel, NodeView,
+    RoutingMode, RuleAction, RuleMatchKind, RuleTestResult, RuleView, SubscriptionView,
     TelemetryEvent, TelemetrySink, TrafficTick,
 };
 use flutter_rust_bridge::frb;
@@ -120,6 +121,55 @@ impl FrbControlPlane {
 
     pub fn add_manual_node(&self, uri: String) -> Result<NodeView, AetherError> {
         self.inner.add_manual_node(uri)
+    }
+
+    pub fn list_rules(&self) -> Result<Vec<RuleView>, AetherError> {
+        self.inner.list_rules()
+    }
+
+    pub fn add_user_rule(
+        &self,
+        match_kind: RuleMatchKind,
+        pattern: String,
+        action: RuleAction,
+    ) -> Result<String, AetherError> {
+        self.inner.add_user_rule(match_kind, pattern, action)
+    }
+
+    pub fn delete_user_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        self.inner.delete_user_rule(rule_id)
+    }
+
+    pub fn test_domain_rule(&self, domain: String) -> Result<RuleTestResult, AetherError> {
+        self.inner.test_domain_rule(domain)
+    }
+
+    pub fn fetch_remote_ruleset(&self, url: String, name: String) -> Result<u32, AetherError> {
+        self.inner.fetch_remote_ruleset(url, name)
+    }
+
+    pub fn list_host_mappings(&self) -> Result<Vec<HostMappingView>, AetherError> {
+        self.inner.list_host_mappings()
+    }
+
+    pub fn set_host_mapping(&self, domain: String, ip: String) -> Result<(), AetherError> {
+        self.inner.set_host_mapping(domain, ip)
+    }
+
+    pub fn delete_host_mapping(&self, domain: String) -> Result<(), AetherError> {
+        self.inner.delete_host_mapping(domain)
+    }
+
+    pub fn dns_lookup(
+        &self,
+        domain: String,
+        server: Option<String>,
+    ) -> Result<DnsLookupResult, AetherError> {
+        self.inner.dns_lookup(domain, server)
+    }
+
+    pub fn get_daily_traffic(&self, days: u32) -> Result<Vec<DailyTrafficView>, AetherError> {
+        self.inner.get_daily_traffic(days)
     }
 }
 

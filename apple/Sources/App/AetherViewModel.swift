@@ -26,6 +26,11 @@ final class AetherViewModel: ObservableObject {
     @Published var nodes: [NodeView] = []
     @Published var isBusy: Bool = false
     @Published var isProbing: Bool = false
+    @Published var rules: [RuleView] = []
+    @Published var ruleTestResult: RuleTestResult? = nil
+    @Published var hostMappings: [HostMappingView] = []
+    @Published var dnsLookupResult: DnsLookupResult? = nil
+    @Published var dailyTraffic: [DailyTrafficView] = []
     @Published var recentConnections: [ConnectionSummary] = []
     @Published var latestTick: TrafficTick? = nil
     @Published var downloadHistory: [UInt64] = []
@@ -85,6 +90,9 @@ final class AetherViewModel: ObservableObject {
             self.routingMode = try facade.getRoutingMode()
             self.groups = try facade.listGroups()
             self.nodes = try facade.listNodes(groupId: nil)
+            self.rules = try facade.listRules()
+            self.hostMappings = try facade.listHostMappings()
+            self.dailyTraffic = try facade.getDailyTraffic(days: 7)
             if self.activeProfileId == nil {
                 self.activeProfileId = self.subscriptions.first?.profileId
             }
@@ -203,6 +211,104 @@ final class AetherViewModel: ObservableObject {
             refreshViews()
         } catch {
             self.lastError = describeError(error)
+        }
+    }
+
+    func addUserRule(matchKind: RuleMatchKind, pattern: String, action: RuleAction) {
+        guard let facade else { return }
+        do {
+            let _ = try facade.addUserRule(matchKind: matchKind, pattern: pattern, action: action)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func deleteUserRule(ruleId: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteUserRule(ruleId: ruleId)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func testDomainRule(domain: String) {
+        guard let facade else { return }
+        do {
+            self.ruleTestResult = try facade.testDomainRule(domain: domain)
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func fetchRemoteRuleset(url: String, name: String) {
+        guard let facade else { return }
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.fetchRemoteRuleset(url: url, name: name)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success:
+                    self.lastError = nil
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func setHostMapping(domain: String, ip: String) {
+        guard let facade else { return }
+        do {
+            try facade.setHostMapping(domain: domain, ip: ip)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func deleteHostMapping(domain: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteHostMapping(domain: domain)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func runDnsLookup(domain: String, server: String?) {
+        guard let facade else { return }
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.dnsLookup(domain: domain, server: server)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let res):
+                    self.dnsLookupResult = res
+                    self.lastError = nil
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
         }
     }
 

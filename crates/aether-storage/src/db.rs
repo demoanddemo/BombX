@@ -127,6 +127,11 @@ impl Storage {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS hosts (
+                domain TEXT PRIMARY KEY,
+                ip TEXT NOT NULL
+            );
             "#,
         )?;
         // Additive migrations for existing M3 databases (ignore duplicate column errors).
@@ -466,5 +471,67 @@ impl Storage {
             )
             .optional()?;
         Ok(row.unwrap_or_default())
+    }
+
+    /// Lists up to `limit` most recent daily traffic buckets ordered oldest-to-newest for charting.
+    pub fn list_daily_traffic(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(String, DailyTraffic)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT day_key, upload_bytes, download_bytes FROM daily_traffic ORDER BY day_key DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::from(limit)], |r| {
+            let day: String = r.get(0)?;
+            let up: i64 = r.get(1)?;
+            let down: i64 = r.get(2)?;
+            Ok((
+                day,
+                DailyTraffic {
+                    upload_bytes: up.max(0) as u64,
+                    download_bytes: down.max(0) as u64,
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Persists a custom `[Host]` domain -> IP mapping.
+    pub fn set_host_mapping(&self, domain: &str, ip: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO hosts (domain, ip)
+            VALUES (?1, ?2)
+            ON CONFLICT(domain) DO UPDATE SET ip = excluded.ip
+            "#,
+            params![domain, ip],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a custom `[Host]` mapping by domain.
+    pub fn delete_host_mapping(&self, domain: &str) -> Result<bool, StorageError> {
+        let n = self
+            .conn
+            .execute("DELETE FROM hosts WHERE domain = ?1", params![domain])?;
+        Ok(n > 0)
+    }
+
+    /// Lists all custom `[Host]` mappings sorted by domain.
+    pub fn list_host_mappings(&self) -> Result<Vec<(String, String)>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT domain, ip FROM hosts ORDER BY domain ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }

@@ -14,6 +14,11 @@ struct BombXApp: App {
                         Label("Dashboard", systemImage: "bolt.shield")
                     }
 
+                RulesAndToolsView(vm: vm)
+                    .tabItem {
+                        Label("Rules", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+
                 InspectorView(vm: vm)
                     .tabItem {
                         Label("Inspector", systemImage: "list.bullet.rectangle.portrait")

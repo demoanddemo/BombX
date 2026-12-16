@@ -252,6 +252,97 @@ impl From<aether_facade::SubscriptionView> for SubscriptionView {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RuleView {
+    pub id: String,
+    pub match_kind: String,
+    pub pattern: String,
+    pub target: String,
+    pub is_user_override: bool,
+}
+
+impl From<aether_facade::RuleView> for RuleView {
+    fn from(v: aether_facade::RuleView) -> Self {
+        Self {
+            id: v.id,
+            match_kind: v.match_kind,
+            pattern: v.pattern,
+            target: v.target,
+            is_user_override: v.is_user_override,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RuleTestResult {
+    pub domain: String,
+    pub matched_rule: String,
+    pub action: String,
+    pub rule_priority: Option<u32>,
+}
+
+impl From<aether_facade::RuleTestResult> for RuleTestResult {
+    fn from(v: aether_facade::RuleTestResult) -> Self {
+        Self {
+            domain: v.domain,
+            matched_rule: v.matched_rule,
+            action: v.action,
+            rule_priority: v.rule_priority,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HostMappingView {
+    pub domain: String,
+    pub ip: String,
+}
+
+impl From<aether_facade::HostMappingView> for HostMappingView {
+    fn from(v: aether_facade::HostMappingView) -> Self {
+        Self {
+            domain: v.domain,
+            ip: v.ip,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DailyTrafficView {
+    pub day_key: String,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+}
+
+impl From<aether_facade::DailyTrafficView> for DailyTrafficView {
+    fn from(v: aether_facade::DailyTrafficView) -> Self {
+        Self {
+            day_key: v.day_key,
+            upload_bytes: v.upload_bytes,
+            download_bytes: v.download_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DnsLookupResult {
+    pub domain: String,
+    pub ips: Vec<String>,
+    pub elapsed_ms: u32,
+    pub server: String,
+}
+
+impl From<aether_facade::DnsLookupResult> for DnsLookupResult {
+    fn from(v: aether_facade::DnsLookupResult) -> Self {
+        Self {
+            domain: v.domain,
+            ips: v.ips,
+            elapsed_ms: v.elapsed_ms,
+            server: v.server,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum WarningScope {
     Node,
@@ -722,6 +813,74 @@ impl ControlPlaneFacade {
         self.inner
             .add_manual_node(uri)
             .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_rules(&self) -> Result<Vec<RuleView>, AetherError> {
+        self.inner
+            .list_rules()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn add_user_rule(
+        &self,
+        match_kind: RuleMatchKind,
+        pattern: String,
+        action: RuleAction,
+    ) -> Result<String, AetherError> {
+        self.inner
+            .add_user_rule(match_kind.into(), pattern, action.into())
+            .map_err(Into::into)
+    }
+
+    pub fn delete_user_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        self.inner.delete_user_rule(rule_id).map_err(Into::into)
+    }
+
+    pub fn test_domain_rule(&self, domain: String) -> Result<RuleTestResult, AetherError> {
+        self.inner
+            .test_domain_rule(domain)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn fetch_remote_ruleset(&self, url: String, name: String) -> Result<u32, AetherError> {
+        self.inner
+            .fetch_remote_ruleset(url, name)
+            .map_err(Into::into)
+    }
+
+    pub fn list_host_mappings(&self) -> Result<Vec<HostMappingView>, AetherError> {
+        self.inner
+            .list_host_mappings()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn set_host_mapping(&self, domain: String, ip: String) -> Result<(), AetherError> {
+        self.inner.set_host_mapping(domain, ip).map_err(Into::into)
+    }
+
+    pub fn delete_host_mapping(&self, domain: String) -> Result<(), AetherError> {
+        self.inner.delete_host_mapping(domain).map_err(Into::into)
+    }
+
+    pub fn dns_lookup(
+        &self,
+        domain: String,
+        server: Option<String>,
+    ) -> Result<DnsLookupResult, AetherError> {
+        self.inner
+            .dns_lookup(domain, server)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn get_daily_traffic(&self, days: u32) -> Result<Vec<DailyTrafficView>, AetherError> {
+        self.inner
+            .get_daily_traffic(days)
+            .map(|v| v.into_iter().map(Into::into).collect())
             .map_err(Into::into)
     }
 }

@@ -40,6 +40,16 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_routing_mode(&self) -> Result<RoutingMode, AetherError>`
 - `probe_all_nodes(&self) -> Result<Vec<NodeView>, AetherError>`
 - `add_manual_node(&self, uri: String) -> Result<NodeView, AetherError>`
+- `list_rules(&self) -> Result<Vec<RuleView>, AetherError>`
+- `add_user_rule(&self, match_kind: RuleMatchKind, pattern: String, action: RuleAction) -> Result<String, AetherError>`
+- `delete_user_rule(&self, rule_id: String) -> Result<(), AetherError>`
+- `test_domain_rule(&self, domain: String) -> Result<RuleTestResult, AetherError>`
+- `fetch_remote_ruleset(&self, url: String, name: String) -> Result<u32, AetherError>`
+- `list_host_mappings(&self) -> Result<Vec<HostMappingView>, AetherError>`
+- `set_host_mapping(&self, domain: String, ip: String) -> Result<(), AetherError>`
+- `delete_host_mapping(&self, domain: String) -> Result<(), AetherError>`
+- `dns_lookup(&self, domain: String, server: Option<String>) -> Result<DnsLookupResult, AetherError>`
+- `get_daily_traffic(&self, days: u32) -> Result<Vec<DailyTrafficView>, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 
@@ -64,6 +74,11 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `TransportKind` | `Tcp`, `Udp` |
 | enum | `RoutingMode` | `Rule`, `Global`, `Direct` |
 | struct | `SubscriptionView` | `profile_id: String`, `name: String`, `source_url: Option<String>`, `node_count: u32`, `updated_at_ms: u64`, `upload_bytes: Option<u64>`, `download_bytes: Option<u64>`, `total_bytes: Option<u64>`, `expire_unix: Option<u64>` |
+| struct | `RuleView` | `id: String`, `match_kind: String`, `pattern: String`, `target: String`, `is_user_override: bool` |
+| struct | `RuleTestResult` | `domain: String`, `matched_rule: String`, `action: String`, `rule_priority: Option<u32>` |
+| struct | `HostMappingView` | `domain: String`, `ip: String` |
+| struct | `DailyTrafficView` | `day_key: String`, `upload_bytes: u64`, `download_bytes: u64` |
+| struct | `DnsLookupResult` | `domain: String`, `ips: Vec<String>`, `elapsed_ms: u32`, `server: String` |
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
