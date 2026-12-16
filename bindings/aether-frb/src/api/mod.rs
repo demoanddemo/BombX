@@ -262,6 +262,24 @@ impl FrbControlPlane {
     pub fn stop_wifi_upload(&self) -> Result<(), AetherError> {
         self.inner.stop_wifi_upload()
     }
+
+    pub fn export_all_nodes_uris(&self) -> Result<String, AetherError> {
+        self.inner.export_all_nodes_uris()
+    }
+
+    pub fn import_nodes_batch(
+        &self,
+        raw_content: String,
+        overwrite_existing: bool,
+        auto_rename: bool,
+    ) -> Result<u32, AetherError> {
+        self.inner
+            .import_nodes_batch(raw_content, overwrite_existing, auto_rename)
+    }
+
+    pub fn delete_all_nodes(&self) -> Result<(), AetherError> {
+        self.inner.delete_all_nodes()
+    }
 }
 
 /// Adapter that converts [`TelemetrySink`] callbacks into [`TelemetryEvent`]s.

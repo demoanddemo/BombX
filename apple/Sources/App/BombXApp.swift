@@ -28,7 +28,7 @@ struct BombXApp: App {
                         Label("配置", systemImage: "folder")
                     }
 
-                InspectorView(vm: vm)
+                DataTabView(vm: vm)
                     .tabItem {
                         Label("数据", systemImage: "waveform.path.ecg")
                     }

@@ -2979,6 +2979,228 @@ mod control_plane_impl {
         Ok(())
     }
 
+    fn node_to_uri(node: &aether_ir::IrNode) -> String {
+        let name = node.name.replace('#', "_");
+        match &node.protocol {
+            aether_runtime::ProtocolConfig::Trojan { password } => {
+                let sni = node
+                    .tls
+                    .as_ref()
+                    .and_then(|t| t.server_name.as_deref())
+                    .unwrap_or(&node.server);
+                format!(
+                    "trojan://{password}@{}:{}?sni={sni}#{name}",
+                    node.server, node.port
+                )
+            }
+            aether_runtime::ProtocolConfig::Vless { uuid, flow, .. } => {
+                let sni = node
+                    .tls
+                    .as_ref()
+                    .and_then(|t| t.server_name.as_deref())
+                    .unwrap_or(&node.server);
+                let flow_q = flow
+                    .as_deref()
+                    .map(|f| format!("&flow={f}"))
+                    .unwrap_or_default();
+                format!(
+                    "vless://{uuid}@{}:{}?encryption=none&security=tls&sni={sni}{flow_q}#{name}",
+                    node.server, node.port
+                )
+            }
+            aether_runtime::ProtocolConfig::Shadowsocks {
+                method, password, ..
+            } => {
+                format!(
+                    "ss://{method}:{password}@{}:{}#{name}",
+                    node.server, node.port
+                )
+            }
+            aether_runtime::ProtocolConfig::Hysteria2 { password, .. } => {
+                let sni = node
+                    .tls
+                    .as_ref()
+                    .and_then(|t| t.server_name.as_deref())
+                    .unwrap_or(&node.server);
+                format!(
+                    "hysteria2://{password}@{}:{}?sni={sni}#{name}",
+                    node.server, node.port
+                )
+            }
+            aether_runtime::ProtocolConfig::Tuic { uuid, password, .. } => {
+                format!(
+                    "tuic://{uuid}:{password}@{}:{}#{name}",
+                    node.server, node.port
+                )
+            }
+            aether_runtime::ProtocolConfig::Socks5 { username, password } => {
+                let auth = match (username, password) {
+                    (Some(u), Some(p)) => format!("{u}:{p}@"),
+                    _ => String::new(),
+                };
+                format!("socks5://{auth}{}:{}#{name}", node.server, node.port)
+            }
+            aether_runtime::ProtocolConfig::Http { username, password } => {
+                let auth = match (username, password) {
+                    (Some(u), Some(p)) => format!("{u}:{p}@"),
+                    _ => String::new(),
+                };
+                format!("http://{auth}{}:{}#{name}", node.server, node.port)
+            }
+            aether_runtime::ProtocolConfig::Vmess { uuid, .. } => {
+                format!("vmess://{uuid}@{}:{}#{name}", node.server, node.port)
+            }
+            aether_runtime::ProtocolConfig::WireGuard {
+                peer_public_key, ..
+            } => {
+                format!(
+                    "wireguard://@{}:{}?publickey={peer_public_key}#{name}",
+                    node.server, node.port
+                )
+            }
+            aether_runtime::ProtocolConfig::AnyTls { password, .. } => {
+                format!("anytls://{password}@{}:{}#{name}", node.server, node.port)
+            }
+        }
+    }
+
+    pub fn export_all_nodes_uris(state: &ControlPlaneState) -> String {
+        let Some(pid) = state.active_profile_id.as_deref() else {
+            return String::new();
+        };
+        let Some(profile) = state.profiles.get(pid) else {
+            return String::new();
+        };
+        profile
+            .nodes
+            .iter()
+            .map(node_to_uri)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn import_nodes_batch(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        raw_content: &str,
+        overwrite_existing: bool,
+        auto_rename: bool,
+    ) -> Result<u32, AetherError> {
+        let parsed = parse_subscription(raw_content).map_err(map_ir_err)?;
+        let mut new_nodes = parsed.profile.nodes;
+        if new_nodes.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::ParseFailed,
+                "no valid nodes found in import payload",
+                false,
+            ));
+        }
+
+        let profile_id = if let Some(active) = state.active_profile_id.clone()
+            && state.profiles.contains_key(&active)
+        {
+            active
+        } else {
+            state.next_profile_seq = state.next_profile_seq.saturating_add(1);
+            let pid = format!("profile-{}", state.next_profile_seq);
+            let profile = ProfileIR {
+                profile_id: pid.clone(),
+                ..Default::default()
+            };
+            state.profiles.insert(pid.clone(), profile);
+            state.active_profile_id = Some(pid.clone());
+            pid
+        };
+
+        let mut added: u32 = 0;
+        if let Some(profile) = state.profiles.get_mut(&profile_id) {
+            if overwrite_existing {
+                profile.nodes.clear();
+                profile.groups.clear();
+            }
+            for (idx, mut node) in new_nodes.drain(..).enumerate() {
+                if auto_rename {
+                    let prefix = node.region_tag.as_deref().unwrap_or("Node");
+                    node.name = format!("[{prefix}] {} #{}", node.name, idx + 1);
+                }
+                if profile.nodes.iter().any(|n| n.id == node.id) {
+                    node.id = format!("{}-{}", node.id, profile.nodes.len() + 1);
+                }
+                profile.nodes.push(node);
+                added = added.saturating_add(1);
+            }
+            ensure_default_group(profile);
+            if let Some(first_group) = profile.groups.first_mut() {
+                first_group.members = profile
+                    .nodes
+                    .iter()
+                    .map(|n| GroupMember::Node(n.id.clone()))
+                    .collect();
+            }
+            if let Some(view) = state.subscription_views.get_mut(&profile_id) {
+                view.node_count = profile.nodes.len() as u32;
+                view.updated_at_ms = now_ms().max(0) as u64;
+            }
+        }
+
+        if let Some(store) = &state.storage {
+            let exported = export_all_nodes_uris(state);
+            let stored = StoredSubscription {
+                profile_id: profile_id.clone(),
+                name: state
+                    .subscription_views
+                    .get(&profile_id)
+                    .map(|v| v.name.clone())
+                    .unwrap_or_else(|| "Imported Nodes".to_string()),
+                source_url: None,
+                user_agent: None,
+                updated_at_ms: now_ms(),
+                ir_json: "{}".to_string(),
+                raw_content: exported,
+                upload_bytes: None,
+                download_bytes: None,
+                total_bytes: None,
+                expire_unix: None,
+            };
+            store
+                .save_subscription_full(&stored)
+                .map_err(map_storage_err)?;
+        }
+
+        let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
+        Ok(added)
+    }
+
+    pub fn delete_all_nodes(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+    ) -> Result<(), AetherError> {
+        if let Some(pid) = state.active_profile_id.clone() {
+            if let Some(profile) = state.profiles.get_mut(&pid) {
+                profile.nodes.clear();
+                profile.groups.clear();
+            }
+            if let Some(view) = state.subscription_views.get_mut(&pid) {
+                view.node_count = 0;
+                view.updated_at_ms = now_ms().max(0) as u64;
+            }
+            if let Some(store) = &state.storage
+                && let Some(mut sub) = store.load_subscription(&pid).map_err(map_storage_err)?
+            {
+                sub.raw_content.clear();
+                sub.updated_at_ms = now_ms();
+                store
+                    .save_subscription_full(&sub)
+                    .map_err(map_storage_err)?;
+            }
+            state.node_rtts.clear();
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(())
+    }
+
     fn map_compile_warn_code(c: RulesWarnCode) -> CompileWarningCode {
         match c {
             RulesWarnCode::UnsupportedRuleType => CompileWarningCode::UnsupportedRuleType,
@@ -3839,6 +4061,54 @@ impl ControlPlaneFacade {
             srv.stop();
         }
         Ok(())
+    }
+
+    /// Exports all nodes in the active profile as a newline-separated URI list.
+    pub fn export_all_nodes_uris(&self) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        Ok(control_plane_impl::export_all_nodes_uris(&guard))
+    }
+
+    /// Batch imports nodes with optional `overwrite_existing` and `auto_rename` flags.
+    pub fn import_nodes_batch(
+        &self,
+        raw_content: String,
+        overwrite_existing: bool,
+        auto_rename: bool,
+    ) -> Result<u32, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::import_nodes_batch(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &raw_content,
+            overwrite_existing,
+            auto_rename,
+        )
+    }
+
+    /// Deletes all nodes from the active profile and recompiles.
+    pub fn delete_all_nodes(&self) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::delete_all_nodes(&mut guard, &self.shared_dir, &self.ipc_endpoint)
     }
 }
 

@@ -69,6 +69,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `delete_module(&self, module_id: String) -> Result<(), AetherError>`
 - `start_wifi_upload(&self, port: u16) -> Result<String, AetherError>`
 - `stop_wifi_upload(&self) -> Result<(), AetherError>`
+- `export_all_nodes_uris(&self) -> Result<String, AetherError>`
+- `import_nodes_batch(&self, raw_content: String, overwrite_existing: bool, auto_rename: bool) -> Result<u32, AetherError>`
+- `delete_all_nodes(&self) -> Result<(), AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`
 

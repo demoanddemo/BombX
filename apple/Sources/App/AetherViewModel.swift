@@ -585,6 +585,39 @@ final class AetherViewModel: ObservableObject {
         refreshViews()
     }
 
+    func exportAllNodesUris() -> String {
+        guard let facade else { return "" }
+        return (try? facade.exportAllNodesUris()) ?? ""
+    }
+
+    func importNodesBatch(rawContent: String, overwriteExisting: Bool, autoRename: Bool) {
+        guard let facade else { return }
+        do {
+            let count = try facade.importNodesBatch(
+                rawContent: rawContent,
+                overwriteExisting: overwriteExisting,
+                autoRename: autoRename
+            )
+            self.backupMessage = "成功导入 \(count) 个节点"
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func deleteAllNodes() {
+        guard let facade else { return }
+        do {
+            try facade.deleteAllNodes()
+            self.backupMessage = "已清空所有节点"
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
     func toggleTunnel() {
         Task {
             await loadTunnelManager()
