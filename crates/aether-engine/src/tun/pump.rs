@@ -28,10 +28,13 @@ use crate::tun::stack::TunTcpStack;
 
 const DEFAULT_DNS_SERVERS: &[&str] = &["223.5.5.5:53", "1.1.1.1:53", "8.8.8.8:53"];
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const TCP_POLL_INTERVAL: Duration = Duration::from_millis(5);
-const FLOW_CHANNEL_CAP: usize = 64;
+const FLOW_CHANNEL_CAP: usize = 16;
+const MAX_CONCURRENT_UDP_TASKS: usize = 32;
+const MAX_CONCURRENT_DNS_TASKS: usize = 32;
 #[cfg(unix)]
-const TUN_CHANNEL_CAP: usize = 256;
+const TUN_CHANNEL_CAP: usize = 128;
 
 /// Handle returned by [`spawn_tun_fd_pump`] to gracefully stop the pump.
 pub struct TunPumpHandle {
@@ -121,40 +124,58 @@ fn pick_group_outbound(
     registry: &OutboundRegistry,
     group_idx: u32,
 ) -> (Arc<dyn Outbound>, Vec<String>) {
-    let Some(group) = loaded.profile.groups.get(group_idx as usize) else {
-        return (Arc::new(DirectOutbound), vec!["DIRECT".to_string()]);
-    };
+    let mut current_idx = group_idx as usize;
+    let mut chain = Vec::new();
 
-    let selected_id = selections.selected(&group.id).or_else(|| {
-        selections.selected(&group.name).or_else(|| {
-            group.members.iter().find_map(|m| match m {
-                GroupMember::Node(id) => Some(id.clone()),
-                GroupMember::Group(id) => Some(id.clone()),
-                GroupMember::BuiltIn(BuiltInTarget::Direct) => Some("DIRECT".to_string()),
-                _ => None,
-            })
-        })
-    });
-
-    if let Some(node_id) = selected_id {
-        if node_id.eq_ignore_ascii_case("DIRECT") {
+    for _hop in 0..4 {
+        let Some(group) = loaded.profile.groups.get(current_idx) else {
             return (Arc::new(DirectOutbound), vec!["DIRECT".to_string()]);
+        };
+        chain.push(group.name.clone());
+
+        let selected_id = selections.selected(&group.id).or_else(|| {
+            selections.selected(&group.name).or_else(|| {
+                group.members.iter().find_map(|m| match m {
+                    GroupMember::Node(id) => Some(id.clone()),
+                    GroupMember::Group(id) => Some(id.clone()),
+                    GroupMember::BuiltIn(BuiltInTarget::Direct) => Some("DIRECT".to_string()),
+                    _ => None,
+                })
+            })
+        });
+
+        if let Some(target_id) = selected_id {
+            if target_id.eq_ignore_ascii_case("DIRECT") {
+                chain.push("DIRECT".to_string());
+                return (Arc::new(DirectOutbound), chain);
+            }
+            if let Some(ob) = registry.get(&target_id) {
+                chain.push(target_id);
+                return (ob, chain);
+            }
+            if let Some(node) = loaded.profile.nodes.iter().find(|n| n.name == target_id)
+                && let Some(ob) = registry.get(&node.id)
+            {
+                chain.push(node.name.clone());
+                return (ob, chain);
+            }
+            // If selected target is another policy group (e.g. AI -> Proxy), follow it!
+            if let Some(next_idx) = loaded.profile.groups.iter().position(|g| {
+                g.id.eq_ignore_ascii_case(&target_id) || g.name.eq_ignore_ascii_case(&target_id)
+            }) && next_idx != current_idx
+            {
+                current_idx = next_idx;
+                continue;
+            }
         }
-        if let Some(ob) = registry.get(&node_id) {
-            return (ob, vec![group.name.clone(), node_id]);
-        }
-        // Fallback: try matching by node name if selection stored display name.
-        if let Some(node) = loaded.profile.nodes.iter().find(|n| n.name == node_id)
-            && let Some(ob) = registry.get(&node.id)
-        {
-            return (ob, vec![group.name.clone(), node.name.clone()]);
-        }
+        break;
     }
 
     // Fallback to first usable node in the profile, or Direct if none exist.
     for node in &loaded.profile.nodes {
         if let Some(ob) = registry.get(&node.id) {
-            return (ob, vec![group.name.clone(), node.name.clone()]);
+            chain.push(node.name.clone());
+            return (ob, chain);
         }
     }
     (Arc::new(DirectOutbound), vec!["DIRECT".to_string()])
@@ -241,6 +262,8 @@ pub async fn run_tun_pump(
     mut stop_rx: oneshot::Receiver<()>,
 ) {
     let dns_engine = Arc::new(DnsEngine::new());
+    let udp_sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UDP_TASKS));
+    let dns_sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DNS_TASKS));
     let mut registry_cache: Option<CachedRegistry> = None;
     let mut relays: HashMap<SocketHandle, ActiveTcpRelay> = HashMap::new();
     let total_up = Arc::new(AtomicU64::new(0));
@@ -311,23 +334,27 @@ pub async fn run_tun_pump(
                                     }
                                 }
                                 DnsHandleOutcome::NeedsUpstream { use_proxy_dns, .. } => {
-                                    let dns_ref = Arc::clone(&dns_engine);
-                                    let tx_clone = tx_to_tun.clone();
-                                    let query_owned = payload.to_vec();
-                                    let servers = if use_proxy_dns {
-                                        dns_cfg.proxy_servers.clone()
-                                    } else {
-                                        dns_cfg.direct_servers.clone()
-                                    };
-                                    tokio::spawn(async move {
-                                        if let Ok(resp_wire) = dns_ref
-                                            .resolve_upstream(&query_owned, &servers, None)
-                                            .await
-                                            && let Some(reply_pkt) = build_ipv4_udp_packet(dst_v4, src_v4, &resp_wire)
-                                        {
-                                            let _ = tx_clone.send(reply_pkt).await;
-                                        }
-                                    });
+                                    if let Ok(permit) = Arc::clone(&dns_sem).try_acquire_owned() {
+                                        let dns_ref = Arc::clone(&dns_engine);
+                                        let tx_clone = tx_to_tun.clone();
+                                        let query_owned = payload.to_vec();
+                                        let servers = if use_proxy_dns {
+                                            dns_cfg.proxy_servers.clone()
+                                        } else {
+                                            dns_cfg.direct_servers.clone()
+                                        };
+                                        tokio::spawn(async move {
+                                            let _permit = permit;
+                                            if let Ok(resp_wire) = dns_ref
+                                                .resolve_upstream(&query_owned, &servers, None)
+                                                .await
+                                                && let Some(reply_pkt) =
+                                                    build_ipv4_udp_packet(dst_v4, src_v4, &resp_wire)
+                                            {
+                                                let _ = tx_clone.try_send(reply_pkt);
+                                            }
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -520,7 +547,7 @@ pub async fn run_tun_pump(
                                         });
                                     }
 
-                                    let mut read_buf = vec![0u8; 16 * 1024];
+                                    let mut read_buf = vec![0u8; 8 * 1024];
                                     let mut local_eof = false;
 
                                     loop {
@@ -529,7 +556,14 @@ pub async fn run_tun_pump(
                                                 match maybe_up {
                                                     Some(data) => {
                                                         let len = data.len() as u64;
-                                                        if stream.write_all(&data).await.is_err() {
+                                                        if !matches!(
+                                                            tokio::time::timeout(
+                                                                TCP_IDLE_TIMEOUT,
+                                                                stream.write_all(&data),
+                                                            )
+                                                            .await,
+                                                            Ok(Ok(()))
+                                                        ) {
                                                             break;
                                                         }
                                                         conn_up.fetch_add(len, Ordering::Relaxed);
@@ -541,21 +575,21 @@ pub async fn run_tun_pump(
                                                     }
                                                 }
                                             }
-                                            res = stream.read(&mut read_buf) => {
+                                            res = tokio::time::timeout(
+                                                TCP_IDLE_TIMEOUT,
+                                                stream.read(&mut read_buf),
+                                            ) => {
                                                 match res {
-                                                    Ok(0) => {
+                                                    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
                                                         break;
                                                     }
-                                                    Ok(n) => {
+                                                    Ok(Ok(n)) => {
                                                         let len = n as u64;
                                                         conn_down.fetch_add(len, Ordering::Relaxed);
                                                         total_down_clone.fetch_add(len, Ordering::Relaxed);
                                                         if from_remote_tx.send(read_buf[..n].to_vec()).await.is_err() {
                                                             break;
                                                         }
-                                                    }
-                                                    Err(_) => {
-                                                        break;
                                                     }
                                                 }
                                             }
@@ -590,10 +624,14 @@ pub async fn run_tun_pump(
                     continue;
                 }
 
-                // 3. Best-effort non-DNS IPv4 UDP forwarding (e.g. NTP / QUIC / gaming)
+                // 3. Bounded non-DNS IPv4 UDP forwarding (skip UDP/443 QUIC so browsers
+                // fall back to TCP/TLS without spawning per-packet UDP socket storms that
+                // trigger iOS 50 MiB Jetsam OOM kills).
                 if meta.proto == IP_PROTO_UDP
                     && let Some((src_sa, dst_sa, payload)) = parse_udp_datagram(&pkt)
+                    && dst_sa.port() != 443
                     && let (SocketAddr::V4(src_v4), SocketAddr::V4(dst_v4)) = (src_sa, dst_sa)
+                    && let Ok(permit) = Arc::clone(&udp_sem).try_acquire_owned()
                 {
                     let domain = if is_fake_ip(dst_sa.ip()) {
                         dns_engine.fake_ip.lookup_host(dst_sa.ip())
@@ -615,23 +653,24 @@ pub async fn run_tun_pump(
                         let payload_owned = payload.to_vec();
                         let tx_clone = tx_to_tun.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             if let Ok(Ok(udp_sock)) = tokio::time::timeout(
-                                Duration::from_secs(5),
+                                Duration::from_secs(2),
                                 outbound.dial_udp(&target),
                             )
                             .await
                             {
                                 let _ = udp_sock.send_to(&payload_owned, &target).await;
-                                let mut buf = vec![0u8; 4096];
+                                let mut buf = vec![0u8; 2048];
                                 if let Ok(Ok((n, _))) = tokio::time::timeout(
-                                    Duration::from_secs(5),
+                                    Duration::from_secs(2),
                                     udp_sock.recv_from(&mut buf),
                                 )
                                 .await
                                     && let Some(reply_pkt) =
                                         build_ipv4_udp_packet(dst_v4, src_v4, &buf[..n])
                                 {
-                                    let _ = tx_clone.send(reply_pkt).await;
+                                    let _ = tx_clone.try_send(reply_pkt);
                                 }
                             }
                         });

@@ -523,15 +523,42 @@ final class AetherViewModel: ObservableObject {
 
     func activateConfigFile(profileId: String) {
         guard let facade else { return }
-        do {
-            let _ = try facade.activateConfigFile(profileId: profileId)
-            if self.subscriptions.contains(where: { $0.profileId == profileId && $0.nodeCount > 0 }) {
-                self.activeProfileId = profileId
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try facade.activateConfigFile(profileId: profileId)
             }
-            self.lastError = nil
-            refreshViews()
-        } catch {
-            self.lastError = describeError(error)
+            let rawConf = (try? facade.getConfigRawContent(profileId: profileId)) ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success:
+                    if self.subscriptions.contains(where: { $0.profileId == profileId && $0.nodeCount > 0 }) {
+                        self.activeProfileId = profileId
+                    }
+                    self.syncGeneralSettingsToAppGroup(rawConf: rawConf)
+                    self.lastError = nil
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    private func syncGeneralSettingsToAppGroup(rawConf: String) {
+        guard !rawConf.isEmpty,
+              let defaults = UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier)
+        else { return }
+        let doc = ShadowrocketConfDocument(rawText: rawConf)
+        let excluded = doc.generalList(for: "tun-excluded-routes")
+        if !excluded.isEmpty {
+            defaults.set(excluded, forKey: "conf_tun_excluded_routes")
+        }
+        if doc.generalValue(for: "ipv6") != nil {
+            defaults.set(doc.generalBool(for: "ipv6", default: false), forKey: "tunnel_ipv6_enabled")
         }
     }
 
@@ -545,6 +572,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return nil }
         do {
             let summary = try facade.saveConfigRawContent(profileId: profileId, rawContent: rawContent)
+            syncGeneralSettingsToAppGroup(rawConf: rawContent)
             self.lastError = nil
             refreshViews()
             return summary

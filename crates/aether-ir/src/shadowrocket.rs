@@ -212,6 +212,8 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
         for m in rg.raw_members {
             if let Some(b) = parse_builtin_target(&m) {
                 members.push(GroupMember::BuiltIn(b));
+            } else if m.eq_ignore_ascii_case("PROXY") {
+                members.push(GroupMember::Group("Proxy".to_string()));
             } else if let Some(node_id) = node_name_to_id.get(&m) {
                 members.push(GroupMember::Node(node_id.clone()));
             } else if valid_group_names.contains(&m) {

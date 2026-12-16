@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **iOS `NEVPNErrorDomain error 2` Fix & Status Sync** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 18)** to TestFlight
-- **Task**: Fixed `NEVPNErrorDomain error 2` (`NEVPNError.configurationDisabled`, triggered when switching back from another VPN app like Shadowrocket) by automatically re-enabling `mgr.isEnabled = true` + `saveToPreferences()` + `loadFromPreferences()` before `startVPNTunnel()`, and observing `.NEVPNStatusDidChange` in `AetherViewModel.swift`
+- **Milestone**: **PacketTunnel Stability (Jetsam OOM Fix) & Full Shadowrocket `.conf` Runtime Closures** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 19)** to TestFlight
+- **Task**: (1) Fixed iOS PacketTunnel auto-shutdown/Jetsam OOM in `tun/pump.rs` & `PacketTunnelProvider.swift` (skip UDP/443 QUIC storm, cap concurrent UDP/DNS tasks at 32, 8x smaller TCP relay buffers + 90s idle timeout, `autoreleasepool` + `MSG_DONTWAIT`); (2) Implemented all 3 Shadowrocket `.conf` engine closures: `RULE-SET,http(s)://...` auto-prefetch & SQLite cache, `.conf` `[Proxy Group]` merge with `PROXY` recursive resolution & regional node matching, and `[General]` (`tun-excluded-routes`, `ipv6`, `dns-server`) sync to `PacketTunnelProvider` & `DnsEngine`
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PacketTunnel OOM/stability fixes + RULE-SET auto-fetch + Proxy Group merge + General/TUN sync; `feature isolation` PASS) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after `save_config_raw_content` + `ConfigFileDetailView`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Shadowrocket `.conf` decoupling + `PROXY` rule resolution + `s1_modules_config_wifi` regression test; `feature isolation` PASS) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after AddNodeView + SubscriptionImportOptions; `subscription_options_filter_cap_and_tls_override` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -45,6 +46,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Fixed iOS PacketTunnel auto-disconnect/Jetsam OOM (bounded UDP/DNS tasks, skip QUIC/443 storm, 8x smaller TCP buffers + 90s idle timeout, `autoreleasepool` + `MSG_DONTWAIT`) and completed all 3 Shadowrocket `.conf` runtime closures (`RULE-SET` auto-prefetch, `[Proxy Group]` recursive `PROXY` & region matching, `[General]` `tun-excluded-routes`/`ipv6`/`dns-server` sync); `baseline.sh` 11/11 PASS (exit 0); shipping Build 19.
 - 2026-12-16 — Fixed `NEVPNErrorDomain error 2` (`configurationDisabled` after switching back from another VPN app like Shadowrocket) in `AetherViewModel.swift` (`isEnabled = true` + `saveToPreferences` + `loadFromPreferences` + `.NEVPNStatusDidChange` observer); shipping Build 18.
 - 2026-12-16 — Implemented full Shadowrocket `.conf` detail editor (`ConfigFileDetailView.swift`) and Rust `save_config_raw_content` (persists & recompiles edited `.conf` sections); `baseline.sh` 11/11 PASS (exit 0); shipping Build 17.
 - 2026-12-16 — Fixed Shadowrocket Config vs Nodes proxy failure: decoupled `active_config_id` from `active_profile_id`, supported rules-only `.conf` without `[Proxy]` in `aether-ir`, added case-insensitive `PROXY` alias in `aether-rules`, fixed `default.conf` (`FINAL,PROXY`), added pre-connect `compileAndActivate` in `toggleTunnel()`, and added end-to-end `rules.arule` regression test; `baseline.sh` 11/11 PASS (exit 0); shipping Build 16.

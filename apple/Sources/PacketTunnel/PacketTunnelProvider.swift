@@ -39,8 +39,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             includedRoutes.append(NEIPv4Route(destinationAddress: "10.7.0.1", subnetMask: "255.255.255.255"))
         }
         ipv4.includedRoutes = includedRoutes
+        var excludedRoutes: [NEIPv4Route] = []
         if sharedDefaults?.bool(forKey: "tunnel_exclude_0_0_0_0_31") == true {
-            ipv4.excludedRoutes = [NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254")]
+            excludedRoutes.append(NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254"))
+        }
+        // Apply Shadowrocket [General] `tun-excluded-routes` synced from active .conf
+        if let rawExcluded = sharedDefaults?.stringArray(forKey: "conf_tun_excluded_routes") {
+            for cidr in rawExcluded {
+                if let route = Self.parseIpv4CidrRoute(cidr) {
+                    excludedRoutes.append(route)
+                }
+            }
+        }
+        if !excludedRoutes.isEmpty {
+            ipv4.excludedRoutes = excludedRoutes
         }
         settings.ipv4Settings = ipv4
         if sharedDefaults?.bool(forKey: "tunnel_ipv6_enabled") == true {
@@ -133,17 +145,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 2. Rust -> socketpair -> iOS NEPacketTunnelFlow
         let fd = self.bridgeFd
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var buf = [UInt8](repeating: 0, count: 65_536)
+            var buf = [UInt8](repeating: 0, count: 16_384)
             while let self, self.isRunning, fd >= 0 {
                 let n = Darwin.read(fd, &buf, buf.count)
                 if n <= 4 {
-                    if n < 0 && errno == EINTR { continue }
+                    if n < 0 && (errno == EINTR || errno == EAGAIN) { continue }
                     break
                 }
-                let af = UInt32(buf[0]) << 24 | UInt32(buf[1]) << 16 | UInt32(buf[2]) << 8 | UInt32(buf[3])
-                let proto = NSNumber(value: af)
-                let payload = Data(buf[4..<n])
-                self.packetFlow.writePackets([payload], withProtocols: [proto])
+                autoreleasepool {
+                    let af = UInt32(buf[0]) << 24 | UInt32(buf[1]) << 16 | UInt32(buf[2]) << 8 | UInt32(buf[3])
+                    let proto = NSNumber(value: af)
+                    let payload = Data(buf[4..<n])
+                    self.packetFlow.writePackets([payload], withProtocols: [proto])
+                }
             }
         }
     }
@@ -153,20 +167,35 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         packetFlow.readPackets { [weak self] packets, protocols in
             guard let self, self.isRunning, self.bridgeFd >= 0 else { return }
             let fd = self.bridgeFd
-            for (pkt, proto) in zip(packets, protocols) {
-                let af = proto.uint32Value
-                var frame = Data(capacity: 4 + pkt.count)
-                frame.append(UInt8((af >> 24) & 0xFF))
-                frame.append(UInt8((af >> 16) & 0xFF))
-                frame.append(UInt8((af >> 8) & 0xFF))
-                frame.append(UInt8(af & 0xFF))
-                frame.append(pkt)
-                _ = frame.withUnsafeBytes { raw in
-                    Darwin.write(fd, raw.baseAddress, frame.count)
+            autoreleasepool {
+                var frame = [UInt8]()
+                frame.reserveCapacity(1600)
+                for (pkt, proto) in zip(packets, protocols) {
+                    let af = proto.uint32Value
+                    frame.removeAll(keepingCapacity: true)
+                    frame.append(UInt8((af >> 24) & 0xFF))
+                    frame.append(UInt8((af >> 16) & 0xFF))
+                    frame.append(UInt8((af >> 8) & 0xFF))
+                    frame.append(UInt8(af & 0xFF))
+                    frame.append(contentsOf: pkt)
+                    _ = frame.withUnsafeBytes { raw in
+                        Darwin.send(fd, raw.baseAddress, frame.count, MSG_DONTWAIT)
+                    }
                 }
             }
             self.readNextPacketsFromFlow()
         }
+    }
+
+    private static func parseIpv4CidrRoute(_ cidr: String) -> NEIPv4Route? {
+        let parts = cidr.trimmingCharacters(in: .whitespaces).split(separator: "/")
+        guard parts.count == 2,
+              let prefix = Int(parts[1]),
+              prefix >= 0, prefix <= 32
+        else { return nil }
+        let maskBits: UInt32 = prefix == 0 ? 0 : (~UInt32(0) << (32 - prefix))
+        let mask = "\((maskBits >> 24) & 0xFF).\((maskBits >> 16) & 0xFF).\((maskBits >> 8) & 0xFF).\(maskBits & 0xFF)"
+        return NEIPv4Route(destinationAddress: String(parts[0]), subnetMask: mask)
     }
 
     private func closeBridgeFds() {

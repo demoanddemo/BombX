@@ -550,6 +550,88 @@ mod control_plane_impl {
         max_gen
     }
 
+    fn match_region_nodes_for_group(
+        group_name: &str,
+        nodes: &[aether_ir::IrNode],
+    ) -> Vec<GroupMember> {
+        let region_patterns: &[(&[&str], &[&str])] = &[
+            (&["香港", "HK"], &["香港", "HONG KONG", "HK", "HKG"]),
+            (
+                &["台湾", "台灣", "TW"],
+                &["台湾", "台灣", "TAIWAN", "TW", "TPE"],
+            ),
+            (&["日本", "JP"], &["日本", "JAPAN", "TOKYO", "OSAKA", "JP"]),
+            (
+                &["新加坡", "狮城", "SG"],
+                &["新加坡", "SINGAPORE", "SG", "SIN"],
+            ),
+            (
+                &["韩国", "韓國", "KR"],
+                &["韩国", "韓國", "KOREA", "SEOUL", "KR"],
+            ),
+            (
+                &["美国", "美國", "US"],
+                &["美国", "美國", "UNITED STATES", "USA", "US"],
+            ),
+        ];
+        let g_upper = group_name.to_ascii_uppercase();
+        for (g_keys, n_keys) in region_patterns {
+            if g_keys.iter().any(|k| g_upper.contains(k)) {
+                let matched: Vec<GroupMember> = nodes
+                    .iter()
+                    .filter(|n| {
+                        let nu = n.name.to_ascii_uppercase();
+                        n_keys.iter().any(|nk| nu.contains(nk))
+                    })
+                    .map(|n| GroupMember::Node(n.id.clone()))
+                    .collect();
+                if !matched.is_empty() {
+                    return matched;
+                }
+            }
+        }
+        vec![GroupMember::Group("Proxy".to_string())]
+    }
+
+    pub fn collect_missing_ruleset_urls(
+        state: &ControlPlaneState,
+        profile_id: &str,
+    ) -> Vec<String> {
+        let mut urls = Vec::new();
+        let Some(profile) = state.profiles.get(profile_id) else {
+            return urls;
+        };
+        for r in &profile.rules {
+            if let IrRule::RuleSet { name, .. } = r
+                && (name.starts_with("http://") || name.starts_with("https://"))
+                && !state.rule_sets.contains_key(name)
+            {
+                let in_db = state
+                    .storage
+                    .as_ref()
+                    .and_then(|s| s.get_setting(&format!("ruleset:{name}")).ok().flatten())
+                    .is_some();
+                if !in_db && !urls.contains(name) {
+                    urls.push(name.clone());
+                }
+            }
+        }
+        urls
+    }
+
+    pub fn prefetch_ruleset_urls(urls: Vec<String>) -> Vec<(String, String)> {
+        if urls.is_empty() {
+            return Vec::new();
+        }
+        let mut results = Vec::new();
+        for url in urls.into_iter().take(40) {
+            if let Ok(fetched) = crate::sub_fetch::fetch_subscription_url(&url, None) {
+                results.push((url, fetched.body));
+            }
+        }
+        results
+    }
+
     fn ensure_default_group(profile: &mut ProfileIR) {
         if profile.groups.is_empty() && !profile.nodes.is_empty() {
             let members = profile
@@ -961,6 +1043,37 @@ mod control_plane_impl {
         }
         ensure_default_group(&mut profile);
 
+        // Merge `[Proxy Group]` definitions and `[General]` DNS from active `.conf` (if distinct).
+        if let Some(cfg_id) = state.active_config_id.as_deref()
+            && cfg_id != profile_id
+            && let Some(cfg_profile) = state.profiles.get(cfg_id)
+        {
+            if !cfg_profile.dns.direct_servers.is_empty() {
+                profile.dns.direct_servers = cfg_profile.dns.direct_servers.clone();
+            }
+            for cfg_grp in &cfg_profile.groups {
+                if !profile
+                    .groups
+                    .iter()
+                    .any(|g| g.name.eq_ignore_ascii_case(&cfg_grp.name))
+                {
+                    let mut merged_grp = cfg_grp.clone();
+                    if merged_grp.members.is_empty() {
+                        merged_grp.members =
+                            match_region_nodes_for_group(&merged_grp.name, &profile.nodes);
+                    }
+                    profile.groups.push(merged_grp);
+                }
+            }
+        }
+        // Populate any empty regional groups on the profile itself (e.g. `香港节点 = url-test`).
+        let nodes_snapshot = profile.nodes.clone();
+        for grp in &mut profile.groups {
+            if grp.members.is_empty() && !nodes_snapshot.is_empty() {
+                grp.members = match_region_nodes_for_group(&grp.name, &nodes_snapshot);
+            }
+        }
+
         let start = Instant::now();
         let disk_max = scan_max_generation(shared_dir);
         let generation = state.next_generation.max(disk_max).saturating_add(1);
@@ -1010,6 +1123,21 @@ mod control_plane_impl {
                 rules
             }
         };
+
+        // Hydrate any cached `RULE-SET` entries from SQLite for URLs/names referenced by rules.
+        if let Some(store) = &state.storage {
+            for r in &source_rules {
+                if let SourceRule::RuleSet { name, .. } = r
+                    && !state.rule_sets.contains_key(name)
+                    && let Ok(Some(body)) = store.get_setting(&format!("ruleset:{name}"))
+                {
+                    let parsed = parse_ruleset_text(&body);
+                    if !parsed.is_empty() {
+                        state.rule_sets.insert(name.clone(), parsed);
+                    }
+                }
+            }
+        }
         let rule_count = source_rules.len() as u32;
 
         let compiled_rules = compile_rules(
@@ -4228,8 +4356,20 @@ impl ControlPlaneFacade {
         control_plane_impl::list_config_files(&guard)
     }
 
-    /// Switches active configuration to `profile_id`, recompiles and hot-reloads.
+    /// Switches active configuration to `profile_id`, auto-prefetches any remote
+    /// `RULE-SET,http(s)://...` URLs, recompiles and hot-reloads.
     pub fn activate_config_file(&self, profile_id: String) -> Result<CompileSummary, AetherError> {
+        let missing_urls = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            control_plane_impl::collect_missing_ruleset_urls(&guard, &profile_id)
+        };
+        let fetched = control_plane_impl::prefetch_ruleset_urls(missing_urls);
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -4237,6 +4377,15 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
+        for (url, body) in fetched {
+            if let Some(store) = &guard.storage {
+                let _ = store.set_setting(&format!("ruleset:{url}"), &body);
+            }
+            let parsed = control_plane_impl::parse_ruleset_text(&body);
+            if !parsed.is_empty() {
+                guard.rule_sets.insert(url, parsed);
+            }
+        }
         control_plane_impl::activate_config_file(
             &mut guard,
             &self.shared_dir,
