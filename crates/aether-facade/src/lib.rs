@@ -3032,6 +3032,54 @@ mod control_plane_impl {
         Ok(sub.raw_content)
     }
 
+    pub fn save_config_raw_content(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        profile_id: &str,
+        raw_content: String,
+    ) -> Result<CompileSummary, AetherError> {
+        let mut outcome = parse_subscription(&raw_content).map_err(map_ir_err)?;
+        outcome.profile.profile_id = profile_id.to_string();
+        ensure_default_group(&mut outcome.profile);
+
+        let updated_at_ms = now_ms();
+        let node_count = outcome.profile.nodes.len() as u32;
+        if let Some(store) = &state.storage {
+            let mut stored = store
+                .load_subscription(profile_id)
+                .map_err(map_storage_err)?
+                .unwrap_or_else(|| StoredSubscription {
+                    profile_id: profile_id.to_string(),
+                    name: format!("{profile_id}.conf"),
+                    source_url: None,
+                    user_agent: None,
+                    updated_at_ms,
+                    ir_json: "{}".to_string(),
+                    raw_content: String::new(),
+                    upload_bytes: None,
+                    download_bytes: None,
+                    total_bytes: None,
+                    expire_unix: None,
+                });
+            stored.raw_content = raw_content;
+            stored.updated_at_ms = updated_at_ms;
+            store
+                .save_subscription_full(&stored)
+                .map_err(map_storage_err)?;
+        }
+
+        state
+            .profiles
+            .insert(profile_id.to_string(), outcome.profile);
+        if let Some(view) = state.subscription_views.get_mut(profile_id) {
+            view.node_count = node_count;
+            view.updated_at_ms = updated_at_ms.max(0) as u64;
+        }
+
+        activate_config_file(state, shared_dir, ipc_endpoint, profile_id)
+    }
+
     pub fn reset_default_config(
         state: &mut ControlPlaneState,
         shared_dir: &str,
@@ -4207,6 +4255,28 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::get_config_raw_content(&guard, &profile_id)
+    }
+
+    /// Saves edited raw text for a configuration file, re-parses, and recompiles.
+    pub fn save_config_raw_content(
+        &self,
+        profile_id: String,
+        raw_content: String,
+    ) -> Result<CompileSummary, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::save_config_raw_content(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &profile_id,
+            raw_content,
+        )
     }
 
     /// Creates or restores a clean `default.conf` (zero bundled nodes) and activates it.

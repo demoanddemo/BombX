@@ -16,8 +16,7 @@ struct ConfigTabView: View {
     @State private var showUrlImportSheet = false
     @State private var showQRScanner = false
     @State private var importUrlText = ""
-    @State private var inspectingConfig: ConfigFileView? = nil
-    @State private var inspectingRawText = ""
+    @State private var detailConfig: ConfigFileView? = nil
 
     var body: some View {
         NavigationStack {
@@ -124,8 +123,7 @@ struct ConfigTabView: View {
                                 }
 
                                 Button {
-                                    inspectingRawText = vm.getConfigRawContent(profileId: cfg.profileId)
-                                    inspectingConfig = cfg
+                                    detailConfig = cfg
                                 } label: {
                                     Image(systemName: "info.circle")
                                         .foregroundStyle(.secondary)
@@ -220,31 +218,12 @@ struct ConfigTabView: View {
                     vm.handleScannedPayload(payload)
                 }
             }
-            .sheet(item: Binding(
-                get: { inspectingConfig.map { IdentifiableConfig(cfg: $0) } },
-                set: { if $0 == nil { inspectingConfig = nil } }
-            )) { wrapper in
-                NavigationStack {
-                    ScrollView {
-                        Text(inspectingRawText.isEmpty ? "(空配置)" : inspectingRawText)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                            .textSelection(.enabled)
-                    }
-                    .navigationTitle(wrapper.cfg.name)
-                    .toolbar {
-                        #if os(iOS)
-                        ToolbarItem(placement: .automatic) {
-                            Button("复制") {
-                                UIPasteboard.general.string = inspectingRawText
-                            }
-                        }
-                        #endif
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { inspectingConfig = nil }
-                        }
-                    }
+            .navigationDestination(isPresented: Binding(
+                get: { detailConfig != nil },
+                set: { if !$0 { detailConfig = nil } }
+            )) {
+                if let cfg = detailConfig {
+                    ConfigFileDetailView(vm: vm, config: cfg)
                 }
             }
         }

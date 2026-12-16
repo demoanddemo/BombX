@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Shadowrocket Config vs Nodes Decoupling & Proxy Routing Fix** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 16)** to TestFlight
-- **Task**: Fixed 4 root causes where activating Shadowrocket `.conf` / `default.conf` caused proxy routing to fall back to DIRECT: (1) decoupled `active_config_id` (rules `.conf`) from `active_profile_id` (node subscriptions) with automatic self-heal & node/rule merging in `compile_and_activate`; (2) updated `default.conf` to `FINAL,PROXY` (CN/LAN `DIRECT`, rest `PROXY`); (3) allowed rules-only Shadowrocket `.conf` files without `[Proxy]` in `aether-ir`; (4) case-insensitive group matching + `PROXY` built-in alias -> group 0 in `aether-rules`; (5) pre-connect `compileAndActivate` in `AetherViewModel.toggleTunnel()`
+- **Milestone**: **Shadowrocket `.conf` Full Detail Editor complete** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 17)** to TestFlight
+- **Task**: Added `save_config_raw_content` in `aether-facade` + UniFFI/FRB + `FACADE_INDEX.md`, and built `ConfigFileDetailView.swift` (wired from `(i)` on every local `.conf` file in `ConfigTabView`) covering all 10 reference screens: `通用` (IPv6, private IP, DNS override/direct/fallback, skip-proxy, TUN excluded/included routes, always-real-ip, hijack-dns), `规则`, `Hosts`, `URL/头部/正文重写`, `本地映射`, `HTTPS 解密 (MitM)`, `脚本`, `代理分组`, `规则集/脚本 URL`, `编辑纯文本`, `编译配置`, `扩展`, `导出配置`, `复制`, `替换策略`, `测试规则`
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after `save_config_raw_content` + `ConfigFileDetailView`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Shadowrocket `.conf` decoupling + `PROXY` rule resolution + `s1_modules_config_wifi` regression test; `feature isolation` PASS) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after AddNodeView + SubscriptionImportOptions; `subscription_options_filter_cap_and_tls_override` PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Phase S2–S3; all workspace & data-plane tests PASS; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -29,7 +30,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Verify **BombX 1.0.0 (Build 16)** on TestFlight: confirm connecting VPN with `default.conf` or any Shadowrocket `.conf` rules file + node subscription proxies Twitter/Google/OpenAI while routing CN/LAN DIRECT.
+- Verify **BombX 1.0.0 (Build 17)** on TestFlight: tap `(i)` on any `.conf` file in `配置` tab to inspect/edit `[General]`, `[Rule]`, `[Host]`, `[MITM]`, `[Proxy Group]`, `编辑纯文本`, `编译配置`, and `替换策略`.
 - Optional next steps: M5 desktop/Android Flutter UI, or App Store Connect release submission.
 
 ## Provisional decisions in effect
@@ -44,6 +45,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Implemented full Shadowrocket `.conf` detail editor (`ConfigFileDetailView.swift`) and Rust `save_config_raw_content` (persists & recompiles edited `.conf` sections); `baseline.sh` 11/11 PASS (exit 0); shipping Build 17.
 - 2026-12-16 — Fixed Shadowrocket Config vs Nodes proxy failure: decoupled `active_config_id` from `active_profile_id`, supported rules-only `.conf` without `[Proxy]` in `aether-ir`, added case-insensitive `PROXY` alias in `aether-rules`, fixed `default.conf` (`FINAL,PROXY`), added pre-connect `compileAndActivate` in `toggleTunnel()`, and added end-to-end `rules.arule` regression test; `baseline.sh` 11/11 PASS (exit 0); shipping Build 16.
 - 2026-12-16 — Polished Shadowrocket UI (`GlobalRoutingView.swift` + `HomeDashboardView.swift`): `全局路由` (`启用回退`, `配置/代理/直连/场景`), `分组` + `简单模式` + `添加分组...`, `场景` + `添加场景...` (Wi-Fi SSID / Cellular / Default), and Home tab collapsible subscription cards with country flags & `PROTOCOL / UDP` subtitles; shipping Build 15.
 - 2026-12-16 — Implemented Shadowrocket-style `+` Add Node page (`AddNodeView.swift`), Type Picker (`NodeTypePickerView`), Subscription Filter editor, structured forms for all 10 supported proxy protocols, and Rust `add_subscription_with_options` (filter, max_nodes, allow_insecure override, persisted across refresh); `baseline.sh` 11/11 PASS (exit 0).

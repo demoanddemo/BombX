@@ -1193,6 +1193,17 @@ impl ControlPlaneFacade {
             .map(Into::into)
             .map_err(Into::into)
     }
+
+    pub fn save_config_raw_content(
+        &self,
+        profile_id: String,
+        raw_content: String,
+    ) -> Result<CompileSummary, AetherError> {
+        self.inner
+            .save_config_raw_content(profile_id, raw_content)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]

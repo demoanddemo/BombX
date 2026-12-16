@@ -530,6 +530,20 @@ final class AetherViewModel: ObservableObject {
         return (try? facade.getConfigRawContent(profileId: profileId)) ?? ""
     }
 
+    @discardableResult
+    func saveConfigRawContent(profileId: String, rawContent: String) -> CompileSummary? {
+        guard let facade else { return nil }
+        do {
+            let summary = try facade.saveConfigRawContent(profileId: profileId, rawContent: rawContent)
+            self.lastError = nil
+            refreshViews()
+            return summary
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
     func resetDefaultConfig() {
         guard let facade else { return }
         do {

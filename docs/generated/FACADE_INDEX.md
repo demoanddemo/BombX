@@ -62,6 +62,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError>`
 - `activate_config_file(&self, profile_id: String) -> Result<CompileSummary, AetherError>`
 - `get_config_raw_content(&self, profile_id: String) -> Result<String, AetherError>`
+- `save_config_raw_content(&self, profile_id: String, raw_content: String) -> Result<CompileSummary, AetherError>`
 - `reset_default_config(&self) -> Result<ConfigFileView, AetherError>`
 - `list_modules(&self) -> Result<Vec<ModuleView>, AetherError>`
 - `save_module(&self, name: Option<String>, raw_content: String, source_url: Option<String>) -> Result<ModuleView, AetherError>`

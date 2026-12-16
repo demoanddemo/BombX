@@ -299,6 +299,14 @@ impl FrbControlPlane {
     ) -> Result<SubscriptionView, AetherError> {
         self.inner.add_subscription_with_options(options)
     }
+
+    pub fn save_config_raw_content(
+        &self,
+        profile_id: String,
+        raw_content: String,
+    ) -> Result<CompileSummary, AetherError> {
+        self.inner.save_config_raw_content(profile_id, raw_content)
+    }
 }
 
 /// Adapter that converts [`TelemetrySink`] callbacks into [`TelemetryEvent`]s.
