@@ -26,6 +26,8 @@ mod ai_assistant;
 #[cfg(feature = "control-plane")]
 mod dns_tool;
 #[cfg(feature = "control-plane")]
+mod geo_data;
+#[cfg(feature = "control-plane")]
 mod module_audit;
 #[cfg(feature = "control-plane")]
 mod rule_debug;
@@ -202,6 +204,43 @@ pub struct DnsLookupResult {
     pub ips: Vec<String>,
     pub elapsed_ms: u32,
     pub server: String,
+}
+
+/// User-supplied GEO database URLs (Q1 (a), M4.6). Empty string = not configured.
+/// Nothing is bundled: rules referencing GEO data compile with a
+/// `GeoDataUnavailable` warning until the user configures and downloads a source.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GeoDataSources {
+    /// MaxMind DB (`Country.mmdb` / GeoLite2-Country) or v2fly `geoip.dat`, for `GEOIP`.
+    pub geoip_url: String,
+    /// v2fly `geosite.dat`, for `GEOSITE`.
+    pub geosite_url: String,
+    /// MaxMind ASN DB (GeoLite2-ASN), for `IP-ASN`.
+    pub asn_url: String,
+}
+
+/// State of one downloaded GEO database.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GeoFileStatus {
+    /// `"geoip"`, `"geosite"` or `"asn"`.
+    pub kind: String,
+    pub url: String,
+    pub present: bool,
+    /// `"mmdb"`, `"geoip.dat"`, `"geosite.dat"`, or empty when absent.
+    pub format: String,
+    pub size_bytes: u64,
+    /// Unix epoch milliseconds of the last successful download (0 = never).
+    pub updated_at_ms: u64,
+    /// Redacted error from the last download attempt, if it failed.
+    pub last_error: Option<String>,
+}
+
+/// State of all three GEO databases.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GeoDataStatus {
+    pub geoip: GeoFileStatus,
+    pub geosite: GeoFileStatus,
+    pub asn: GeoFileStatus,
 }
 
 /// Local mixed HTTP + SOCKS5 inbound proxy configuration (ADR-0010, default OFF).
@@ -688,6 +727,10 @@ mod control_plane_impl {
         pub next_sub_token: u64,
         pub subscriptions: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
         pub recent_connections: Arc<StdMutex<HashMap<u64, ConnectionSummary>>>,
+        /// Control-plane-private directory for downloaded GEO databases (`<data_dir>/geo`).
+        pub geo_dir: Option<std::path::PathBuf>,
+        /// Per-code GEO expansions, cleared whenever the databases change.
+        pub geo_cache: crate::geo_data::GeoCache,
     }
 
     pub fn parse_routing_mode(raw: &str) -> RoutingMode {
@@ -1963,13 +2006,23 @@ mod control_plane_impl {
         }
         let rule_count = source_rules.len() as u32;
 
+        // Expand GEOIP / GEOSITE / IP-ASN from the user's downloaded databases (Q1 (a)).
+        let geo = crate::geo_data::expansions(
+            state.geo_dir.as_deref(),
+            &mut state.geo_cache,
+            &source_rules,
+            &state.rule_sets,
+        );
+
         let compiled_rules = compile_rules(
             &source_rules,
             &CompileOptions {
                 generation,
                 groups,
                 rule_sets: state.rule_sets.clone(),
-                ..Default::default()
+                geoip: geo.geoip,
+                geosite: geo.geosite,
+                asn: geo.asn,
             },
         )
         .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
@@ -2379,6 +2432,15 @@ mod control_plane_impl {
             IrRule::GeoSite { code, target } => SourceRule::GeoSite {
                 code: code.clone(),
                 target: rule_target_to_string(target),
+            },
+            IrRule::IpAsn {
+                asn,
+                target,
+                no_resolve,
+            } => SourceRule::IpAsn {
+                asn: *asn,
+                target: rule_target_to_string(target),
+                no_resolve: *no_resolve,
             },
             IrRule::RuleSet { name, target } => SourceRule::RuleSet {
                 name: name.clone(),
@@ -3157,6 +3219,11 @@ mod control_plane_impl {
                     IrRule::GeoSite { code, target } => (
                         "GEOSITE".to_string(),
                         code.clone(),
+                        rule_target_to_string(target),
+                    ),
+                    IrRule::IpAsn { asn, target, .. } => (
+                        "IP-ASN".to_string(),
+                        asn.to_string(),
                         rule_target_to_string(target),
                     ),
                     IrRule::RuleSet { name, target } => (
@@ -4525,6 +4592,7 @@ impl ControlPlaneFacade {
         let mut state = control_plane_impl::ControlPlaneState {
             storage: Some(storage),
             selections,
+            geo_dir: Some(std::path::Path::new(&data_dir).join("geo")),
             ..Default::default()
         };
         control_plane_impl::hydrate_from_storage(&mut state, &shared_dir)?;
@@ -5097,6 +5165,53 @@ impl ControlPlaneFacade {
             &passphrase,
             &payload,
         )
+    }
+
+    /// Persists the user's GEO database URLs (empty string = not configured).
+    /// Only `http://` and `https://` URLs are accepted. Does not download.
+    pub fn set_geo_data_sources(&self, sources: GeoDataSources) -> Result<(), AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let state = &mut *guard;
+        crate::geo_data::set_sources(state.storage.as_ref(), &sources)?;
+        state.geo_cache.clear();
+        Ok(())
+    }
+
+    /// Downloads and validates every configured GEO database, replacing the
+    /// previous file only on success. Call `compile_and_activate` afterwards to
+    /// apply the new data to rules.
+    pub fn refresh_geo_data(&self) -> Result<GeoDataStatus, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let state = &mut *guard;
+        crate::geo_data::refresh(
+            state.storage.as_ref(),
+            state.geo_dir.as_deref(),
+            &mut state.geo_cache,
+        )
+    }
+
+    /// Reports configured GEO sources and the state of each downloaded file.
+    pub fn get_geo_data_status(&self) -> Result<GeoDataStatus, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        crate::geo_data::status(guard.storage.as_ref(), guard.geo_dir.as_deref())
     }
 
     /// Reads the local mixed HTTP + SOCKS5 inbound proxy configuration (default OFF).

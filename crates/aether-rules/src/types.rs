@@ -139,6 +139,12 @@ pub enum SourceRule {
         code: String,
         target: String,
     },
+    /// `IP-ASN`: expanded like `GEOIP` from `CompileOptions::asn` (ARULE_FORMAT §5).
+    IpAsn {
+        asn: u32,
+        target: String,
+        no_resolve: bool,
+    },
     RuleSet {
         name: String,
         target: String,

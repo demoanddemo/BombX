@@ -18,6 +18,9 @@ pub const DEFAULT_SUBSCRIPTION_UA: &str = "BombX/1.0 ClashMeta/1.18";
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB safety cap
+/// Larger cap for user-supplied GEO databases (GeoLite2 / geosite.dat are ~5-15 MiB).
+const MAX_GEO_BODY_BYTES: usize = 64 * 1024 * 1024;
+const GEO_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Parsed `Subscription-Userinfo` header values.
@@ -182,7 +185,7 @@ fn resolve_redirect(base: &ParsedUrl, location: &str) -> String {
     }
 }
 
-fn decode_chunked(mut raw: &[u8]) -> Result<Vec<u8>, AetherError> {
+fn decode_chunked(mut raw: &[u8], max_body: usize) -> Result<Vec<u8>, AetherError> {
     let mut out = Vec::new();
     while let Some(crlf_pos) = raw.windows(2).position(|w| w == b"\r\n") {
         let size_line = std::str::from_utf8(&raw[..crlf_pos]).map_err(|_| {
@@ -200,10 +203,10 @@ fn decode_chunked(mut raw: &[u8]) -> Result<Vec<u8>, AetherError> {
             break;
         }
         out.extend_from_slice(&raw[..chunk_len]);
-        if out.len() > MAX_BODY_BYTES {
+        if out.len() > max_body {
             return Err(AetherError::new(
                 ErrorCode::ParseFailed,
-                "subscription response exceeds 16 MiB limit",
+                "response exceeds size limit",
                 false,
             ));
         }
@@ -248,6 +251,7 @@ async fn send_http_request<S>(
     stream: &mut S,
     parsed: &ParsedUrl,
     ua: &str,
+    max_body: usize,
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), AetherError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -298,10 +302,10 @@ where
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > MAX_BODY_BYTES + 65536 {
+        if buf.len() > max_body + 65536 {
             return Err(AetherError::new(
                 ErrorCode::ParseFailed,
-                "subscription response exceeds 16 MiB limit",
+                "response exceeds size limit",
                 false,
             ));
         }
@@ -351,7 +355,7 @@ where
 
     let raw_body = &buf[header_end + 4..];
     let body = if is_chunked {
-        decode_chunked(raw_body)?
+        decode_chunked(raw_body, max_body)?
     } else {
         raw_body.to_vec()
     };
@@ -360,6 +364,40 @@ where
 }
 
 async fn fetch_async(url: String, ua: String) -> Result<FetchedSubscription, AetherError> {
+    let (headers, body_bytes) = fetch_raw_async(url, ua, MAX_BODY_BYTES).await?;
+
+    let user_info = headers
+        .iter()
+        .find(|(k, _)| k == "subscription-userinfo")
+        .map(|(_, v)| parse_subscription_userinfo(v))
+        .unwrap_or_default();
+
+    let suggested_name = headers
+        .iter()
+        .find(|(k, _)| k == "content-disposition")
+        .and_then(|(_, v)| parse_content_disposition_name(v));
+
+    let body = String::from_utf8(body_bytes).map_err(|_| {
+        AetherError::new(
+            ErrorCode::ParseFailed,
+            "subscription body is not valid UTF-8",
+            false,
+        )
+    })?;
+
+    Ok(FetchedSubscription {
+        body,
+        user_info,
+        suggested_name,
+    })
+}
+
+/// GET with redirects; returns the final response headers and raw body bytes.
+async fn fetch_raw_async(
+    url: String,
+    ua: String,
+    max_body: usize,
+) -> Result<(Vec<(String, String)>, Vec<u8>), AetherError> {
     let mut current_url = url;
     for _ in 0..=MAX_REDIRECTS {
         let parsed = parse_http_url(&current_url)?;
@@ -403,10 +441,10 @@ async fn fetch_async(url: String, ua: String) -> Result<FetchedSubscription, Aet
                     true,
                 )
             })?;
-            send_http_request(&mut tls, &parsed, &ua).await?
+            send_http_request(&mut tls, &parsed, &ua, max_body).await?
         } else {
             let mut tcp = tcp;
-            send_http_request(&mut tcp, &parsed, &ua).await?
+            send_http_request(&mut tcp, &parsed, &ua, max_body).await?
         };
 
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
@@ -419,35 +457,12 @@ async fn fetch_async(url: String, ua: String) -> Result<FetchedSubscription, Aet
         if !(200..300).contains(&status) {
             return Err(AetherError::new(
                 ErrorCode::InternalError,
-                format!("subscription server returned HTTP {status}"),
+                format!("server returned HTTP {status}"),
                 true,
             ));
         }
 
-        let user_info = headers
-            .iter()
-            .find(|(k, _)| k == "subscription-userinfo")
-            .map(|(_, v)| parse_subscription_userinfo(v))
-            .unwrap_or_default();
-
-        let suggested_name = headers
-            .iter()
-            .find(|(k, _)| k == "content-disposition")
-            .and_then(|(_, v)| parse_content_disposition_name(v));
-
-        let body = String::from_utf8(body_bytes).map_err(|_| {
-            AetherError::new(
-                ErrorCode::ParseFailed,
-                "subscription body is not valid UTF-8",
-                false,
-            )
-        })?;
-
-        return Ok(FetchedSubscription {
-            body,
-            user_info,
-            suggested_name,
-        });
+        return Ok((headers, body_bytes));
     }
 
     Err(AetherError::new(
@@ -487,6 +502,40 @@ pub fn fetch_subscription_url(
         })
     });
 
+    handle
+        .join()
+        .map_err(|_| AetherError::new(ErrorCode::InternalError, "fetch thread panicked", true))?
+}
+
+/// Downloads a binary resource (e.g. a user-supplied GEO database) over
+/// HTTP/HTTPS with redirects, a 64 MiB cap and a 120 s timeout.
+pub fn fetch_url_bytes(url: &str) -> Result<Vec<u8>, AetherError> {
+    let url_owned = url.trim().to_string();
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| AetherError::new(ErrorCode::InternalError, e.to_string(), true))?;
+        rt.block_on(async move {
+            let (_, body) = tokio::time::timeout(
+                GEO_FETCH_TIMEOUT,
+                fetch_raw_async(
+                    url_owned,
+                    DEFAULT_SUBSCRIPTION_UA.to_string(),
+                    MAX_GEO_BODY_BYTES,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "download timed out after 120s",
+                    true,
+                )
+            })??;
+            Ok(body)
+        })
+    });
     handle
         .join()
         .map_err(|_| AetherError::new(ErrorCode::InternalError, "fetch thread panicked", true))?

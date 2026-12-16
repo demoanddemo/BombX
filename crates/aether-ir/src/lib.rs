@@ -10,6 +10,7 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod clash;
+pub mod geo;
 pub mod model;
 pub mod region;
 pub mod rule_parse;

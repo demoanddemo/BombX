@@ -53,6 +53,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_daily_traffic(&self, days: u32) -> Result<Vec<DailyTrafficView>, AetherError>`
 - `export_encrypted_backup(&self, passphrase: String) -> Result<String, AetherError>`
 - `import_encrypted_backup(&self, passphrase: String, payload: String) -> Result<u32, AetherError>`
+- `set_geo_data_sources(&self, sources: GeoDataSources) -> Result<(), AetherError>`
+- `refresh_geo_data(&self) -> Result<GeoDataStatus, AetherError>`
+- `get_geo_data_status(&self) -> Result<GeoDataStatus, AetherError>`
 - `get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError>`
 - `set_local_proxy_config(&self, config: LocalProxyConfig) -> Result<(), AetherError>`
 - `list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError>`
@@ -126,6 +129,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `HostMappingView` | `domain: String`, `ip: String` |
 | struct | `DailyTrafficView` | `day_key: String`, `upload_bytes: u64`, `download_bytes: u64` |
 | struct | `DnsLookupResult` | `domain: String`, `ips: Vec<String>`, `elapsed_ms: u32`, `server: String` |
+| struct | `GeoDataSources` | `geoip_url: String`, `geosite_url: String`, `asn_url: String` |
+| struct | `GeoFileStatus` | `kind: String`, `url: String`, `present: bool`, `format: String`, `size_bytes: u64`, `updated_at_ms: u64`, `last_error: Option<String>` |
+| struct | `GeoDataStatus` | `geoip: GeoFileStatus`, `geosite: GeoFileStatus`, `asn: GeoFileStatus` |
 | struct | `LocalProxyConfig` | `enabled: bool`, `port: u16`, `allow_lan: bool` |
 | struct | `RewriteRuleView` | `id: String`, `pattern: String`, `action: String`, `replacement: Option<String>`, `enabled: bool` |
 | struct | `RewriteTestResult` | `matched: bool`, `rule_id: Option<String>`, `action: String`, `output: String` |

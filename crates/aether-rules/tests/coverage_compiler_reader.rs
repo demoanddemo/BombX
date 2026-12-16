@@ -149,6 +149,7 @@ fn compiler_expands_geoip_geosite_ruleset_and_emits_all_warning_codes() {
         rule_sets,
         geoip,
         geosite,
+        asn: HashMap::new(),
     };
 
     let compiled = compile_rules(&rules, &opts).expect("compile");

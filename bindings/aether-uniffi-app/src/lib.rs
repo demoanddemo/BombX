@@ -344,6 +344,75 @@ impl From<aether_facade::DnsLookupResult> for DnsLookupResult {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct GeoDataSources {
+    pub geoip_url: String,
+    pub geosite_url: String,
+    pub asn_url: String,
+}
+
+impl From<aether_facade::GeoDataSources> for GeoDataSources {
+    fn from(v: aether_facade::GeoDataSources) -> Self {
+        Self {
+            geoip_url: v.geoip_url,
+            geosite_url: v.geosite_url,
+            asn_url: v.asn_url,
+        }
+    }
+}
+
+impl From<GeoDataSources> for aether_facade::GeoDataSources {
+    fn from(v: GeoDataSources) -> Self {
+        Self {
+            geoip_url: v.geoip_url,
+            geosite_url: v.geosite_url,
+            asn_url: v.asn_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GeoFileStatus {
+    pub kind: String,
+    pub url: String,
+    pub present: bool,
+    pub format: String,
+    pub size_bytes: u64,
+    pub updated_at_ms: u64,
+    pub last_error: Option<String>,
+}
+
+impl From<aether_facade::GeoFileStatus> for GeoFileStatus {
+    fn from(v: aether_facade::GeoFileStatus) -> Self {
+        Self {
+            kind: v.kind,
+            url: v.url,
+            present: v.present,
+            format: v.format,
+            size_bytes: v.size_bytes,
+            updated_at_ms: v.updated_at_ms,
+            last_error: v.last_error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GeoDataStatus {
+    pub geoip: GeoFileStatus,
+    pub geosite: GeoFileStatus,
+    pub asn: GeoFileStatus,
+}
+
+impl From<aether_facade::GeoDataStatus> for GeoDataStatus {
+    fn from(v: aether_facade::GeoDataStatus) -> Self {
+        Self {
+            geoip: v.geoip.into(),
+            geosite: v.geosite.into(),
+            asn: v.asn.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct LocalProxyConfig {
     pub enabled: bool,
     pub port: u16,
@@ -1412,6 +1481,26 @@ impl ControlPlaneFacade {
     ) -> Result<u32, AetherError> {
         self.inner
             .import_encrypted_backup(passphrase, payload)
+            .map_err(Into::into)
+    }
+
+    pub fn set_geo_data_sources(&self, sources: GeoDataSources) -> Result<(), AetherError> {
+        self.inner
+            .set_geo_data_sources(sources.into())
+            .map_err(Into::into)
+    }
+
+    pub fn refresh_geo_data(&self) -> Result<GeoDataStatus, AetherError> {
+        self.inner
+            .refresh_geo_data()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn get_geo_data_status(&self) -> Result<GeoDataStatus, AetherError> {
+        self.inner
+            .get_geo_data_status()
+            .map(Into::into)
             .map_err(Into::into)
     }
 

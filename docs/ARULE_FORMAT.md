@@ -146,7 +146,8 @@ mihomo 按顺序逐条检查规则。遇到第一条未带 `no-resolve` 的 IP �
 | `DOMAIN-SUFFIX` | 后缀匹配键 `S`（匹配域名本身及所有子域） |
 | `DOMAIN-KEYWORD` | `KEYWORDS` 段 |
 | `IP-CIDR` / `IP-CIDR6`（可带 `no-resolve`） | IP 段；未带 `no-resolve` 时参与 `p_r` 的计算 |
-| `GEOIP,<cc>` | 控制面用 GEO 数据展开成 CIDR，与 `IP-CIDR` 处理相同（同样遵守 `no-resolve`）。没有 GEO 数据时跳过并给 `GeoDataUnavailable` 告警（数据来源见 OPEN_QUESTIONS Q1） |
+| `GEOIP,<cc>` | 控制面用 GEO 数据展开成 CIDR，与 `IP-CIDR` 处理相同（同样遵守 `no-resolve`）。没有 GEO 数据时跳过并给 `GeoDataUnavailable` 告警。数据由用户在设置中填写 URL、控制面下载（Q1 已决 (a)），支持 MaxMind `.mmdb` 与 v2fly `geoip.dat`，不内置任何数据 |
+| `IP-ASN,<asn>`（可带 `no-resolve`） | 控制面用用户提供的 ASN 库（MaxMind ASN `.mmdb`）展开成 CIDR，与 `GEOIP` 处理相同（M4.6）。没有数据时跳过并给 `GeoDataUnavailable` 告警 |
 | `GEOSITE,<name>` | 控制面展开：`full:` → `DOMAIN`，`domain:` → `DOMAIN-SUFFIX`，`keyword:` → `DOMAIN-KEYWORD`，`regexp:` 跳过并给 `UnsupportedMatcher` 告警 |
 | `RULE-SET,<name>` | 控制面拉取 provider 内容后内联展开，展开出的所有条目共用该行的优先级；结果为空时给 `EmptyRuleSet` 告警 |
 | `MATCH` / `FINAL` | 写入 `final_priority` / `final_action_id`；排在它后面的规则给 `DeadRuleAfterMatch` 告警并丢弃 |

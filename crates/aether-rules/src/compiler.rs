@@ -31,6 +31,8 @@ pub struct CompileOptions {
     pub geoip: HashMap<String, Vec<String>>,
     /// Optional `GEOSITE` expansions (lowercase site code -> entries).
     pub geosite: HashMap<String, Vec<GeoSiteEntry>>,
+    /// Optional `IP-ASN` expansions (AS number -> CIDR strings).
+    pub asn: HashMap<u32, Vec<String>>,
 }
 
 /// Result of compiling an ordered rule list into `rules.arule` v1 bytes.
@@ -472,6 +474,26 @@ impl<'a> CollectCtx<'a> {
                         rule_index: priority,
                         code: CompileWarningCode::GeoDataUnavailable,
                         detail: format!("GEOIP data unavailable for '{key}'"),
+                    });
+                    return;
+                };
+                for cidr in cidrs {
+                    self.insert_cidr(cidr, priority, action_id, *no_resolve);
+                }
+            }
+            SourceRule::IpAsn {
+                asn,
+                target,
+                no_resolve,
+            } => {
+                let Some(action_id) = self.resolve_target(priority, target) else {
+                    return;
+                };
+                let Some(cidrs) = self.opts.asn.get(asn).filter(|c| !c.is_empty()) else {
+                    self.warnings.push(CompileWarning {
+                        rule_index: priority,
+                        code: CompileWarningCode::GeoDataUnavailable,
+                        detail: format!("ASN data unavailable for 'AS{asn}'"),
                     });
                     return;
                 };

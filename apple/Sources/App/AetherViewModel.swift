@@ -32,6 +32,8 @@ final class AetherViewModel: ObservableObject {
     @Published var dnsLookupResult: DnsLookupResult? = nil
     @Published var dailyTraffic: [DailyTrafficView] = []
     @Published var localProxyConfig: LocalProxyConfig = LocalProxyConfig(enabled: false, port: 7890, allowLan: false)
+    @Published var geoDataStatus: GeoDataStatus? = nil
+    @Published var isRefreshingGeoData: Bool = false
     @Published var rewriteRules: [RewriteRuleView] = []
     @Published var rewriteTestResult: RewriteTestResult? = nil
     @Published var configFiles: [ConfigFileView] = []
@@ -455,6 +457,48 @@ final class AetherViewModel: ObservableObject {
             refreshViews()
         } catch {
             self.lastError = describeError(error)
+        }
+    }
+
+    // MARK: - GEO databases (M4.6: user-supplied URLs, nothing bundled)
+
+    func loadGeoDataStatus() {
+        guard let facade else { return }
+        do {
+            self.geoDataStatus = try facade.getGeoDataStatus()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Saves the three URLs, downloads them, then recompiles the active profile so
+    /// GEOIP / GEOSITE / IP-ASN rules take effect.
+    func saveAndRefreshGeoData(geoipUrl: String, geositeUrl: String, asnUrl: String) {
+        guard let facade, !isRefreshingGeoData else { return }
+        let sources = GeoDataSources(geoipUrl: geoipUrl, geositeUrl: geositeUrl, asnUrl: asnUrl)
+        let profileId = self.activeProfileId
+        self.isRefreshingGeoData = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { () -> GeoDataStatus in
+                try facade.setGeoDataSources(sources: sources)
+                let status = try facade.refreshGeoData()
+                if let profileId {
+                    let _ = try facade.compileAndActivate(profileId: profileId)
+                }
+                return status
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRefreshingGeoData = false
+                switch result {
+                case .success(let status):
+                    self.geoDataStatus = status
+                    self.lastError = nil
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                    self.loadGeoDataStatus()
+                }
+            }
         }
     }
 

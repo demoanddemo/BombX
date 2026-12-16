@@ -5,12 +5,13 @@
 
 ## Current
 - **Milestone**: **M4.6 规则语义补全**（`docs/plans/M4.6.md`, Approved 2026-12-17）; M4.7 gRPC/H2/HTTPUpgrade (`docs/plans/M4.7.md`) approved and queued after it
-- **Task**: T1 done — data plane now finishes ARULE_FORMAT §4.2 `NeedResolve` (resolve host → `decide_after_resolve`) via `aether_engine::route` (`decide_with_resolve`, lazy `ResolveThenRouteOutbound`) in `tun/pump.rs` and `inbound.rs`; resolving `IP-CIDR` / `GEOIP` rules now match domain / Fake-IP traffic. New limits `RULE_RESOLVE_TIMEOUT_MS`, `RULE_FALLBACK_DIAL_TIMEOUT_MS`; new `Outbound::route_detail` default method so telemetry shows the post-resolve chain/priority. Regression test `crates/aether-engine/tests/need_resolve_route.rs` (7/7 PASS).
+- **Task**: T2 done — GEO data from user-supplied URLs (Q1 (a), nothing bundled): `aether-ir::geo` (MMDB + v2fly `geoip.dat` / `geosite.dat` readers, never panic on bad input), `IP-ASN` rule (IR + compiler `CompileOptions.asn`), facade `geo_data.rs` (download to `<data_dir>/geo/`, atomic write, keep old file on failure) wired into `compile_and_activate`. **New facade methods** (Q13): `set_geo_data_sources`, `refresh_geo_data`, `get_geo_data_status` + records `GeoDataSources` / `GeoFileStatus` / `GeoDataStatus` (UniFFI + FRB mirrored, `FACADE_INDEX.md` regenerated). `aether-facade` gains dev-dependency `aether-rules` (compiler, mmap-reader). SwiftUI: Settings → "GEO 数据" page. Tests: `aether-ir --test geo` 9/9, `aether-facade --test m46_geo_rules` 2/2. Earlier: T1 NeedResolve fix (`aether_engine::route`, `need_resolve_route` 7/7).
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T2 GEO data + IP-ASN + 3 facade methods; `geo` 9/9, `m46_geo_rules` 2/2) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T1 NeedResolve fix + `need_resolve_route` 7/7) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS on macOS arm64 after real-iPhone Tailscale data-plane & iOS PacketTunnel fixes: shared `PeerTunnel` mux, `CloseWait` EOF, `Disco` Pong, `PreferredDERP` streaming keepalive, DERP `TCP_NODELAY` + failover, `project.yml` bundle version) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Native Pure-Rust Tailscale/Headscale ADR-0011 in `aether-engine` + `aether-facade` + UniFFI/FRB + `SettingsTabView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -38,7 +39,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- M4.6 T2: GEO data (control plane, Q1 (a) user URLs, empty by default) + `IP-ASN` + Q13 facade methods `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`; then T3 (`rules.arule` v2 `COMPLEX`, ADR-0012, `regex-lite`).
+- M4.6 T3: `rules.arule` v2 `COMPLEX` section (ADR-0012, `regex-lite`), then T4 (IR parsing of AND/OR/NOT, DST-PORT, NETWORK, DOMAIN-REGEX, USER-AGENT; sing-box `route.rules`).
 - Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
@@ -54,6 +55,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Completed M4.6 T2 (GEO data via user URLs, `IP-ASN`, `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`, Settings GEO page); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Owner approved M4.6/M4.7 plans "按推荐来" (ADR-0012/0013 Accepted; Q1/Q12/Q13 resolved). Completed M4.6 T1 (NeedResolve → resolve → `decide_after_resolve` in TUN + local inbound, `aether_engine::route`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Compared repo against owner PRD (P0 / E0–E8); drafted M4.6 (rule semantics) and M4.7 (gRPC/H2/HTTPUpgrade) plans, gate proposals, ADR-0012/0013 (Proposed), Q12–Q14; docs only, no gate run (no code changed).
 - 2026-12-17 — Built & installed signed `BombX.app` to real iPhone 13 Pro Max (iOS 27.3) on Mac mini; live-verified and fixed end-to-end 5G → Tailscale DERP → OpenWrt (`192.168.5.1`) access (`PacketTunnelProvider.swift`, `SettingsTabView.swift`, `project.yml`, `tailscale/{control,derp,mod}.rs`); `baseline.sh` 11/11 PASS (exit 0).

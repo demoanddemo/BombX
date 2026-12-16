@@ -105,6 +105,13 @@ pub enum IrRule {
         code: String,
         target: RuleTarget,
     },
+    /// `IP-ASN,<asn>,<target>[,no-resolve]`; expanded at compile time from a
+    /// user-supplied ASN database (Q1).
+    IpAsn {
+        asn: u32,
+        target: RuleTarget,
+        no_resolve: bool,
+    },
     RuleSet {
         name: String,
         target: RuleTarget,

@@ -50,4 +50,5 @@ sha2 = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+aether-rules = { workspace = true, features = ["compiler", "mmap-reader"] }
 aether-ipc = { workspace = true, features = ["client", "server"] }

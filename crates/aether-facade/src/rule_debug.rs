@@ -47,6 +47,17 @@ fn format_source_rule(rule: &SourceRule) -> String {
             }
         }
         SourceRule::GeoSite { code, target } => format!("GEOSITE,{code},{target}"),
+        SourceRule::IpAsn {
+            asn,
+            target,
+            no_resolve,
+        } => {
+            if *no_resolve {
+                format!("IP-ASN,{asn},{target},no-resolve")
+            } else {
+                format!("IP-ASN,{asn},{target}")
+            }
+        }
         SourceRule::RuleSet { name, target } => format!("RULE-SET,{name},{target}"),
         SourceRule::Final { target } => format!("FINAL,{target}"),
         SourceRule::Unsupported { raw } => raw.clone(),
@@ -61,6 +72,7 @@ fn rule_target(rule: &SourceRule) -> Option<&str> {
         | SourceRule::IpCidr { target, .. }
         | SourceRule::GeoIp { target, .. }
         | SourceRule::GeoSite { target, .. }
+        | SourceRule::IpAsn { target, .. }
         | SourceRule::RuleSet { target, .. }
         | SourceRule::Final { target } => Some(target.as_str()),
         SourceRule::Unsupported { .. } => None,

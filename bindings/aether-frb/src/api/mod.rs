@@ -3,12 +3,12 @@
 use aether_facade::{
     AetherError, AiApplyResult, AiConfigView, AiDiagnosisReport, AiRuleProposal, CompileSummary,
     ConfigFileView, ConnectionSummary, ControlPlaneFacade, DailyTrafficView, DnsLookupResult,
-    DomainPinEntry, DomainRouteExplanation, GroupView, HostMappingView, ImportReport,
-    LocalProxyConfig, MemoryPressureLevel, ModuleAuditReport, ModuleView, NodeView,
-    RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleAuditReport, RuleMatchKind,
-    RuleSimulationReport, RuleTestResult, RuleView, SpeedtestResult, SubscriptionImportOptions,
-    SubscriptionView, TailscaleStatusView, TelemetryEvent, TelemetrySink, TrafficTick,
-    UnlockCheckReport,
+    DomainPinEntry, DomainRouteExplanation, GeoDataSources, GeoDataStatus, GroupView,
+    HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel, ModuleAuditReport,
+    ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
+    RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
+    SpeedtestResult, SubscriptionImportOptions, SubscriptionView, TailscaleStatusView,
+    TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -186,6 +186,18 @@ impl FrbControlPlane {
         payload: String,
     ) -> Result<u32, AetherError> {
         self.inner.import_encrypted_backup(passphrase, payload)
+    }
+
+    pub fn set_geo_data_sources(&self, sources: GeoDataSources) -> Result<(), AetherError> {
+        self.inner.set_geo_data_sources(sources)
+    }
+
+    pub fn refresh_geo_data(&self) -> Result<GeoDataStatus, AetherError> {
+        self.inner.refresh_geo_data()
+    }
+
+    pub fn get_geo_data_status(&self) -> Result<GeoDataStatus, AetherError> {
+        self.inner.get_geo_data_status()
     }
 
     pub fn get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError> {

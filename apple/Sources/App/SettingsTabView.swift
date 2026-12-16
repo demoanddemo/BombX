@@ -124,6 +124,12 @@ struct SettingsTabView: View {
                     } label: {
                         Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted")
                     }
+
+                    NavigationLink {
+                        GeoDataSettingsSubView(vm: vm)
+                    } label: {
+                        Label("GEO 数据（GEOIP / GEOSITE / ASN）", systemImage: "globe.asia.australia")
+                    }
                 }
 
                 // 4. Permissions
@@ -577,6 +583,102 @@ private struct TunnelAdvancedSubView: View {
             }
         }
         .navigationTitle("隧道设置")
+    }
+}
+
+/// User-supplied GEO databases (M4.6, OPEN_QUESTIONS Q1 (a)). Nothing is bundled;
+/// GEOIP / GEOSITE / IP-ASN rules are skipped with a warning until data is downloaded.
+private struct GeoDataSettingsSubView: View {
+    @ObservedObject var vm: AetherViewModel
+    @State private var geoipUrl: String = ""
+    @State private var geositeUrl: String = ""
+    @State private var asnUrl: String = ""
+    @State private var loaded = false
+
+    private func fileRow(_ title: String, _ st: GeoFileStatus?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title).font(.subheadline.weight(.medium))
+                Spacer()
+                if let st, st.present {
+                    Text("\(st.format) · \(ByteCountFormatter.string(fromByteCount: Int64(st.sizeBytes), countStyle: .file))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("未下载").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let st, st.updatedAtMs > 0 {
+                Text("更新于 \(Date(timeIntervalSince1970: TimeInterval(st.updatedAtMs) / 1000).formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            if let err = st?.lastError, !err.isEmpty {
+                Text("上次下载失败：\(err)")
+                    .font(.caption2)
+                    .foregroundStyle(Color.red)
+            }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("GEOIP：Country.mmdb 或 geoip.dat 的 URL", text: $geoipUrl)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    #endif
+                    .autocorrectionDisabled()
+                TextField("GEOSITE：geosite.dat 的 URL", text: $geositeUrl)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    #endif
+                    .autocorrectionDisabled()
+                TextField("IP-ASN：GeoLite2-ASN.mmdb 的 URL", text: $asnUrl)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    #endif
+                    .autocorrectionDisabled()
+            } header: {
+                Text("数据源")
+            } footer: {
+                Text("BombX 不内置任何 GEO 数据。填写你信任的数据源后点击下载；留空表示不使用。下载完成后会自动重新编译当前规则。")
+            }
+
+            Section {
+                Button {
+                    vm.saveAndRefreshGeoData(geoipUrl: geoipUrl, geositeUrl: geositeUrl, asnUrl: asnUrl)
+                } label: {
+                    HStack {
+                        Label("保存并下载", systemImage: "arrow.down.circle")
+                        if vm.isRefreshingGeoData {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(vm.isRefreshingGeoData)
+            }
+
+            Section("本地数据") {
+                fileRow("GEOIP", vm.geoDataStatus?.geoip)
+                fileRow("GEOSITE", vm.geoDataStatus?.geosite)
+                fileRow("IP-ASN", vm.geoDataStatus?.asn)
+            }
+        }
+        .navigationTitle("GEO 数据")
+        .onAppear {
+            vm.loadGeoDataStatus()
+            if !loaded, let st = vm.geoDataStatus {
+                geoipUrl = st.geoip.url
+                geositeUrl = st.geosite.url
+                asnUrl = st.asn.url
+                loaded = true
+            }
+        }
     }
 }
 

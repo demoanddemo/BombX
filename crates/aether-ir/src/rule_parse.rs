@@ -95,6 +95,18 @@ pub fn parse_rule_line(raw_line: &str) -> Result<IrRule, String> {
                 target,
             })
         }
+        "IP-ASN" => {
+            let (val, target) = require_val_and_target(&parts, &kind)?;
+            let digits = val.trim().trim_start_matches(['A', 'S', 'a', 's']);
+            let asn = digits
+                .parse::<u32>()
+                .map_err(|_| format!("invalid ASN '{val}' in IP-ASN rule"))?;
+            Ok(IrRule::IpAsn {
+                asn,
+                target,
+                no_resolve: has_no_resolve(&parts),
+            })
+        }
         "RULE-SET" => {
             let (val, target) = require_val_and_target(&parts, &kind)?;
             Ok(IrRule::RuleSet {
