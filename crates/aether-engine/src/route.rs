@@ -1,0 +1,184 @@
+//! Two-stage rule decision (ARULE_FORMAT §4.2).
+//!
+//! The first stage (`RuleMatcher::decide`) runs inline on the packet loop with
+//! only the host and the initially known IP. When it returns `NeedResolve`, a
+//! resolving `IP-CIDR` / `GEOIP` rule could still beat the current best hit, so
+//! the host must be resolved and `decide_after_resolve` consulted. That step is
+//! async (DNS), so it is deferred into the per-connection dial via
+//! [`ResolveThenRouteOutbound`] instead of blocking the pump.
+
+use std::future::Future;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+
+use aether_rules::{MatchDecision, MatchHit, RuleMatcher};
+use async_trait::async_trait;
+
+use crate::EngineError;
+use crate::generation::LoadedGeneration;
+use crate::limits;
+use crate::outbound::{BoxedStream, Outbound, TargetAddr, UdpOutboundSocket};
+
+/// Runs the full ARULE_FORMAT §4.2 algorithm: first stage, then (only on
+/// `NeedResolve`) `resolve(host)` followed by `decide_after_resolve`.
+///
+/// `resolve` is never called when the first stage is already decisive. A
+/// failed resolution (`None`) keeps the first-stage result.
+pub async fn decide_with_resolve<F, Fut>(
+    matcher: &RuleMatcher,
+    host: Option<&str>,
+    dst_ip: Option<IpAddr>,
+    resolve: F,
+) -> MatchHit
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Option<IpAddr>>,
+{
+    match matcher.decide(host, dst_ip) {
+        MatchDecision::Decided(hit) => hit,
+        MatchDecision::NeedResolve(best) => {
+            let resolved = match host {
+                Some(h) => resolve(h.to_string()).await,
+                None => None,
+            };
+            matcher.decide_after_resolve(best, resolved)
+        }
+    }
+}
+
+/// Resolves `host` for rule matching through the data plane's direct DNS path
+/// (never `mDNSResponder`, never a Fake-IP), bounded by
+/// [`limits::RULE_RESOLVE_TIMEOUT_MS`].
+pub async fn resolve_for_rules(host: String) -> Option<IpAddr> {
+    let timeout = std::time::Duration::from_millis(limits::RULE_RESOLVE_TIMEOUT_MS);
+    match tokio::time::timeout(timeout, crate::outbound::resolve_domain_direct(&host)).await {
+        Ok(Ok(ip)) => Some(ip),
+        _ => None,
+    }
+}
+
+/// Outbound chosen for a final [`MatchHit`].
+pub struct RoutedOutbound {
+    pub outbound: Arc<dyn Outbound>,
+    /// Display chain (groups and node) for telemetry.
+    pub chain: Vec<String>,
+    /// Optional transparent failover target and its telemetry label.
+    pub fallback: Option<(Arc<dyn Outbound>, String)>,
+}
+
+/// Maps a final hit to an outbound; `None` means the hit rejects the connection.
+pub type HitRouter = Box<dyn Fn(MatchHit) -> Option<RoutedOutbound> + Send + Sync>;
+
+/// Async resolver used by [`ResolveThenRouteOutbound`] (injectable for tests).
+pub type RuleResolver = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Option<IpAddr>> + Send>> + Send + Sync,
+>;
+
+/// Default [`RuleResolver`] backed by [`resolve_for_rules`].
+#[must_use]
+pub fn default_rule_resolver() -> RuleResolver {
+    Arc::new(|host| Box::pin(resolve_for_rules(host)))
+}
+
+/// Lazy outbound for a connection whose first-stage decision was `NeedResolve`.
+///
+/// On dial it resolves the host, finishes the rule decision, then delegates to
+/// the routed outbound (with the same one-shot failover the pump uses). A
+/// rejecting final hit fails the dial, which closes the flow.
+pub struct ResolveThenRouteOutbound {
+    loaded: Arc<LoadedGeneration>,
+    host: String,
+    best: MatchHit,
+    router: HitRouter,
+    resolver: RuleResolver,
+    detail: Mutex<Option<(Vec<String>, Option<u32>)>>,
+}
+
+impl ResolveThenRouteOutbound {
+    #[must_use]
+    pub fn new(
+        loaded: Arc<LoadedGeneration>,
+        host: String,
+        best: MatchHit,
+        router: HitRouter,
+        resolver: RuleResolver,
+    ) -> Self {
+        Self {
+            loaded,
+            host,
+            best,
+            router,
+            resolver,
+            detail: Mutex::new(None),
+        }
+    }
+
+    async fn finalize(&self) -> Result<(MatchHit, RoutedOutbound), EngineError> {
+        let resolved = (self.resolver)(self.host.clone()).await;
+        let hit = self
+            .loaded
+            .matcher
+            .decide_after_resolve(self.best, resolved);
+        let routed = (self.router)(hit);
+        let chain = match &routed {
+            Some(r) => r.chain.clone(),
+            None => vec!["REJECT".to_string()],
+        };
+        if let Ok(mut guard) = self.detail.lock() {
+            *guard = Some((chain, Some(hit.priority)));
+        }
+        match routed {
+            Some(r) => Ok((hit, r)),
+            None => Err(EngineError::OutboundFailed(
+                "rejected by rule after resolve".to_string(),
+            )),
+        }
+    }
+
+    fn record_chain(&self, chain: Vec<String>, priority: u32) {
+        if let Ok(mut guard) = self.detail.lock() {
+            *guard = Some((chain, Some(priority)));
+        }
+    }
+}
+
+#[async_trait]
+impl Outbound for ResolveThenRouteOutbound {
+    fn id(&self) -> &str {
+        "RULE-RESOLVE"
+    }
+
+    fn route_detail(&self) -> Option<(Vec<String>, Option<u32>)> {
+        self.detail.lock().ok().and_then(|g| g.clone())
+    }
+
+    async fn dial_tcp(
+        &self,
+        target: &TargetAddr,
+        via: Option<BoxedStream>,
+    ) -> Result<BoxedStream, EngineError> {
+        let (hit, routed) = self.finalize().await?;
+        let primary = routed.outbound.dial_tcp(target, via).await;
+        if primary.is_ok() {
+            return primary;
+        }
+        if let Some((fb, label)) = routed.fallback {
+            let timeout = std::time::Duration::from_millis(limits::RULE_FALLBACK_DIAL_TIMEOUT_MS);
+            if let Ok(Ok(stream)) = tokio::time::timeout(timeout, fb.dial_tcp(target, None)).await {
+                let mut chain = routed.chain;
+                chain.push(label);
+                self.record_chain(chain, hit.priority);
+                return Ok(stream);
+            }
+        }
+        primary
+    }
+
+    async fn dial_udp(
+        &self,
+        target: &TargetAddr,
+    ) -> Result<Box<dyn UdpOutboundSocket>, EngineError> {
+        let (_, routed) = self.finalize().await?;
+        routed.outbound.dial_udp(target).await
+    }
+}

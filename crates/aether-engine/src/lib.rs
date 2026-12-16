@@ -14,6 +14,7 @@ pub mod outbound;
 pub mod proxy_basic;
 pub mod rewrite;
 pub mod ring;
+pub mod route;
 pub mod runtime;
 pub mod smart_router;
 pub mod ss2022;
@@ -55,4 +56,9 @@ pub mod limits {
     pub const TCP_BUFFER_DEFAULT: usize = 32 * 1024;
     /// Per-connection TCP buffer under memory pressure.
     pub const TCP_BUFFER_CONSTRAINED: usize = 16 * 1024;
+    /// Upper bound for resolving a host when a resolving IP rule could still win
+    /// (ARULE_FORMAT §4.2 `NeedResolve`); on timeout the first-stage hit stands.
+    pub const RULE_RESOLVE_TIMEOUT_MS: u64 = 2_000;
+    /// Failover dial timeout for connections routed after a rule-time resolve.
+    pub const RULE_FALLBACK_DIAL_TIMEOUT_MS: u64 = 5_000;
 }

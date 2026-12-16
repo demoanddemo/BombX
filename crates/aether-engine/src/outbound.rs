@@ -77,6 +77,13 @@ pub trait Outbound: Send + Sync {
         None
     }
 
+    /// Final telemetry chain and rule priority when they are only known after
+    /// dialing (e.g. a rule decision that needed a DNS resolve). `None` keeps
+    /// the values chosen before the dial.
+    fn route_detail(&self) -> Option<(Vec<String>, Option<u32>)> {
+        None
+    }
+
     /// Opens a TCP connection to `target`. When `via` is `Some(stream)`, the
     /// protocol handshakes over that pre-established detour stream instead of
     /// opening a fresh OS TCP socket.
@@ -106,7 +113,7 @@ fn direct_dns_cache() -> &'static Mutex<HashMap<String, (IpAddr, Instant)>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-async fn resolve_domain_direct(host: &str) -> Result<IpAddr, EngineError> {
+pub(crate) async fn resolve_domain_direct(host: &str) -> Result<IpAddr, EngineError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         if crate::dns::is_fake_ip(ip) {
             return Err(EngineError::OutboundFailed(format!(

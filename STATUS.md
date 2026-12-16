@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **Native Tailscale iOS Real-Device Verification & Fixes** (`baseline.sh` 11/11 PASS, exit 0) — live-verified on **Shao的iPhone** (iPhone 13 Pro Max, iOS 27.3) accessing home OpenWrt (`192.168.5.1:80`, `:443`, `:9090`) over 5G cellular + Tailscale DERP
-- **Task**: Set up Mac mini `arm64` build environment (`Rust 1.100.1`, `xcodegen 2.49.1`, `libimobiledevice`), compiled & installed signed `BombX.app` + `PacketTunnel-iOS.appex` to iPhone, and live-verified end-to-end 5G Tailscale subnet access (`192.168.5.1`) with STUN + bidirectional Disco UDP hole-punching (`DIRECT UDP UPGRADED`, surviving DERP EOF cleanly) plus 8 real-device fixes (`PacketTunnelProvider.swift` RFC1918 bypass, `PeerTunnel` shared DERP+UDP+WireGuard+`smoltcp` mux, `CloseWait` EOF forwarding, streaming `/machine/map` keepalive + `PreferredDERP` sync, random WG session index, DERP `TCP_NODELAY` + coalesced frames + 15s keepalive, `ts_device_id` persistence, `project.yml` bundle version)
-- **Environment of last session**: macOS (`arm64` Mac mini), Xcode `27.3` (iOS 27.3 SDK), Rust `1.100.1` (`aarch64-apple-darwin` + iOS/sim/x86_64 targets), `xcodegen 2.49.1`, `libimobiledevice 1.4.0_3`, real iPhone 13 Pro Max (iOS 27.3)
+- **Milestone**: **M4.6 规则语义补全**（`docs/plans/M4.6.md`, Approved 2026-12-17）; M4.7 gRPC/H2/HTTPUpgrade (`docs/plans/M4.7.md`) approved and queued after it
+- **Task**: T1 done — data plane now finishes ARULE_FORMAT §4.2 `NeedResolve` (resolve host → `decide_after_resolve`) via `aether_engine::route` (`decide_with_resolve`, lazy `ResolveThenRouteOutbound`) in `tun/pump.rs` and `inbound.rs`; resolving `IP-CIDR` / `GEOIP` rules now match domain / Fake-IP traffic. New limits `RULE_RESOLVE_TIMEOUT_MS`, `RULE_FALLBACK_DIAL_TIMEOUT_MS`; new `Outbound::route_detail` default method so telemetry shows the post-resolve chain/priority. Regression test `crates/aether-engine/tests/need_resolve_route.rs` (7/7 PASS).
+- **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after M4.6 T1 NeedResolve fix + `need_resolve_route` 7/7) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS on macOS arm64 after real-iPhone Tailscale data-plane & iOS PacketTunnel fixes: shared `PeerTunnel` mux, `CloseWait` EOF, `Disco` Pong, `PreferredDERP` streaming keepalive, DERP `TCP_NODELAY` + failover, `project.yml` bundle version) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after Native Pure-Rust Tailscale/Headscale ADR-0011 in `aether-engine` + `aether-facade` + UniFFI/FRB + `SettingsTabView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
 | 2026-12-16 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS locally after PRD Phase P4 LAN Web Dashboard Family Console `wifi_upload.rs` + `ConfigTabView.swift`; `feature isolation` PASS; `FACADE_INDEX.md` synced) |
@@ -37,13 +38,15 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
-- Optional: commit & push the verified Tailscale real-device fixes to `main`; optionally add full STUN + bidirectional Disco UDP hole-punching (`CallMeMaybe`) for direct 5G CGNAT traversal at full home-broadband speed without DERP detour.
+- M4.6 T2: GEO data (control plane, Q1 (a) user URLs, empty by default) + `IP-ASN` + Q13 facade methods `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`; then T3 (`rules.arule` v2 `COMPLEX`, ADR-0012, `regex-lite`).
+- Gate proposals `docs/plans/M4.6/gate_proposal.sh` and `docs/plans/M4.7/gate_proposal.sh` await owner copy into `scripts/gates/` (protected). Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
 
 ## Questions raised this session
 - Q2 and Q6 resolved 2026-12-15 (see `docs/OPEN_QUESTIONS.md` "已决"). Remaining M1 optional questions: Q1 (GEO data source, default skip with `GeoDataUnavailable`), Q3 (reference hardware for `arule_bench`), Q7 (Shadowrocket extra sections).
+- 2026-12-17: raised Q12 (data-plane regex engine, recommend `regex-lite`), Q13 (GEO data facade methods), Q14 (complex-rule bench budget key); M4.6 also needs Q1 answered (recommend (a) user-supplied URLs, empty by default).
 
 ## [H] sign-offs (owner only)
 | milestone | item | date | result | signed by |
@@ -51,6 +54,8 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Owner approved M4.6/M4.7 plans "按推荐来" (ADR-0012/0013 Accepted; Q1/Q12/Q13 resolved). Completed M4.6 T1 (NeedResolve → resolve → `decide_after_resolve` in TUN + local inbound, `aether_engine::route`); `baseline.sh` 11/11 PASS (exit 0).
+- 2026-12-17 — Compared repo against owner PRD (P0 / E0–E8); drafted M4.6 (rule semantics) and M4.7 (gRPC/H2/HTTPUpgrade) plans, gate proposals, ADR-0012/0013 (Proposed), Q12–Q14; docs only, no gate run (no code changed).
 - 2026-12-17 — Built & installed signed `BombX.app` to real iPhone 13 Pro Max (iOS 27.3) on Mac mini; live-verified and fixed end-to-end 5G → Tailscale DERP → OpenWrt (`192.168.5.1`) access (`PacketTunnelProvider.swift`, `SettingsTabView.swift`, `project.yml`, `tailscale/{control,derp,mod}.rs`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-17 — Fixed Tailscale `ts2021` `400 Bad Request` & AEAD nonce endianness (`X-Tailscale-Handshake` base64 header + `Content-Length: 0` + big-endian record nonce `to_be_bytes()`); live-verified `/key` + `/ts2021` + Noise_IK + HTTP/2 `/machine/register` against official `controlplane.tailscale.com`; shipping Build 28.
 - 2026-12-17 — Implemented Native Pure-Rust Tailscale / Headscale Client (ADR-0011, Build 27): `aether-engine/src/tailscale/` (`keys.rs`, `noise_ts2021.rs`, `control.rs`, `derp.rs`, `mod.rs`), wired into `tun/pump.rs` + `DataPlaneFacade` + `ControlPlaneFacade` + UniFFI/FRB/`FACADE_INDEX.md` + live Peers/Subnets status in `SettingsTabView.swift`; `baseline.sh` 11/11 PASS (exit 0).

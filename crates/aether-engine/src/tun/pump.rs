@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aether_ipc::server::TelemetryHub;
 use aether_ipc::{IpcConnectionSummary, IpcEvent};
-use aether_rules::{Action, MatchDecision};
+use aether_rules::{Action, MatchDecision, MatchHit};
 use aether_runtime::{BuiltInTarget, GroupMember, RuntimeDnsConfig};
 use smoltcp::iface::SocketHandle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::dns::{DnsEngine, DnsHandleOutcome, is_fake_ip};
 use crate::generation::{GenerationStore, LoadedGeneration, SelectionStore};
 use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
+use crate::route::{HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver};
 use crate::tun::packet::{
     IP_PROTO_TCP, IP_PROTO_UDP, build_ipv4_udp_packet, parse_ip_meta, parse_udp_datagram,
 };
@@ -204,7 +205,7 @@ fn pick_fallback_outbound(
 
 fn decide_route(
     generations: &GenerationStore,
-    selections: &SelectionStore,
+    selections: &Arc<SelectionStore>,
     registry_cache: &mut Option<CachedRegistry>,
     tailscale: Option<&Arc<crate::tailscale::TailscaleManager>>,
     host: Option<&str>,
@@ -265,34 +266,102 @@ fn decide_route(
     } else {
         Some(dst_ip)
     };
-    let decision = loaded.matcher.decide(host, ip_for_match);
-    let hit = match decision {
-        MatchDecision::Decided(h) | MatchDecision::NeedResolve(h) => h,
-    };
-
-    let route = match hit.action {
-        Action::Reject | Action::RejectDrop => RouteDecision::Reject {
-            rule_priority: Some(hit.priority),
-        },
-        Action::Direct => RouteDecision::Outbound {
-            outbound: Arc::new(DirectOutbound),
-            fallback: None,
-            chain: vec!["DIRECT".to_string()],
-            rule_priority: Some(hit.priority),
-        },
-        Action::ProxyGroup(group_idx) => {
+    let hit = match loaded.matcher.decide(host, ip_for_match) {
+        MatchDecision::Decided(h) => h,
+        MatchDecision::NeedResolve(best) => {
+            // A resolving IP-CIDR / GEOIP rule could still win (ARULE_FORMAT §4.2):
+            // finish the decision at dial time so DNS never blocks the pump.
+            let Some(h) = host else {
+                return (
+                    loaded.generation,
+                    route_from_hit(&loaded, selections, registry_cache, best),
+                );
+            };
             let reg = resolve_registry(&loaded, registry_cache);
-            let (outbound, chain) = pick_group_outbound(&loaded, selections, &reg, group_idx);
-            let fallback = pick_fallback_outbound(&loaded, &reg, &chain);
-            RouteDecision::Outbound {
-                outbound,
-                fallback,
-                chain,
-                rule_priority: Some(hit.priority),
-            }
+            let router_loaded = Arc::clone(&loaded);
+            let router_selections = Arc::clone(selections);
+            let router: HitRouter =
+                Box::new(move |hit| hit_to_routed(&router_loaded, &router_selections, &reg, hit));
+            let outbound = ResolveThenRouteOutbound::new(
+                Arc::clone(&loaded),
+                h.to_string(),
+                best,
+                router,
+                default_rule_resolver(),
+            );
+            return (
+                loaded.generation,
+                RouteDecision::Outbound {
+                    outbound: Arc::new(outbound),
+                    fallback: None,
+                    chain: vec!["RULE-RESOLVE".to_string()],
+                    rule_priority: None,
+                },
+            );
         }
     };
-    (loaded.generation, route)
+    (
+        loaded.generation,
+        route_from_hit(&loaded, selections, registry_cache, hit),
+    )
+}
+
+/// Maps a final hit to the outbound, telemetry chain and failover target.
+/// `None` means the hit rejects the connection.
+fn hit_to_routed(
+    loaded: &LoadedGeneration,
+    selections: &SelectionStore,
+    reg: &Arc<OutboundRegistry>,
+    hit: MatchHit,
+) -> Option<RoutedOutbound> {
+    match hit.action {
+        Action::Reject | Action::RejectDrop => None,
+        Action::Direct => Some(RoutedOutbound {
+            outbound: Arc::new(DirectOutbound),
+            chain: vec!["DIRECT".to_string()],
+            fallback: None,
+        }),
+        Action::ProxyGroup(group_idx) => {
+            let (outbound, chain) = pick_group_outbound(loaded, selections, reg, group_idx);
+            let fallback = pick_fallback_outbound(loaded, reg, &chain);
+            Some(RoutedOutbound {
+                outbound,
+                chain,
+                fallback,
+            })
+        }
+    }
+}
+
+fn route_from_hit(
+    loaded: &LoadedGeneration,
+    selections: &SelectionStore,
+    registry_cache: &mut Option<CachedRegistry>,
+    hit: MatchHit,
+) -> RouteDecision {
+    let routed = match hit.action {
+        Action::Reject | Action::RejectDrop => None,
+        Action::Direct => Some(RoutedOutbound {
+            outbound: Arc::new(DirectOutbound),
+            chain: vec!["DIRECT".to_string()],
+            fallback: None,
+        }),
+        Action::ProxyGroup(_) => {
+            let reg = resolve_registry(loaded, registry_cache);
+            hit_to_routed(loaded, selections, &reg, hit)
+        }
+    };
+    match routed {
+        None => RouteDecision::Reject {
+            rule_priority: Some(hit.priority),
+        },
+        Some(r) => RouteDecision::Outbound {
+            outbound: r.outbound,
+            fallback: r.fallback,
+            chain: r.chain,
+            rule_priority: Some(hit.priority),
+        },
+    }
 }
 
 /// Runs the core async TUN packet pump over generic IP packet channels.
@@ -508,7 +577,7 @@ pub async fn run_tun_pump_with_tailscale(
                                 outbound,
                                 fallback,
                                 mut chain,
-                                rule_priority,
+                                mut rule_priority,
                             } => {
                                 let (to_remote_tx, mut to_remote_rx) =
                                     mpsc::channel::<Vec<u8>>(FLOW_CHANNEL_CAP);
@@ -560,6 +629,10 @@ pub async fn run_tun_pump_with_tailscale(
                                     }
                                     let handshake_ms = u32::try_from(dial_start.elapsed().as_millis())
                                         .unwrap_or(u32::MAX);
+                                    if let Some((final_chain, final_priority)) = outbound.route_detail() {
+                                        chain = final_chain;
+                                        rule_priority = final_priority;
+                                    }
 
                                     let mut stream = match dial_res {
                                         Ok(Ok(s)) => s,

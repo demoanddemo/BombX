@@ -9,18 +9,19 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use aether_rules::{Action, MatchDecision};
+use aether_rules::{Action, MatchDecision, MatchHit};
 use aether_runtime::{BuiltInTarget, GroupMember};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 use crate::EngineError;
-use crate::generation::{GenerationStore, SelectionStore};
+use crate::generation::{GenerationStore, LoadedGeneration, SelectionStore};
 use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
 use crate::rewrite::{
     RewriteAction, RewriteRule, build_synthetic_http_response, match_rewrite_rule,
 };
+use crate::route::{HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver};
 
 /// Persisted local inbound configuration read from `shared/state/inbound.conf`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,7 +389,7 @@ fn parse_host_port(raw: &str, default_port: u16) -> Option<TargetAddr> {
 
 fn pick_outbound(
     generations: &GenerationStore,
-    selections: &SelectionStore,
+    selections: &Arc<SelectionStore>,
     target: &TargetAddr,
 ) -> Option<Arc<dyn Outbound>> {
     let Some(loaded) = generations.current() else {
@@ -398,9 +399,40 @@ fn pick_outbound(
         TargetAddr::Domain(h, _) => (Some(h.as_str()), None),
         TargetAddr::Ip(sa) => (None, Some(sa.ip())),
     };
-    let hit = match loaded.matcher.decide(host, ip) {
-        MatchDecision::Decided(h) | MatchDecision::NeedResolve(h) => h,
-    };
+    match loaded.matcher.decide(host, ip) {
+        MatchDecision::Decided(hit) => outbound_for_hit(&loaded, selections, hit),
+        MatchDecision::NeedResolve(best) => {
+            let Some(h) = host else {
+                return outbound_for_hit(&loaded, selections, best);
+            };
+            // A resolving IP rule could still win (ARULE_FORMAT §4.2): resolve at dial time.
+            let router_loaded = Arc::clone(&loaded);
+            let router_selections = Arc::clone(selections);
+            let router: HitRouter = Box::new(move |hit| {
+                outbound_for_hit(&router_loaded, &router_selections, hit).map(|outbound| {
+                    RoutedOutbound {
+                        chain: vec![outbound.id().to_string()],
+                        outbound,
+                        fallback: None,
+                    }
+                })
+            });
+            Some(Arc::new(ResolveThenRouteOutbound::new(
+                Arc::clone(&loaded),
+                h.to_string(),
+                best,
+                router,
+                default_rule_resolver(),
+            )))
+        }
+    }
+}
+
+fn outbound_for_hit(
+    loaded: &LoadedGeneration,
+    selections: &SelectionStore,
+    hit: MatchHit,
+) -> Option<Arc<dyn Outbound>> {
     match hit.action {
         Action::Reject | Action::RejectDrop => None,
         Action::Direct => Some(Arc::new(DirectOutbound)),
