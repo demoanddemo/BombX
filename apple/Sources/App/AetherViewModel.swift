@@ -406,16 +406,24 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
-    func importSubscription(rawContent: String, sourceUrl: String?) {
-        guard let facade else { return }
+    @discardableResult
+    func importSubscription(rawContent: String, sourceUrl: String?) -> Bool {
+        guard let facade else { return false }
         do {
             let report = try facade.importSubscription(rawContent: rawContent, sourceUrl: sourceUrl)
-            self.activeProfileId = report.profileId
-            let _ = try facade.compileAndActivate(profileId: report.profileId)
+            if report.importedNodes > 0 {
+                self.activeProfileId = report.profileId
+                let _ = try facade.compileAndActivate(profileId: report.profileId)
+            } else {
+                // Rules-only `.conf` preset: activate rules without overwriting node subscriptions.
+                let _ = try facade.activateConfigFile(profileId: report.profileId)
+            }
             self.lastError = nil
             refreshViews()
+            return true
         } catch {
             self.lastError = describeError(error)
+            return false
         }
     }
 

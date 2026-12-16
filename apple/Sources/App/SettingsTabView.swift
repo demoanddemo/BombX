@@ -100,6 +100,12 @@ struct SettingsTabView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+
+                    NavigationLink {
+                        TailscaleSettingsSubView()
+                    } label: {
+                        Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
                 }
 
                 // 4. Permissions
@@ -165,8 +171,10 @@ struct SettingsTabView: View {
 
                 // 8. About
                 Section("关于") {
+                    let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+                    let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "23"
                     LabeledContent("应用名称", value: AetherSharedConstants.appName)
-                    LabeledContent("版本", value: "1.0.0 (Build 13)")
+                    LabeledContent("版本", value: "\(shortVer) (Build \(buildVer))")
                     LabeledContent("内核引擎", value: "Project Aether Pure-Rust")
                     LabeledContent("全量协议", value: "VLESS / Trojan / SS / VMess / Hy2 / TUIC / WG / AnyTLS / S5 / HTTP")
                 }
@@ -262,5 +270,144 @@ private struct TunnelAdvancedSubView: View {
             }
         }
         .navigationTitle("隧道设置")
+    }
+}
+
+private struct TailscaleSettingsSubView: View {
+    @AppStorage("ts_enabled", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var enabled: Bool = false
+    @AppStorage("ts_low_power", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var lowPowerMode: Bool = true
+    @AppStorage("ts_auth_key", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var authKey: String = ""
+    @AppStorage("ts_control_url", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var controlUrl: String = ""
+    @AppStorage("ts_exit_node", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var exitNode: String = ""
+    @AppStorage("ts_always_derp", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var alwaysDerp: Bool = false
+    @AppStorage("ts_use_subnets", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var useSubnets: Bool = true
+    @AppStorage("ts_device_id", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
+    private var deviceId: String = UUID().uuidString
+
+    @State private var showKey = false
+    @State private var showResetAlert = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("启用", isOn: $enabled)
+            } footer: {
+                Text("启用 Tailscale 作为处理 tailnet 流量的全局模块。当设置变更时，数据包 tunnel 将重新加载此模块。")
+            }
+
+            Section {
+                Toggle("低电量模式", isOn: $lowPowerMode)
+            } footer: {
+                Text("首次网络同步后，在空闲时释放 Tailscale 网络资源并根据需要重新连接。空闲期间不会刷新网络变更。")
+            }
+
+            Section {
+                HStack {
+                    Text("认证密钥")
+                    if showKey {
+                        TextField("tskey-auth-", text: $authKey)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField("tskey-auth-", text: $authKey)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                    }
+                    Button {
+                        showKey.toggle()
+                    } label: {
+                        Image(systemName: showKey ? "eye.slash" : "eye")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } footer: {
+                Text("使用来自 Tailscale 管理控制台的可复用或临时认证密钥。")
+            }
+
+            Section {
+                HStack {
+                    Text("控制服务器 URL")
+                    TextField("https://controlplane.tailscale.com", text: $controlUrl)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                        .autocorrectionDisabled()
+                }
+            } footer: {
+                Text("留空则使用默认的 Tailscale 控制服务器。")
+            }
+
+            Section {
+                HStack {
+                    Text("出口节点")
+                    TextField("可选的", text: $exitNode)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
+            } footer: {
+                Text("留空则仅处理 tailnet 流量，不使用出口节点。")
+            }
+
+            Section {
+                Toggle("始终使用 DERP", isOn: $alwaysDerp)
+            } footer: {
+                Text("强制通过 DERP 中继服务器转发 Tailscale 流量，并禁用直接 UDP 通道。")
+            }
+
+            Section {
+                Toggle("使用 Tailscale 子网", isOn: $useSubnets)
+            } footer: {
+                Text("根据您的网络规则路由流量。某些网络需要启用此项才能访问不以 100.x.y.z 开头的 IP 地址。")
+            }
+
+            Section {
+                Button {
+                    showResetAlert = true
+                } label: {
+                    HStack {
+                        Text("重置 Tailscale 标识")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            } footer: {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("为当前 Auth Key 创建新的 Tailscale 设备标识。如果在切换账号后仍显示先前的 tailnet，请使用此选项。")
+                    Text("Tailscale 是 Tailscale, Inc. 的注册商标。本项目为独立实现，与 Tailscale, Inc. 无任何关联、赞助或认可关系。")
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .multilineTextAlignment(.center)
+                }
+            }
+        }
+        .navigationTitle("Tailscale")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .alert("重置 Tailscale 标识", isPresented: $showResetAlert) {
+            Button("取消", role: .cancel) {}
+            Button("重置", role: .destructive) {
+                deviceId = UUID().uuidString
+            }
+        } message: {
+            Text("已为当前设备生成新的 Tailscale 标识（\(deviceId.prefix(8))...）。")
+        }
     }
 }

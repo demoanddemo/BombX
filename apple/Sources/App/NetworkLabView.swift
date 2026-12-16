@@ -11,6 +11,10 @@ import UIKit
 struct NetworkLabView: View {
     @ObservedObject var vm: AetherViewModel
     @State private var presetBanner: String? = nil
+    @State private var appliedPresets: Set<String> = []
+    @State private var showPresetAlert: Bool = false
+    @State private var presetAlertTitle: String = ""
+    @State private var presetAlertMessage: String = ""
 
     private let columns = [
         GridItem(.flexible(), spacing: 10),
@@ -172,7 +176,8 @@ struct NetworkLabView: View {
                         icon: "cpu.fill",
                         tint: .purple,
                         title: "AI + 开发者极速分流",
-                        subtitle: "ChatGPT / Claude / Gemini / GitHub 走代理，国内与局域网直连"
+                        subtitle: "ChatGPT / Claude / Gemini / GitHub 走代理，国内与局域网直连",
+                        applied: appliedPresets.contains("ai_dev")
                     )
                 }
                 .buttonStyle(.plain)
@@ -184,7 +189,8 @@ struct NetworkLabView: View {
                         icon: "play.tv.fill",
                         tint: .red,
                         title: "流媒体 + 社交全开分流",
-                        subtitle: "YouTube / Netflix / Disney+ / Spotify / X / Telegram 走代理"
+                        subtitle: "YouTube / Netflix / Disney+ / Spotify / X / Telegram 走代理",
+                        applied: appliedPresets.contains("streaming")
                     )
                 }
                 .buttonStyle(.plain)
@@ -196,7 +202,8 @@ struct NetworkLabView: View {
                         icon: "hand.raised.fill",
                         tint: .orange,
                         title: "隐私去广告强化模块",
-                        subtitle: "一键安装可随时开关的广告与追踪拦截模块（不影响原配置）"
+                        subtitle: "一键安装可随时开关的广告与追踪拦截模块（不影响原配置）",
+                        applied: appliedPresets.contains("adblock")
                     )
                 }
                 .buttonStyle(.plain)
@@ -210,6 +217,11 @@ struct NetworkLabView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .alert(presetAlertTitle, isPresented: $showPresetAlert) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(presetAlertMessage)
+        }
     }
 
     private func unlockTile(_ item: UnlockServiceResult) -> some View {
@@ -265,7 +277,7 @@ struct NetworkLabView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func presetRow(icon: String, tint: Color, title: String, subtitle: String) -> some View {
+    private func presetRow(icon: String, tint: Color, title: String, subtitle: String, applied: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.title3)
@@ -283,9 +295,15 @@ struct NetworkLabView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
+            if applied {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.title3)
+            } else {
+                Image(systemName: "plus.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
@@ -355,8 +373,20 @@ struct NetworkLabView: View {
         IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
         FINAL,PROXY
         """
-        vm.importSubscription(rawContent: conf, sourceUrl: "ai_dev_preset.conf")
-        presetBanner = "已应用「AI + 开发者极速分流」配置（已保留所有节点）"
+        let ok = vm.importSubscription(rawContent: conf, sourceUrl: "ai_dev_preset.conf")
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(ok ? .success : .error)
+        #endif
+        if ok {
+            appliedPresets.insert("ai_dev")
+            presetBanner = "已应用「AI + 开发者极速分流」配置"
+            presetAlertTitle = "预设已生效"
+            presetAlertMessage = "已成功生成并激活 ai_dev_preset.conf（ChatGPT / Claude / Gemini / GitHub 走代理，国内直连），您首页的全部节点已完整保留。"
+        } else {
+            presetAlertTitle = "应用失败"
+            presetAlertMessage = vm.lastError ?? "未知错误"
+        }
+        showPresetAlert = true
     }
 
     private func applyStreamingPreset() {
@@ -392,8 +422,20 @@ struct NetworkLabView: View {
         IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
         FINAL,PROXY
         """
-        vm.importSubscription(rawContent: conf, sourceUrl: "streaming_preset.conf")
-        presetBanner = "已应用「流媒体 + 社交全开分流」配置（已保留所有节点）"
+        let ok = vm.importSubscription(rawContent: conf, sourceUrl: "streaming_preset.conf")
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(ok ? .success : .error)
+        #endif
+        if ok {
+            appliedPresets.insert("streaming")
+            presetBanner = "已应用「流媒体 + 社交全开分流」配置"
+            presetAlertTitle = "预设已生效"
+            presetAlertMessage = "已成功生成并激活 streaming_preset.conf（YouTube / Netflix / Disney+ / X / Telegram 走代理，国内直连），您首页的全部节点已完整保留。"
+        } else {
+            presetAlertTitle = "应用失败"
+            presetAlertMessage = vm.lastError ?? "未知错误"
+        }
+        showPresetAlert = true
     }
 
     private func applyAdBlockModule() {
@@ -413,6 +455,13 @@ struct NetworkLabView: View {
         DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
         """
         vm.saveModule(name: "BombX 隐私与广告拦截", rawContent: moduleText, sourceUrl: nil)
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+        appliedPresets.insert("adblock")
         presetBanner = "已安装并启用「BombX 隐私与广告拦截」模块"
+        presetAlertTitle = "模块已启用"
+        presetAlertMessage = "「BombX 隐私与广告拦截」模块已安装并生效，您随时可以在「配置 → 模块」中一键开关。"
+        showPresetAlert = true
     }
 }

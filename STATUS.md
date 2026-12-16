@@ -4,8 +4,8 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **BombX Network Intelligence Lab (Build 22)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 22)** to TestFlight
-- **Task**: Added pure-Rust `unlock_check.rs` (`run_unlock_check` concurrent Exit IP + ChatGPT/Claude/Gemini/Netflix/YouTube/Disney+ unlock detector; `run_throughput_speedtest` 5 MB Cloudflare Edge HTTPS bandwidth test), wired across `aether-facade` + UniFFI + FRB + `FACADE_INDEX.md`, and built `NetworkLabView.swift` (reachable from Home tab) with 2-column Unlock Grid, Speedtest gauge, and 1-Tap Smart Routing Presets (AI+Dev, Streaming+Social, Privacy AdBlock Module)
+- **Milestone**: **Flagship BombX App Icon, Network Lab Preset Fix & Tailscale Settings (Build 23)** (`baseline.sh` 11/11 PASS, exit 0) — shipping **BombX 1.0.0 (Build 23)** to TestFlight
+- **Task**: Designed & installed flagship 1024x1024 opaque RGB iOS App Icon (`AppIcon.png`: smoked-glass cyber-bomb + crystalline cyan-violet X core); fixed Network Lab 1-Tap Presets (`AetherViewModel.importSubscription` activates rules-only `.conf` without clobbering nodes + immediate green checkmark, haptic & confirmation alert in `NetworkLabView.swift`); added complete `Tailscale` settings sub-view in `SettingsTabView.swift` & dynamic bundle version display
 - **Environment of last session**: Windows (PowerShell 5.1 + Git Bash), Rust `1.100.1` (`stable-x86_64-pc-windows-msvc` on `P:\tools`), Python `3.11.3`, Git `2.43.0`, `gh 2.107.0`, `flutter_rust_bridge_codegen 2.13.0`, Dart `3.14.4`, `cargo-expand 1.0.130`, `cargo-llvm-cov 0.9.4`; GitHub Actions `macos-15` + Xcode 26.3 for iOS TestFlight releases
 
 ## Last gate runs
@@ -46,6 +46,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-16 — Shipped Build 23: custom 1024x1024 flagship BombX App Icon (`AppIcon.png`), fixed Network Lab 1-Tap Presets activation + instant visual/haptic/alert feedback, added full `Tailscale` settings UI (`SettingsTabView.swift`), and dynamic version string.
 - 2026-12-16 — Shipped BombX Network Intelligence Lab (Build 22): pure-Rust concurrent Exit IP + AI/Streaming Unlock Detector (ChatGPT/Claude/Gemini/Netflix/YouTube/Disney+), real 5 MB Cloudflare Edge Throughput Speedtest, and 1-Tap Smart Routing Presets (`NetworkLabView.swift` + `unlock_check.rs`); `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Shipped BombX Flagship UX & Signature Network Features (Build 21): real-time transparent auto-failover in `tun/pump.rs`, Home Hero Dashboard with 1-tap `智能选优` & gradient throughput sparkline, next-gen `统计` Dashboard with Direct/Proxy/Reject bar chart & live `PacketTunnel` memory gauge, granular `iCloud + E2EE` sync, and `Apple TV` LAN sync; `baseline.sh` 11/11 PASS (exit 0).
 - 2026-12-16 — Fixed deterministic `smoltcp` `SocketHandle` use-after-prune panic in `tun/pump.rs` + `tun/stack.rs` (root cause of iOS PacketTunnel crash on app switch) and filtered `.conf` files out of `list_subscriptions()` (Home tab); `baseline.sh` 11/11 PASS (exit 0); shipping Build 20.
