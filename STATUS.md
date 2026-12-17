@@ -20,6 +20,9 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | M4.15 T4 Apple builds (local Mac mini, at `e23db5c`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS. Not installed on the iPhone (owner: install after all tasks) |
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `e23db5c`) | 0 | `RESULT: PASS` after pulling M4.15 T4 |
+| 2026-12-18 | M4.15 T4 acceptance (local Mac mini, at `e23db5c`): `cargo test -p aether-engine --test mitm_loopback`; `--lib mitm`; `cargo test -p aether-engine`; `cargo test -p aether-facade` | 0 / 0 / 0 / 0 | `mitm_loopback` 6/6; lib `mitm` 10/10; engine all 162 passed, 8 ignored (interop, as before); facade all 121 passed |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T4; also `cargo test -p aether-engine --test mitm_loopback` 6/6, `--lib mitm` 10/10, facade clippy for default / data-plane only / both roles, `check_feature_isolation.sh` |
 | 2026-12-18 | M4.15 T3 signed Xcode builds (local Mac mini, at `46e9b85`): `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug, automatic signing | 0 / 0 | `BUILD SUCCEEDED` both; signed App + PacketTunnel (iOS and macOS) carry `keychain-access-groups` = `X7C6U5RBVY.com.X7C6U5RBVY.bombx.shared` |
 | 2026-12-18 | `scripts/build_apple_xcframework.sh` (local Mac mini, at `46e9b85`) | 0 | app + tunnel XCFrameworks for iOS arm64, iOS Simulator arm64, macOS; `security-framework` 3.7.0 compiles for iOS |
