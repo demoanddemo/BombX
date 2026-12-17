@@ -322,6 +322,11 @@ struct HomeDashboardView: View {
                                         .background(.thinMaterial)
                                         .clipShape(Capsule())
                                 }
+                                if group.strategy == .smart {
+                                    Text(smartSummary(group))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 8) {
                                         ForEach(group.memberIds, id: \.self) { member in
@@ -502,6 +507,9 @@ struct HomeDashboardView: View {
                 OnboardingView(vm: vm)
             }
             .onAppear {
+                if vm.isConnected && vm.groups.contains(where: { $0.strategy == .smart }) {
+                    vm.refreshSmartRouting()
+                }
                 if vm.nodes.isEmpty && vm.subscriptions.isEmpty
                     && !UserDefaults.standard.bool(forKey: "onboarding_done")
                 {
@@ -775,5 +783,31 @@ private struct GradientSpeedSparkline: View {
                 .stroke(Color.green, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }
         }
+    }
+}
+
+extension HomeDashboardView {
+    /// One line on what the smart group is doing (from the tunnel's live state).
+    func smartSummary(_ group: GroupView) -> String {
+        guard vm.isConnected else { return "智能选路：连接后按真实连接为每个站点选节点。" }
+        guard let st = vm.smartGroups.first(where: { $0.groupId == group.id || $0.groupName == group.name }) else {
+            return "智能选路：正在读取状态…"
+        }
+        let sites = st.choices.filter { $0.site != "*" }
+        let healthy = st.nodes.filter { $0.health == "healthy" }.count
+        guard !sites.isEmpty else {
+            return "智能选路：还没有记住任何站点，\(healthy)/\(st.nodes.count) 个节点健康。"
+        }
+        var counts: [String: Int] = [:]
+        for c in sites { counts[c.nodeName, default: 0] += 1 }
+        let top = counts.max { $0.value < $1.value }
+        var text = "智能选路：已为 \(sites.count) 个站点记住节点"
+        if let top { text += "，最常用 \(top.key)（\(top.value) 个站点）" }
+        text += "；\(healthy)/\(st.nodes.count) 个节点健康。"
+        if let best = st.nodes.filter({ $0.health == "healthy" && $0.samples > 0 }).min(by: { ($0.costMs ?? .max) < ($1.costMs ?? .max) }),
+           let ttfb = best.ttfbMs {
+            text += "眼下综合最好的是 \(best.nodeName)（首字节约 \(ttfb) ms）。"
+        }
+        return text
     }
 }
