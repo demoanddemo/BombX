@@ -36,6 +36,12 @@ impl IpcHandler for EchoHandler {
                 IpcRequest::SubscribeTelemetry { .. } | IpcRequest::UnsubscribeTelemetry => {
                     Ok(IpcResponse::Ack)
                 }
+                IpcRequest::GetConnectionTrace { .. } => {
+                    Ok(IpcResponse::ConnectionTrace { trace: None })
+                }
+                IpcRequest::GetRecentConnections { .. } => {
+                    Ok(IpcResponse::RecentConnections { traces: Vec::new() })
+                }
             }
         })
     }

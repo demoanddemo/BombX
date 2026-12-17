@@ -197,6 +197,85 @@ impl From<aether_facade::TransportKind> for TransportKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TraceStage {
+    HostSource,
+    Dns,
+    RouteOverride,
+    Rule,
+    PolicyGroup,
+    Node,
+    Outcome,
+}
+
+impl From<aether_facade::TraceStage> for TraceStage {
+    fn from(v: aether_facade::TraceStage) -> Self {
+        match v {
+            aether_facade::TraceStage::HostSource => Self::HostSource,
+            aether_facade::TraceStage::Dns => Self::Dns,
+            aether_facade::TraceStage::RouteOverride => Self::RouteOverride,
+            aether_facade::TraceStage::Rule => Self::Rule,
+            aether_facade::TraceStage::PolicyGroup => Self::PolicyGroup,
+            aether_facade::TraceStage::Node => Self::Node,
+            aether_facade::TraceStage::Outcome => Self::Outcome,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TraceStep {
+    pub stage: TraceStage,
+    pub title: String,
+    pub detail: String,
+    pub elapsed_ms: Option<u32>,
+}
+
+impl From<aether_facade::TraceStep> for TraceStep {
+    fn from(v: aether_facade::TraceStep) -> Self {
+        Self {
+            stage: v.stage.into(),
+            title: v.title,
+            detail: v.detail,
+            elapsed_ms: v.elapsed_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ConnectionTrace {
+    pub connection: ConnectionSummary,
+    pub generation: u64,
+    pub steps: Vec<TraceStep>,
+    pub matched_rule: String,
+    pub matched_source: String,
+    pub matched_index: Option<u32>,
+    pub skipped_rules: Vec<String>,
+    pub skipped_total: u32,
+    pub policy_groups: Vec<String>,
+    pub final_node: String,
+    pub simulator_agrees: Option<bool>,
+    pub simulator_note: String,
+}
+
+impl From<aether_facade::ConnectionTrace> for ConnectionTrace {
+    fn from(v: aether_facade::ConnectionTrace) -> Self {
+        Self {
+            connection: v.connection.into(),
+            generation: v.generation,
+            steps: v.steps.into_iter().map(Into::into).collect(),
+            matched_rule: v.matched_rule,
+            matched_source: v.matched_source,
+            matched_index: v.matched_index,
+            skipped_rules: v.skipped_rules,
+            skipped_total: v.skipped_total,
+            policy_groups: v.policy_groups,
+            final_node: v.final_node,
+            simulator_agrees: v.simulator_agrees,
+            simulator_note: v.simulator_note,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RoutingMode {
     Rule,
     Global,
@@ -1694,6 +1773,23 @@ impl ControlPlaneFacade {
         self.inner
             .simulate_rule(url_or_domain, ip, port)
             .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn get_connection_trace(&self, conn_id: u64) -> Result<ConnectionTrace, AetherError> {
+        self.inner
+            .get_connection_trace(conn_id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_recent_connections(
+        &self,
+        limit: u16,
+    ) -> Result<Vec<ConnectionSummary>, AetherError> {
+        self.inner
+            .list_recent_connections(limit)
+            .map(|v| v.into_iter().map(Into::into).collect())
             .map_err(Into::into)
     }
 

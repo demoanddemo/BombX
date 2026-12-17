@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: **M4.7 gRPC/H2/HTTPUpgrade** — `scripts/gates/m4_7.sh` **PASS (exit 0)**; awaiting owner `[H]` sign-off. **M4.6** — `scripts/gates/m4_6.sh` INCOMPLETE (exit 2; only fuzz + reference-HW bench skipped); awaiting `[H]`. Gates copied into `scripts/gates/` by the owner 2026-12-17
-- **Task**: Ran the owner-copied gates. `m4_7.sh` first failed on `tests workspace`: flaky `database is locked` in `m46_complex_import` because macOS `SystemTime` has µs resolution and parallel tests built the same temp dir; fixed with a per-process counter in my four facade tests (`m46_complex_import`, `m46_complex_rules_e2e`, `m46_geo_rules`, `m47_transport_export`), 5/5 clean reruns, then `m4_7.sh` PASS (19/19, interop with local Homebrew sing-box / xray). Older facade tests use the same `nanos`-only pattern (`m35`, `m36`, `m45`, `m4_e2ee_sync`, `prd_p1_p4_e2e`, `s1_modules_config_wifi`) and could flake the same way.
+- **Milestone**: **M4.8 规则调试器完整决策链** — code complete; gate proposal `docs/plans/M4.8/gate_proposal.sh` self-test PASS (exit 0); awaiting owner copy to `scripts/gates/m4_8.sh`, ADR-0015 review and `[H]`. Owner authorised (2026-12-17, via coordinator) working through the MVP gaps autonomously with recommended defaults, all sign-offs batched for the end. **M4.7** `m4_7.sh` PASS, **M4.6** `m4_6.sh` INCOMPLETE (skips only); both await `[H]`
+- **Task**: M4.8 done: data-plane `DecisionLog` (`limits::DECISION_LOG_CAPACITY` = 256, records every TCP connection whether or not the UI subscribes), IPC v1.2 adds `GetConnectionTrace` / `GetRecentConnections` (appended variants, `PROTOCOL_VERSION` unchanged, ADR-0015 Proposed, provisional), control plane keeps per-generation rule tables so `matched_rule` shows real rule text, facade `get_connection_trace` / `list_recent_connections` (+ UniFFI / FRB), SwiftUI decision chain in Inspector sheet. Fixed: simulator / audit rebuilt their own rule list and missed compiler-inserted rules (domain pins, Global / Direct mode, auto FINAL), so the simulator could name a different rule than real traffic; both now use the compiled table (`m48_decision_trace` regression). Next: M4.9 macOS tunnel + system proxy.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `docs/plans/M4.8/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (16/16 incl. all baseline steps; `decision_log` 6/6, `m48_decision_trace` 6/6) |
 | 2026-12-17 | `scripts/gates/m4_7.sh` (with `AETHER_INTEROP_SINGBOX_BIN` / `AETHER_INTEROP_XRAY_BIN`) | 0 | `RESULT: PASS` (19/19 incl. interop_m47) |
 | 2026-12-17 | `scripts/gates/m4_6.sh` | 2 | `RESULT: INCOMPLETE (2 skipped) — not a pass` (all 19 runnable `[A]` PASS; SKIP fuzz + bench budget, Q3/Q14) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` (11/11 PASS after ADR-0014 accepted; comment-only change) |
@@ -57,6 +58,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
+- Owner (M4.8): review ADR-0015 (IPC v1.2 appended requests), copy `docs/plans/M4.8/gate_proposal.sh` to `scripts/gates/m4_8.sh`, run the two `[H]` checks.
 - Owner (M4.7): the two `[H]` checks (gRPC / H2 on iPhone incl. speed test; 20 gRPC nodes × 50 streams memory), sign. Gate runs `interop_m47` with `AETHER_INTEROP_SINGBOX_BIN=/opt/homebrew/bin/sing-box AETHER_INTEROP_XRAY_BIN=/opt/homebrew/bin/xray`.
 - Next milestone per `docs/MILESTONES.md` after sign-offs.
 - Owner (M4.6): run the two `[H]` checks, sign.
@@ -76,6 +78,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Owner: "自行按推荐的来，最终我检验". Planned and built M4.8 (decision chain, ADR-0015 Proposed); fixed simulator/compiler rule-list mismatch; gate proposal self-test PASS (exit 0); iOS app builds and was installed on the iPhone.
 - 2026-12-17 — Owner copied the M4.6 / M4.7 gates into `scripts/gates/`; fixed a µs-clock temp-dir collision in four facade tests; `m4_7.sh` PASS (exit 0), `m4_6.sh` INCOMPLETE (exit 2, skips only).
 - 2026-12-17 — Owner said "同意": ADR-0014 Accepted. M4.7 gate proposal now also runs `interop_m47` with local `AETHER_INTEROP_*_BIN` binaries. Copying the gate proposals into protected `scripts/gates/` was refused by the session's permission check; waiting for the owner's explicit go or their own copy.
 - 2026-12-17 — iPhone 13 Pro Max over LAN against a local sing-box (Mac mini): gRPC / H2 / HTTPUpgrade / REALITY+gRPC nodes all carried real traffic with zero server errors; added `NSLocalNetworkUsageDescription` (`cdd6199`, LAN subscription fetch was blocked without it). Not covered: Network Lab speed test traffic never reached the test server, no tunnel memory reading (left for the owner's `[H]`). Seen: router-issued fake IPs (owner's soft-router transparent gateway, 198.18.0.0/15) overlap the tunnel's own Fake-IP range. Test servers stopped. Rust unchanged since the last `baseline.sh` PASS.

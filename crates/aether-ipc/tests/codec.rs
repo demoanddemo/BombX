@@ -1,9 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use aether_ipc::{
-    ClientFrame, IpcCodecError, IpcConnectionSummary, IpcErrorCode, IpcEvent, IpcRequest,
-    IpcResponse, MAX_FRAME_LEN, NodeHealthSnapshot, PROTOCOL_VERSION, PressureLevel, ServerFrame,
-    decode_frame_from_slice, encode_frame, encode_frame_with_version, read_frame, write_frame,
+    ClientFrame, IpcCodecError, IpcConnectionSummary, IpcConnectionTrace, IpcErrorCode, IpcEvent,
+    IpcHostSource, IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, MAX_FRAME_LEN,
+    NodeHealthSnapshot, PROTOCOL_VERSION, PressureLevel, ServerFrame, decode_frame_from_slice,
+    encode_frame, encode_frame_with_version, read_frame, write_frame,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -50,6 +51,14 @@ fn roundtrip_every_client_and_server_message_variant() {
             id: 8,
             body: IpcRequest::GetHealthSnapshot,
         },
+        ClientFrame::Request {
+            id: 9,
+            body: IpcRequest::GetConnectionTrace { conn_id: 77 },
+        },
+        ClientFrame::Request {
+            id: 10,
+            body: IpcRequest::GetRecentConnections { limit: 50 },
+        },
     ];
 
     for frame in &client_frames {
@@ -81,6 +90,43 @@ fn roundtrip_every_client_and_server_message_variant() {
                     score: 92,
                     rtt_ms: Some(38),
                     success_ratio_permille: 995,
+                }],
+            },
+        },
+        ServerFrame::Response {
+            id: 5,
+            body: IpcResponse::ConnectionTrace { trace: None },
+        },
+        ServerFrame::Response {
+            id: 6,
+            body: IpcResponse::RecentConnections {
+                traces: vec![IpcConnectionTrace {
+                    generation: 99,
+                    summary: IpcConnectionSummary {
+                        conn_id: 8,
+                        started_at_ms: 1_700_000_000_456,
+                        host: "example.org".to_string(),
+                        dst_ip: Some("198.18.0.9".to_string()),
+                        dst_port: 443,
+                        is_udp: false,
+                        dns_ms: 0,
+                        handshake_ms: 30,
+                        rule_priority: Some(4),
+                        outbound_chain: vec!["Proxy".to_string(), "node-hk-01".to_string()],
+                        upload_bytes: 0,
+                        download_bytes: 0,
+                        is_active: true,
+                        error_reason: None,
+                    },
+                    host_source: IpcHostSource::FakeIpReverse,
+                    route_kind: IpcRouteKind::Rules,
+                    resolve: Some(IpcResolveTrace {
+                        candidate_priority: Some(9),
+                        resolved_ip: Some("203.0.113.5".to_string()),
+                        resolve_ms: 18,
+                        error: None,
+                    }),
+                    fallback_used: false,
                 }],
             },
         },

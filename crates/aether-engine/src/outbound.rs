@@ -84,6 +84,13 @@ pub trait Outbound: Send + Sync {
         None
     }
 
+    /// Dial-time DNS resolve done for rule matching and whether a fallback
+    /// node carried the connection (decision log, ADR-0015). `None` when this
+    /// outbound did not resolve.
+    fn resolve_trace(&self) -> Option<(aether_ipc::IpcResolveTrace, bool)> {
+        None
+    }
+
     /// Opens a TCP connection to `target`. When `via` is `Some(stream)`, the
     /// protocol handshakes over that pre-established detour stream instead of
     /// opening a fresh OS TCP socket.

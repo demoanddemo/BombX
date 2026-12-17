@@ -2,11 +2,11 @@
 
 use aether_facade::{
     AetherError, AiApplyResult, AiConfigView, AiDiagnosisReport, AiRuleProposal, CompileSummary,
-    ConfigFileView, ConnectionSummary, ControlPlaneFacade, DailyTrafficView, DnsLookupResult,
-    DomainPinEntry, DomainRouteExplanation, GeoDataSources, GeoDataStatus, GroupView,
-    HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel, ModuleAuditReport,
-    ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
-    RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
+    ConfigFileView, ConnectionSummary, ConnectionTrace, ControlPlaneFacade, DailyTrafficView,
+    DnsLookupResult, DomainPinEntry, DomainRouteExplanation, GeoDataSources, GeoDataStatus,
+    GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
+    ModuleAuditReport, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
+    RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
     SpeedtestResult, SubscriptionImportOptions, SubscriptionView, TailscaleStatusView,
     TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
 };
@@ -338,6 +338,17 @@ impl FrbControlPlane {
         port: Option<u16>,
     ) -> Result<RuleSimulationReport, AetherError> {
         self.inner.simulate_rule(url_or_domain, ip, port)
+    }
+
+    pub fn get_connection_trace(&self, conn_id: u64) -> Result<ConnectionTrace, AetherError> {
+        self.inner.get_connection_trace(conn_id)
+    }
+
+    pub fn list_recent_connections(
+        &self,
+        limit: u16,
+    ) -> Result<Vec<ConnectionSummary>, AetherError> {
+        self.inner.list_recent_connections(limit)
     }
 
     pub fn audit_rules(&self) -> Result<RuleAuditReport, AetherError> {

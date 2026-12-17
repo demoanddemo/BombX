@@ -19,6 +19,7 @@ pub mod runtime;
 pub mod smart_router;
 pub mod ss2022;
 pub mod tailscale;
+pub mod trace;
 pub mod transport;
 pub mod trojan;
 pub mod tuic;
@@ -35,6 +36,7 @@ pub use outbound::{
 };
 pub use ring::ConnectionRing;
 pub use runtime::build_tokio_runtime;
+pub use trace::DecisionLog;
 
 /// Resource limits. These constants are the single source of truth for the
 /// design values quoted in `docs/SPEC.md` §5.3; tests and code MUST reference
@@ -46,6 +48,9 @@ pub mod limits {
     pub const THREAD_STACK_SIZE: usize = 512 * 1024;
     /// Connection summaries kept for the Inspector.
     pub const CONNECTION_RING_CAPACITY: usize = 500;
+    /// Routing decisions kept for the rule debugger's decision chain (ADR-0015);
+    /// about 400 B each.
+    pub const DECISION_LOG_CAPACITY: usize = 256;
     /// UDP NAT LRU capacity.
     pub const UDP_NAT_CAPACITY: usize = 2048;
     /// UDP NAT idle timeout.

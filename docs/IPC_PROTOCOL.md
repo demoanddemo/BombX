@@ -1,4 +1,4 @@
-# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.1）
+# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.2）
 
 控制面（UI 进程）与数据面（Extension / Android `:vpn` / daemon）之间使用本地二进制流协议。常量以 `crates/aether-ipc/src/lib.rs` 为准。
 
@@ -52,6 +52,8 @@ pub enum IpcRequest {
     SubscribeTelemetry { include_connections: bool, snapshot_limit: u16 }, // ≤ SNAPSHOT_LIMIT_MAX
     UnsubscribeTelemetry,
     GetHealthSnapshot,
+    GetConnectionTrace { conn_id: u64 },        // v1.2 追加（ADR-0015）
+    GetRecentConnections { limit: u16 },        // v1.2 追加；≤ SNAPSHOT_LIMIT_MAX，旧→新
 }
 
 // server -> client
@@ -66,6 +68,8 @@ pub enum IpcResponse {
     Ack,
     ReloadDone { generation: u64 },
     HealthSnapshot { nodes: Vec<NodeHealthSnapshot> },
+    ConnectionTrace { trace: Option<Box<IpcConnectionTrace>> },   // v1.2；None = 已被决策日志淘汰
+    RecentConnections { traces: Vec<IpcConnectionTrace> },   // v1.2
 }
 
 pub enum IpcEvent {
@@ -121,6 +125,27 @@ pub struct IpcConnectionSummary {
     pub error_reason: Option<String>,
 }
 ```
+
+```rust
+/// v1.2（ADR-0015）：数据面决策日志的一条记录，容量 limits::DECISION_LOG_CAPACITY，满了丢最旧。
+/// 不论是否有遥测订阅都记录；只含元数据，不含报文正文和规则字符串。
+pub struct IpcConnectionTrace {
+    pub generation: u64,
+    pub summary: IpcConnectionSummary,
+    pub host_source: IpcHostSource,      // FakeIpReverse / IpLiteral / ProxyRequest
+    pub route_kind: IpcRouteKind,        // Rules / Tailscale / ProxyServerBypass / NoProfile
+    pub resolve: Option<IpcResolveTrace>,// 仅当拨号时为 IP 规则做了解析
+    pub fallback_used: bool,
+}
+pub struct IpcResolveTrace {
+    pub candidate_priority: Option<u32>, // 解析前已知的最佳命中
+    pub resolved_ip: Option<String>,
+    pub resolve_ms: u32,
+    pub error: Option<String>,           // 已脱敏
+}
+```
+
+v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL_VERSION` 仍为 1。旧数据面收到新请求时解码失败，回 `Error { code: BadRequest }`。
 
 **每条连接最多一个遥测订阅**。facade 的 `subscribe_telemetry` 返回的 token 对应一条 IPC 连接；`unsubscribe_telemetry(token)` 发送 `UnsubscribeTelemetry` 并关闭这条连接。
 

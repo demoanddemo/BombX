@@ -83,6 +83,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError>`
 - `run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError>`
 - `simulate_rule(&self, url_or_domain: String, ip: Option<String>, port: Option<u16>) -> Result<RuleSimulationReport, AetherError>`
+- `get_connection_trace(&self, conn_id: u64) -> Result<ConnectionTrace, AetherError>`
+- `list_recent_connections(&self, limit: u16) -> Result<Vec<ConnectionSummary>, AetherError>`
 - `audit_rules(&self) -> Result<RuleAuditReport, AetherError>`
 - `export_config_format(&self, format: String) -> Result<String, AetherError>`
 - `explain_smart_route(&self, domain: String) -> Result<DomainRouteExplanation, AetherError>`
@@ -155,6 +157,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `GroupView` | `id: String`, `name: String`, `strategy: GroupStrategy`, `active_node_id: Option<String>`, `member_ids: Vec<String>`, `health_score: u8` |
 | struct | `TrafficTick` | `timestamp_ms: u64`, `upload_bps: u64`, `download_bps: u64`, `total_upload_bytes: u64`, `total_download_bytes: u64`, `active_connections: u32`, `memory_footprint_bytes: u64`, `active_group_score: u8` |
 | struct | `ConnectionSummary` | `conn_id: u64`, `started_at_ms: u64`, `host: String`, `dst_ip: Option<String>`, `dst_port: u16`, `network: TransportKind`, `dns_ms: u32`, `handshake_ms: u32`, `matched_rule: String`, `outbound_chain: Vec<String>`, `upload_bytes: u64`, `download_bytes: u64`, `is_active: bool`, `error_reason: Option<String>` |
+| enum | `TraceStage` | `HostSource`, `Dns`, `RouteOverride`, `Rule`, `PolicyGroup`, `Node`, `Outcome` |
+| struct | `TraceStep` | `stage: TraceStage`, `title: String`, `detail: String`, `elapsed_ms: Option<u32>` |
+| struct | `ConnectionTrace` | `connection: ConnectionSummary`, `generation: u64`, `steps: Vec<TraceStep>`, `matched_rule: String`, `matched_source: String`, `matched_index: Option<u32>`, `skipped_rules: Vec<String>`, `skipped_total: u32`, `policy_groups: Vec<String>`, `final_node: String`, `simulator_agrees: Option<bool>`, `simulator_note: String` |
 | enum | `TelemetryEvent` | `Tick { … }`, `Connections { … }`, `MemoryWarning { … }`, `Disconnected { … }` |
 | struct | `DomainPinEntry` | `domain: String`, `node_name: String`, `updated_at_ms: u64` |
 | struct | `NodeRouteCandidate` | `node_id: String`, `node_name: String`, `latency_ms: Option<u32>`, `score: u8`, `status: String`, `summary: String` |

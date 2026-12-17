@@ -510,6 +510,63 @@ pub struct ConnectionSummary {
     pub error_reason: Option<String>,
 }
 
+/// Stage of a connection's decision chain (rule debugger, M4.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TraceStage {
+    /// Where the host used for matching came from (Fake-IP reverse, IP, proxy request).
+    HostSource,
+    /// DNS: none needed, or a dial-time resolve for an IP rule.
+    Dns,
+    /// A path that decides before the rule list (Tailscale, proxy-server loop guard).
+    RouteOverride,
+    /// The rule list: which rule matched.
+    Rule,
+    /// Policy group(s) the matched rule pointed to.
+    PolicyGroup,
+    /// The node (or DIRECT / REJECT) that carried the connection.
+    Node,
+    /// How the connection ended.
+    Outcome,
+}
+
+/// One step of a decision chain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceStep {
+    pub stage: TraceStage,
+    pub title: String,
+    pub detail: String,
+    /// Time spent in this step, when measured.
+    pub elapsed_ms: Option<u32>,
+}
+
+/// Full decision chain of one connection (`get_connection_trace`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionTrace {
+    pub connection: ConnectionSummary,
+    /// Rule generation the data plane used for this connection.
+    pub generation: u64,
+    pub steps: Vec<TraceStep>,
+    /// Matched rule text, or a note that the default action applied.
+    pub matched_rule: String,
+    /// Where the matched rule came from (用户规则 / 模块 / 配置文件 / 订阅规则 / ...).
+    pub matched_source: String,
+    /// 0-based position in the rule list; `None` = default action or no rule list involved.
+    pub matched_index: Option<u32>,
+    /// Rules evaluated and skipped before the hit, as `#n [source] text` (at most 50).
+    pub skipped_rules: Vec<String>,
+    /// How many rules were skipped before the hit.
+    pub skipped_total: u32,
+    /// Policy groups along the chain, outermost first.
+    pub policy_groups: Vec<String>,
+    /// Node name, `DIRECT` or `REJECT`.
+    pub final_node: String,
+    /// `Some(true)` when the simulator, given the same input, picks the same
+    /// rule; `None` when it cannot be compared (rules recompiled since, or
+    /// the route did not go through the rule list).
+    pub simulator_agrees: Option<bool>,
+    pub simulator_note: String,
+}
+
 /// Single event type for bindings that prefer a stream over a callback
 /// interface (e.g. an FRB `StreamSink<TelemetryEvent>` adapter in
 /// `bindings/aether-frb`). Carries exactly what [`TelemetrySink`] receives.
@@ -734,6 +791,53 @@ mod control_plane_impl {
         pub geo_dir: Option<std::path::PathBuf>,
         /// Per-code GEO expansions, cleared whenever the databases change.
         pub geo_cache: crate::geo_data::GeoCache,
+        /// Ordered rule lists of the last compiled generations, newest last
+        /// (decision chain: `generation + rule_priority` -> rule text, ADR-0015).
+        pub rule_tables: Arc<StdMutex<std::collections::VecDeque<RuleTable>>>,
+    }
+
+    /// Generations whose rule table stays resolvable after a recompile.
+    pub const RULE_TABLE_HISTORY: usize = 4;
+
+    /// The exact ordered rules compiled into one generation's `rules.arule`.
+    #[derive(Debug, Clone)]
+    pub struct RuleTable {
+        pub generation: u64,
+        pub rules: Arc<Vec<crate::rule_debug::TaggedRule>>,
+    }
+
+    pub fn latest_rule_table(state: &ControlPlaneState) -> Option<RuleTable> {
+        state.rule_tables.lock().ok()?.back().cloned()
+    }
+
+    fn rule_table_for(
+        tables: &StdMutex<std::collections::VecDeque<RuleTable>>,
+        generation: u64,
+    ) -> Option<RuleTable> {
+        tables
+            .lock()
+            .ok()?
+            .iter()
+            .rev()
+            .find(|t| t.generation == generation)
+            .cloned()
+    }
+
+    /// Display text for a data-plane `rule_priority` of `generation`.
+    pub fn rule_label(
+        tables: &StdMutex<std::collections::VecDeque<RuleTable>>,
+        generation: u64,
+        priority: Option<u32>,
+    ) -> String {
+        let Some(p) = priority.filter(|p| *p != aether_rules::format::NO_PRIORITY) else {
+            return "DEFAULT".to_string();
+        };
+        rule_table_for(tables, generation)
+            .and_then(|t| t.rules.get(p as usize).cloned())
+            .map_or_else(
+                || format!("#{p}"),
+                |r| crate::rule_debug::format_source_rule(&r.rule),
+            )
     }
 
     pub fn parse_routing_mode(raw: &str) -> RoutingMode {
@@ -875,6 +979,10 @@ mod control_plane_impl {
     pub fn collect_tagged_rules(
         state: &ControlPlaneState,
     ) -> Result<Vec<crate::rule_debug::TaggedRule>, AetherError> {
+        // The last compiled generation is what the data plane matches.
+        if let Some(rules) = latest_rule_table(state).map(|t| t.rules) {
+            return Ok(rules.as_ref().clone());
+        }
         let mut out = Vec::new();
         if let Some(store) = &state.storage {
             for ov in store.list_user_override_rules().map_err(map_storage_err)? {
@@ -914,6 +1022,401 @@ mod control_plane_impl {
             }
         }
         Ok(out)
+    }
+
+    /// Maps a data-plane summary; the rule priority becomes rule text via the
+    /// rule table of the same generation.
+    pub fn map_ipc_summary(
+        tables: &StdMutex<std::collections::VecDeque<RuleTable>>,
+        generation: u64,
+        c: aether_ipc::IpcConnectionSummary,
+    ) -> ConnectionSummary {
+        ConnectionSummary {
+            conn_id: c.conn_id,
+            started_at_ms: c.started_at_ms,
+            matched_rule: rule_label(tables, generation, c.rule_priority),
+            host: c.host,
+            dst_ip: c.dst_ip,
+            dst_port: c.dst_port,
+            network: if c.is_udp {
+                crate::TransportKind::Udp
+            } else {
+                crate::TransportKind::Tcp
+            },
+            dns_ms: c.dns_ms,
+            handshake_ms: c.handshake_ms,
+            outbound_chain: c.outbound_chain,
+            upload_bytes: c.upload_bytes,
+            download_bytes: c.download_bytes,
+            is_active: c.is_active,
+            error_reason: c.error_reason,
+        }
+    }
+
+    fn ipc_err_for_trace(e: AetherError) -> AetherError {
+        if e.code == ErrorCode::IpcDisconnected {
+            AetherError::new(
+                ErrorCode::IpcDisconnected,
+                "the tunnel is not running, so there is no decision log to read",
+                true,
+            )
+        } else {
+            e
+        }
+    }
+
+    /// Recent connections from the data-plane decision log (also those that
+    /// happened while the UI was not subscribed), oldest first.
+    pub fn list_recent_connections(
+        state: &ControlPlaneState,
+        ipc_endpoint: &str,
+        limit: u16,
+    ) -> Result<Vec<ConnectionSummary>, AetherError> {
+        let resp = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::GetRecentConnections {
+                limit: limit.min(aether_ipc::SNAPSHOT_LIMIT_MAX),
+            },
+        )
+        .map_err(ipc_err_for_trace)?;
+        let aether_ipc::IpcResponse::RecentConnections { traces } = resp else {
+            return Err(AetherError::new(
+                ErrorCode::IpcProtocolMismatch,
+                "unexpected response to GetRecentConnections",
+                false,
+            ));
+        };
+        let out: Vec<ConnectionSummary> = traces
+            .into_iter()
+            .map(|t| map_ipc_summary(&state.rule_tables, t.generation, t.summary))
+            .collect();
+        if let Ok(mut cache) = state.recent_connections.lock() {
+            for c in &out {
+                cache.insert(c.conn_id, c.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Full decision chain of one connection (rule debugger, M4.8 / ADR-0015).
+    pub fn get_connection_trace(
+        state: &ControlPlaneState,
+        ipc_endpoint: &str,
+        conn_id: u64,
+    ) -> Result<crate::ConnectionTrace, AetherError> {
+        let resp = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::GetConnectionTrace { conn_id },
+        )
+        .map_err(ipc_err_for_trace)?;
+        let trace = match resp {
+            aether_ipc::IpcResponse::ConnectionTrace { trace: Some(t) } => *t,
+            aether_ipc::IpcResponse::ConnectionTrace { trace: None } => {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "connection {conn_id} is no longer in the decision log (it keeps the last {} connections)",
+                        aether_engine_decision_log_capacity()
+                    ),
+                    false,
+                ));
+            }
+            _ => {
+                return Err(AetherError::new(
+                    ErrorCode::IpcProtocolMismatch,
+                    "unexpected response to GetConnectionTrace",
+                    false,
+                ));
+            }
+        };
+        Ok(build_connection_trace(state, trace))
+    }
+
+    /// Mirrors `aether_engine::limits::DECISION_LOG_CAPACITY` for messages
+    /// (the control plane does not link the engine).
+    const fn aether_engine_decision_log_capacity() -> usize {
+        256
+    }
+
+    pub fn build_connection_trace(
+        state: &ControlPlaneState,
+        trace: aether_ipc::IpcConnectionTrace,
+    ) -> crate::ConnectionTrace {
+        use crate::{TraceStage, TraceStep};
+        use aether_ipc::{IpcHostSource, IpcRouteKind};
+
+        let generation = trace.generation;
+        let summary = trace.summary.clone();
+        let connection = map_ipc_summary(&state.rule_tables, generation, trace.summary);
+        let table = rule_table_for(&state.rule_tables, generation);
+        let priority = summary
+            .rule_priority
+            .filter(|p| *p != aether_rules::format::NO_PRIORITY);
+        let dst_ip = summary.dst_ip.clone().unwrap_or_default();
+        // The data plane matches a Fake-IP destination with `dst_ip = None`
+        // (ARULE_FORMAT §4.1); only a literal IP destination is a real IP.
+        let dst_is_fake = trace.host_source != IpcHostSource::IpLiteral;
+        let mut steps: Vec<TraceStep> = Vec::new();
+
+        // 1. Host source.
+        let (host_title, host_detail) = match trace.host_source {
+            IpcHostSource::FakeIpReverse => (
+                format!("域名：{}", summary.host),
+                format!(
+                    "应用连接的是 Fake-IP {dst_ip}，反查得到域名 {}",
+                    summary.host
+                ),
+            ),
+            IpcHostSource::IpLiteral => (
+                format!("IP：{dst_ip}"),
+                "应用直接连接 IP 地址，没有域名可用，只有 IP 类规则能命中".to_string(),
+            ),
+            IpcHostSource::ProxyRequest => (
+                format!("域名：{}", summary.host),
+                "本地 HTTP / SOCKS5 代理请求里给出的目标".to_string(),
+            ),
+        };
+        steps.push(TraceStep {
+            stage: TraceStage::HostSource,
+            title: host_title,
+            detail: format!("{host_detail}；端口 {}", summary.dst_port),
+            elapsed_ms: None,
+        });
+
+        // 2. Paths that decide before the rule list.
+        let override_note = match trace.route_kind {
+            IpcRouteKind::Rules => None,
+            IpcRouteKind::Tailscale => Some((
+                "Tailscale 路由优先",
+                "目标属于 Tailscale 网段、子网路由或 *.ts.net，跳过规则列表",
+            )),
+            IpcRouteKind::ProxyServerBypass => Some((
+                "代理服务器本身，强制直连",
+                "目标是某个节点的服务器地址，为防止回环直接连接，跳过规则列表",
+            )),
+            IpcRouteKind::NoProfile => Some((
+                "尚未加载配置，直连",
+                "数据面还没有可用的规则代际，所有连接直连",
+            )),
+        };
+        if let Some((title, detail)) = override_note {
+            steps.push(TraceStep {
+                stage: TraceStage::RouteOverride,
+                title: title.to_string(),
+                detail: detail.to_string(),
+                elapsed_ms: None,
+            });
+        }
+
+        // 3. DNS.
+        if trace.route_kind == IpcRouteKind::Rules {
+            match &trace.resolve {
+                Some(r) => {
+                    let candidate =
+                        rule_label(&state.rule_tables, generation, r.candidate_priority);
+                    let (title, detail) = match (&r.resolved_ip, &r.error) {
+                        (Some(ip), _) => (
+                            format!("为 IP 规则解析：{ip}"),
+                            format!(
+                                "域名规则都没命中、后面还有需要解析的 IP 规则，拨号时解析 {}；解析前的候选是 {candidate}",
+                                summary.host
+                            ),
+                        ),
+                        (None, err) => (
+                            "为 IP 规则解析失败".to_string(),
+                            format!(
+                                "{}；沿用解析前的候选 {candidate}",
+                                err.clone().unwrap_or_else(|| "没有得到地址".to_string())
+                            ),
+                        ),
+                    };
+                    steps.push(TraceStep {
+                        stage: TraceStage::Dns,
+                        title,
+                        detail,
+                        elapsed_ms: Some(r.resolve_ms),
+                    });
+                }
+                None => {
+                    let detail = match trace.host_source {
+                        IpcHostSource::FakeIpReverse => {
+                            "按域名匹配即可决定，不需要真实解析（Fake-IP 模式）"
+                        }
+                        IpcHostSource::IpLiteral => "目标已经是 IP，不需要解析",
+                        IpcHostSource::ProxyRequest => "按域名匹配即可决定，不需要解析",
+                    };
+                    steps.push(TraceStep {
+                        stage: TraceStage::Dns,
+                        title: "未解析".to_string(),
+                        detail: detail.to_string(),
+                        elapsed_ms: None,
+                    });
+                }
+            }
+        }
+
+        // 4. Rule.
+        let mut matched_rule = String::new();
+        let mut matched_source = String::new();
+        let mut skipped_rules = Vec::new();
+        let mut skipped_total = 0u32;
+        if trace.route_kind == IpcRouteKind::Rules {
+            match (priority, &table) {
+                (Some(p), Some(t)) => {
+                    if let Some(hit) = t.rules.get(p as usize) {
+                        matched_rule = crate::rule_debug::format_source_rule(&hit.rule);
+                        matched_source = hit.source.to_string();
+                    } else {
+                        matched_rule = format!("#{p}");
+                    }
+                    skipped_total = p;
+                    skipped_rules = t
+                        .rules
+                        .iter()
+                        .take(p as usize)
+                        .enumerate()
+                        .take(50)
+                        .map(|(i, r)| {
+                            format!(
+                                "#{} [{}] {}",
+                                i + 1,
+                                r.source,
+                                crate::rule_debug::format_source_rule(&r.rule)
+                            )
+                        })
+                        .collect();
+                }
+                (Some(p), None) => {
+                    matched_rule = format!("#{p}");
+                    matched_source = "规则表已过期（之后重新编译过）".to_string();
+                    skipped_total = p;
+                }
+                (None, t) => {
+                    matched_rule = "没有规则命中，走默认动作".to_string();
+                    matched_source = "引擎默认".to_string();
+                    if let Some(t) = t {
+                        skipped_total = u32::try_from(t.rules.len()).unwrap_or(u32::MAX);
+                    }
+                }
+            }
+            let title = match priority {
+                Some(p) => format!("命中第 {} 条：{matched_rule}", p + 1),
+                None => matched_rule.clone(),
+            };
+            steps.push(TraceStep {
+                stage: TraceStage::Rule,
+                title,
+                detail: format!("来源：{matched_source}；之前跳过 {skipped_total} 条"),
+                elapsed_ms: None,
+            });
+        }
+
+        // 5. Policy groups and node.
+        let chain = summary.outbound_chain.clone();
+        let final_node = chain
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "DIRECT".to_string());
+        let policy_groups: Vec<String> = chain
+            .iter()
+            .take(chain.len().saturating_sub(1))
+            .filter(|c| !c.starts_with("fallback:"))
+            .cloned()
+            .collect();
+        if !policy_groups.is_empty() {
+            steps.push(TraceStep {
+                stage: TraceStage::PolicyGroup,
+                title: format!("策略组：{}", policy_groups.join(" → ")),
+                detail: "按策略组当前的选择（手动 / 测速 / 故障转移）选出节点".to_string(),
+                elapsed_ms: None,
+            });
+        }
+        let node_detail = if trace.fallback_used {
+            "首选节点连接失败，已自动切换到备用节点".to_string()
+        } else if final_node == "REJECT" {
+            "规则要求拦截，连接被关闭".to_string()
+        } else {
+            "建立到目标的连接（含代理握手）".to_string()
+        };
+        steps.push(TraceStep {
+            stage: TraceStage::Node,
+            title: format!("出口：{}", final_node.trim_start_matches("fallback:")),
+            detail: node_detail,
+            elapsed_ms: (final_node != "REJECT").then_some(summary.handshake_ms),
+        });
+
+        // 6. Outcome.
+        let outcome = match (&summary.error_reason, summary.is_active) {
+            (Some(e), _) => format!("失败：{e}"),
+            (None, true) => "进行中".to_string(),
+            (None, false) => "已结束".to_string(),
+        };
+        steps.push(TraceStep {
+            stage: TraceStage::Outcome,
+            title: outcome,
+            detail: format!(
+                "上传 {} B，下载 {} B",
+                summary.upload_bytes, summary.download_bytes
+            ),
+            elapsed_ms: None,
+        });
+
+        // 7. Same input through the simulator.
+        let latest_gen = latest_rule_table(state).map(|t| t.generation);
+        let (simulator_agrees, simulator_note) = if trace.route_kind != IpcRouteKind::Rules {
+            (None, "这条连接没有经过规则列表，无需对比".to_string())
+        } else if latest_gen != Some(generation) {
+            (
+                None,
+                "规则在这条连接之后重新编译过，模拟器用的是新规则，无法对比".to_string(),
+            )
+        } else {
+            let sim_ip = trace
+                .resolve
+                .as_ref()
+                .and_then(|r| r.resolved_ip.clone())
+                .or_else(|| (!dst_is_fake).then(|| dst_ip.clone()))
+                .filter(|ip| !ip.is_empty());
+            let sim_host = match trace.host_source {
+                IpcHostSource::IpLiteral => String::new(),
+                _ => summary.host.clone(),
+            };
+            let input = if sim_host.is_empty() {
+                sim_ip.clone().unwrap_or_default()
+            } else {
+                sim_host
+            };
+            match simulate_rule(state, &input, sim_ip.as_deref(), Some(summary.dst_port)) {
+                Ok(rep) => {
+                    let agrees = rep.matched_index == priority;
+                    let note = if agrees {
+                        "模拟器用同样的输入得到同一条规则".to_string()
+                    } else {
+                        format!(
+                            "模拟器命中 {}（{}），与真实连接不同",
+                            rep.matched_rule, rep.matched_source
+                        )
+                    };
+                    (Some(agrees), note)
+                }
+                Err(e) => (None, format!("模拟器无法运行：{}", e.message)),
+            }
+        };
+
+        crate::ConnectionTrace {
+            connection,
+            generation,
+            steps,
+            matched_rule,
+            matched_source,
+            matched_index: priority,
+            skipped_rules,
+            skipped_total,
+            policy_groups,
+            final_node,
+            simulator_agrees,
+            simulator_note,
+        }
     }
 
     pub fn simulate_rule(
@@ -1950,48 +2453,81 @@ mod control_plane_impl {
         let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
 
         let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
-        let source_rules: Vec<SourceRule> = match state.routing_mode {
-            RoutingMode::Direct => vec![SourceRule::Final {
-                target: "DIRECT".to_string(),
-            }],
+        // One ordered, source-tagged list: compiled into `rules.arule` here and
+        // kept as this generation's rule table, so the simulator, the audit and
+        // the decision chain all see exactly what the data plane matches
+        // (M4.8, ADR-0015). Priority in the data plane = index in this list.
+        let tag =
+            |source: &'static str, rule: SourceRule| crate::rule_debug::TaggedRule { source, rule };
+        let tagged_rules: Vec<crate::rule_debug::TaggedRule> = match state.routing_mode {
+            RoutingMode::Direct => vec![tag(
+                "直连模式",
+                SourceRule::Final {
+                    target: "DIRECT".to_string(),
+                },
+            )],
             RoutingMode::Global => {
                 let global_target = groups
                     .first()
                     .cloned()
                     .unwrap_or_else(|| "DIRECT".to_string());
-                vec![SourceRule::Final {
-                    target: global_target,
-                }]
+                vec![tag(
+                    "全局模式",
+                    SourceRule::Final {
+                        target: global_target,
+                    },
+                )]
             }
             RoutingMode::Rule => {
                 // Prepend per-domain pinned node rules, user override rules & enabled modules
                 // ahead of active `.conf` rules and subscription rules (SPEC §5.2 & §5.8).
-                let mut rules = pin_rules;
+                let mut rules: Vec<crate::rule_debug::TaggedRule> =
+                    pin_rules.into_iter().map(|r| tag("固定节点", r)).collect();
                 if let Some(store) = &state.storage {
                     let overrides = store.list_user_override_rules().map_err(map_storage_err)?;
                     for ov in overrides {
                         if let Some(sr) = user_override_to_source_rule(&ov) {
-                            rules.push(sr);
+                            rules.push(tag("用户规则", sr));
                         }
                     }
-                    rules.extend(collect_enabled_module_rules(store)?);
+                    rules.extend(
+                        collect_enabled_module_rules(store)?
+                            .into_iter()
+                            .map(|r| tag("模块", r)),
+                    );
                 }
                 if let Some(cfg_id) = state.active_config_id.as_deref()
                     && cfg_id != profile_id
                     && let Some(cfg_profile) = state.profiles.get(cfg_id)
                 {
-                    rules.extend(cfg_profile.rules.iter().map(ir_rule_to_source));
+                    rules.extend(
+                        cfg_profile
+                            .rules
+                            .iter()
+                            .map(|r| tag("配置文件", ir_rule_to_source(r))),
+                    );
                 }
-                rules.extend(profile.rules.iter().map(ir_rule_to_source));
-                let has_final = rules.iter().any(|r| matches!(r, SourceRule::Final { .. }));
+                rules.extend(
+                    profile
+                        .rules
+                        .iter()
+                        .map(|r| tag("订阅规则", ir_rule_to_source(r))),
+                );
+                let has_final = rules
+                    .iter()
+                    .any(|r| matches!(r.rule, SourceRule::Final { .. }));
                 if !has_final && let Some(default_group) = groups.first() {
-                    rules.push(SourceRule::Final {
-                        target: default_group.clone(),
-                    });
+                    rules.push(tag(
+                        "自动补全",
+                        SourceRule::Final {
+                            target: default_group.clone(),
+                        },
+                    ));
                 }
                 rules
             }
         };
+        let source_rules: Vec<SourceRule> = tagged_rules.iter().map(|t| t.rule.clone()).collect();
 
         // Hydrate any cached `RULE-SET` entries from SQLite for URLs/names referenced by rules.
         if let Some(store) = &state.storage {
@@ -2038,6 +2574,15 @@ mod control_plane_impl {
         )?;
 
         state.next_generation = generation;
+        if let Ok(mut tables) = state.rule_tables.lock() {
+            tables.push_back(RuleTable {
+                generation,
+                rules: Arc::new(tagged_rules),
+            });
+            while tables.len() > RULE_TABLE_HISTORY {
+                let _ = tables.pop_front();
+            }
+        }
         if orig_has_nodes || state.active_profile_id.is_none() {
             state.active_profile_id = Some(profile_id.to_string());
         }
@@ -2127,6 +2672,7 @@ mod control_plane_impl {
         let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let ep = ipc_endpoint.to_string();
         let recent_conns = Arc::clone(&state.recent_connections);
+        let rule_tables = Arc::clone(&state.rule_tables);
 
         std::thread::Builder::new()
             .name(format!("aether-ipc-sub-{token}"))
@@ -2196,31 +2742,10 @@ mod control_plane_impl {
                                             active_group_score,
                                         });
                                     }
-                                    Some(aether_ipc::IpcEvent::ConnectionBatch { events, .. }) => {
+                                    Some(aether_ipc::IpcEvent::ConnectionBatch { generation, events }) => {
                                         let mapped = events
                                             .into_iter()
-                                            .map(|c| super::ConnectionSummary {
-                                                conn_id: c.conn_id,
-                                                started_at_ms: c.started_at_ms,
-                                                host: c.host,
-                                                dst_ip: c.dst_ip,
-                                                dst_port: c.dst_port,
-                                                network: if c.is_udp {
-                                                    super::TransportKind::Udp
-                                                } else {
-                                                    super::TransportKind::Tcp
-                                                },
-                                                dns_ms: c.dns_ms,
-                                                handshake_ms: c.handshake_ms,
-                                                matched_rule: c
-                                                    .rule_priority
-                                                    .map_or_else(|| "DEFAULT".to_string(), |p| format!("#{p}")),
-                                                outbound_chain: c.outbound_chain,
-                                                upload_bytes: c.upload_bytes,
-                                                download_bytes: c.download_bytes,
-                                                is_active: c.is_active,
-                                                error_reason: c.error_reason,
-                                            })
+                                            .map(|c| map_ipc_summary(&rule_tables, generation, c))
                                             .collect::<Vec<_>>();
                                         if let Ok(mut cache) = recent_conns.lock() {
                                             if cache.len() > 500 {
@@ -5838,6 +6363,36 @@ impl ControlPlaneFacade {
         control_plane_impl::simulate_rule(&guard, &url_or_domain, ip.as_deref(), port)
     }
 
+    /// Full decision chain of one connection from the data-plane decision log:
+    /// host source, DNS, the matched rule (with the rules skipped before it),
+    /// policy groups, node, timings, and whether the simulator agrees (M4.8).
+    pub fn get_connection_trace(&self, conn_id: u64) -> Result<ConnectionTrace, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_connection_trace(&guard, &self.ipc_endpoint, conn_id)
+    }
+
+    /// Recent connections from the data-plane decision log, oldest first,
+    /// including those made while the app was not showing the connection list.
+    pub fn list_recent_connections(
+        &self,
+        limit: u16,
+    ) -> Result<Vec<ConnectionSummary>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_recent_connections(&guard, &self.ipc_endpoint, limit)
+    }
+
     /// Audits all active rules for duplicates, shadowed/unreachable rules, and unknown targets.
     pub fn audit_rules(&self) -> Result<RuleAuditReport, AetherError> {
         let guard = self.state.lock().map_err(|_| {
@@ -6177,6 +6732,18 @@ mod data_plane_impl {
                     IpcRequest::TriggerProbe { .. }
                     | IpcRequest::SubscribeTelemetry { .. }
                     | IpcRequest::UnsubscribeTelemetry => Ok(IpcResponse::Ack),
+                    IpcRequest::GetConnectionTrace { conn_id } => {
+                        Ok(IpcResponse::ConnectionTrace {
+                            trace: aether_engine::DecisionLog::global()
+                                .get(conn_id)
+                                .map(Box::new),
+                        })
+                    }
+                    IpcRequest::GetRecentConnections { limit } => {
+                        Ok(IpcResponse::RecentConnections {
+                            traces: aether_engine::DecisionLog::global().recent(limit),
+                        })
+                    }
                     IpcRequest::GetHealthSnapshot => {
                         let Some(loaded) = self.generations.current() else {
                             return Ok(IpcResponse::HealthSnapshot { nodes: Vec::new() });

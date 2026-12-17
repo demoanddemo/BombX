@@ -15,12 +15,13 @@ use crate::{
     AetherError, ErrorCode, RoutingMode, RuleAuditIssue, RuleAuditReport, RuleSimulationReport,
 };
 
+#[derive(Debug, Clone)]
 pub struct TaggedRule {
     pub source: &'static str,
     pub rule: SourceRule,
 }
 
-fn format_source_rule(rule: &SourceRule) -> String {
+pub fn format_source_rule(rule: &SourceRule) -> String {
     match rule {
         SourceRule::DomainExact { domain, target } => format!("DOMAIN,{domain},{target}"),
         SourceRule::DomainSuffix { suffix, target } => format!("DOMAIN-SUFFIX,{suffix},{target}"),

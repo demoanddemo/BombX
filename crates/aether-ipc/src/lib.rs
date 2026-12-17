@@ -20,8 +20,9 @@ pub use codec::{
     write_frame,
 };
 pub use protocol::{
-    ClientFrame, IpcConnectionSummary, IpcErrorCode, IpcEvent, IpcRequest, IpcResponse,
-    NodeHealthSnapshot, PressureLevel, ServerFrame,
+    ClientFrame, IpcConnectionSummary, IpcConnectionTrace, IpcErrorCode, IpcEvent, IpcHostSource,
+    IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, NodeHealthSnapshot, PressureLevel,
+    ServerFrame,
 };
 
 /// Wire protocol version carried in byte 4 of every frame.

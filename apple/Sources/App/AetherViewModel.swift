@@ -41,6 +41,8 @@ final class AetherViewModel: ObservableObject {
     @Published var wifiUploadUrl: String? = nil
     @Published var probeMethod: String = "tcp"
     @Published var recentConnections: [ConnectionSummary] = []
+    @Published var connectionTrace: ConnectionTrace?
+    @Published var connectionTraceError: String?
     @Published var latestTick: TrafficTick? = nil
     @Published var downloadHistory: [UInt64] = []
     @Published var memoryWarning: String? = nil
@@ -513,6 +515,33 @@ final class AetherViewModel: ObservableObject {
             refreshViews()
         } catch {
             self.lastError = describeError(error)
+        }
+    }
+
+    /// Decision chain of one connection (rule debugger, M4.8). The facade asks
+    /// the tunnel over IPC (up to 2 s), so it runs off the main thread.
+    func loadConnectionTrace(connId: UInt64) {
+        guard let facade else { return }
+        self.connectionTrace = nil
+        self.connectionTraceError = nil
+        Task.detached {
+            do {
+                let trace = try facade.getConnectionTrace(connId: connId)
+                await MainActor.run { self.connectionTrace = trace }
+            } catch {
+                let message = describeError(error)
+                await MainActor.run { self.connectionTraceError = message }
+            }
+        }
+    }
+
+    /// Pulls the tunnel's decision log so connections made while this screen
+    /// was closed show up too.
+    func refreshConnectionsFromDecisionLog() {
+        guard let facade else { return }
+        Task.detached {
+            guard let list = try? facade.listRecentConnections(limit: 200) else { return }
+            await MainActor.run { self.receiveConnections(list) }
         }
     }
 

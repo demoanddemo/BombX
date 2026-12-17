@@ -145,6 +145,7 @@ pub struct ResolveThenRouteOutbound {
     resolver: RuleResolver,
     meta: ConnMeta,
     detail: Mutex<Option<(Vec<String>, Option<u32>)>>,
+    trace: Mutex<Option<(aether_ipc::IpcResolveTrace, bool)>>,
 }
 
 impl ResolveThenRouteOutbound {
@@ -164,6 +165,7 @@ impl ResolveThenRouteOutbound {
             resolver,
             meta: ConnMeta::default(),
             detail: Mutex::new(None),
+            trace: Mutex::new(None),
         }
     }
 
@@ -176,7 +178,22 @@ impl ResolveThenRouteOutbound {
     }
 
     async fn finalize(&self) -> Result<(MatchHit, RoutedOutbound), EngineError> {
+        let started = std::time::Instant::now();
         let resolved = (self.resolver)(self.host.clone()).await;
+        if let Ok(mut guard) = self.trace.lock() {
+            *guard = Some((
+                aether_ipc::IpcResolveTrace {
+                    candidate_priority: (self.best.priority != aether_rules::format::NO_PRIORITY)
+                        .then_some(self.best.priority),
+                    resolved_ip: resolved.map(|ip| ip.to_string()),
+                    resolve_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+                    error: resolved
+                        .is_none()
+                        .then(|| "no address (timeout or resolver error)".to_string()),
+                },
+                false,
+            ));
+        }
         // Same input the first stage saw (host, no IP: Fake-IP / domain flows).
         let input = self.meta.input(Some(&self.host), None);
         let hit = self
@@ -203,6 +220,11 @@ impl ResolveThenRouteOutbound {
         if let Ok(mut guard) = self.detail.lock() {
             *guard = Some((chain, Some(priority)));
         }
+        if let Ok(mut guard) = self.trace.lock()
+            && let Some((_, fallback_used)) = guard.as_mut()
+        {
+            *fallback_used = true;
+        }
     }
 }
 
@@ -214,6 +236,10 @@ impl Outbound for ResolveThenRouteOutbound {
 
     fn route_detail(&self) -> Option<(Vec<String>, Option<u32>)> {
         self.detail.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn resolve_trace(&self) -> Option<(aether_ipc::IpcResolveTrace, bool)> {
+        self.trace.lock().ok().and_then(|g| g.clone())
     }
 
     async fn dial_tcp(

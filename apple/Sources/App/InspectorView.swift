@@ -45,8 +45,10 @@ struct InspectorView: View {
             }
             .searchable(text: $searchText, prompt: "Filter host or rule")
             .navigationTitle("Inspector")
+            .refreshable { vm.refreshConnectionsFromDecisionLog() }
+            .onAppear { vm.refreshConnectionsFromDecisionLog() }
             .sheet(item: $selectedConnection) { conn in
-                ConnectionRuleSheet(conn: conn, groups: vm.groups) { kind, action in
+                ConnectionRuleSheet(vm: vm, conn: conn, groups: vm.groups) { kind, action in
                     vm.createRuleFromConnection(connId: conn.connId, matchKind: kind, action: action)
                     selectedConnection = nil
                 }
@@ -60,6 +62,7 @@ extension ConnectionSummary: Identifiable {
 }
 
 private struct ConnectionRuleSheet: View {
+    @ObservedObject var vm: AetherViewModel
     let conn: ConnectionSummary
     let groups: [GroupView]
     let onCreate: (RuleMatchKind, RuleAction) -> Void
@@ -70,6 +73,8 @@ private struct ConnectionRuleSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                ConnectionTraceSections(vm: vm, connId: conn.connId)
+
                 Section("Connection Timing Breakdown") {
                     LabeledContent("Host", value: conn.host)
                     LabeledContent("Destination IP", value: conn.dstIp ?? "—")

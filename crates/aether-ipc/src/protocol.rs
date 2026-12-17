@@ -35,6 +35,14 @@ pub enum IpcRequest {
     },
     UnsubscribeTelemetry,
     GetHealthSnapshot,
+    /// Decision trace of one connection from the data-plane decision log (ADR-0015).
+    GetConnectionTrace {
+        conn_id: u64,
+    },
+    /// Most recent decision-log entries, oldest first; `limit` MUST be <= `SNAPSHOT_LIMIT_MAX`.
+    GetRecentConnections {
+        limit: u16,
+    },
 }
 
 /// Frame sent from the data plane to the control plane.
@@ -58,10 +66,23 @@ pub enum ServerFrame {
 /// Responses to a [`ClientFrame::Request`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpcResponse {
-    Pong { seq: u64 },
+    Pong {
+        seq: u64,
+    },
     Ack,
-    ReloadDone { generation: u64 },
-    HealthSnapshot { nodes: Vec<NodeHealthSnapshot> },
+    ReloadDone {
+        generation: u64,
+    },
+    HealthSnapshot {
+        nodes: Vec<NodeHealthSnapshot>,
+    },
+    /// `None` when the connection already left the decision log.
+    ConnectionTrace {
+        trace: Option<Box<IpcConnectionTrace>>,
+    },
+    RecentConnections {
+        traces: Vec<IpcConnectionTrace>,
+    },
 }
 
 /// Aggregated, droppable telemetry pushed from the data plane (IPC_PROTOCOL §4).
@@ -134,4 +155,51 @@ pub struct IpcConnectionSummary {
     pub download_bytes: u64,
     pub is_active: bool,
     pub error_reason: Option<String>,
+}
+
+/// Where the host used for rule matching came from (ADR-0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IpcHostSource {
+    /// Reverse-mapped from a Fake-IP answer.
+    FakeIpReverse,
+    /// The app connected to a literal IP; no host was known.
+    IpLiteral,
+    /// Named by the client of the local HTTP / SOCKS5 inbound.
+    ProxyRequest,
+}
+
+/// Which path decided the route, before or instead of the rule list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IpcRouteKind {
+    /// Ordered rules in `rules.arule`.
+    Rules,
+    /// Tailscale routes / MagicDNS take precedence over rules (ADR-0011).
+    Tailscale,
+    /// The destination is a proxy server itself (loop guard): always DIRECT.
+    ProxyServerBypass,
+    /// No generation loaded yet: DIRECT.
+    NoProfile,
+}
+
+/// DNS resolve done at dial time because an IP rule could still win (ARULE_FORMAT §4.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcResolveTrace {
+    /// Best hit known before resolving (`None` = default action).
+    pub candidate_priority: Option<u32>,
+    pub resolved_ip: Option<String>,
+    pub resolve_ms: u32,
+    /// Redacted resolver error, if resolving failed.
+    pub error: Option<String>,
+}
+
+/// One decision-log entry: the connection summary plus how it was decided.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcConnectionTrace {
+    pub generation: u64,
+    pub summary: IpcConnectionSummary,
+    pub host_source: IpcHostSource,
+    pub route_kind: IpcRouteKind,
+    pub resolve: Option<IpcResolveTrace>,
+    /// The primary outbound failed and a fallback node carried the connection.
+    pub fallback_used: bool,
 }

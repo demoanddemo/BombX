@@ -11,3 +11,5 @@
 | 0002 | 运行产物按代际目录原子发布 | Proposed |
 | 0003 | 按角色分包构建绑定产物，按角色选择 panic 策略 | Proposed |
 | 0004 | 新增 `aether-runtime` crate 存放 `runtime.bin` schema | Proposed |
+| 0014 | REALITY 客户端发送 X25519MLKEM768 混合密钥 | Accepted |
+| 0015 | 决策链：数据面决策日志与 IPC 追加请求 | Proposed |

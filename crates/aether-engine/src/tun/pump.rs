@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aether_ipc::server::TelemetryHub;
-use aether_ipc::{IpcConnectionSummary, IpcEvent};
+use aether_ipc::{IpcConnectionSummary, IpcEvent, IpcHostSource, IpcRouteKind};
+
+use crate::trace::DecisionLog;
 use aether_rules::{Action, MatchDecision, MatchHit, Network};
 use aether_runtime::{BuiltInTarget, GroupMember, RuntimeDnsConfig};
 use smoltcp::iface::SocketHandle;
@@ -77,6 +79,18 @@ enum RouteDecision {
         chain: Vec<String>,
         rule_priority: Option<u32>,
     },
+}
+
+/// Records a connection update in the decision log (always) and publishes it
+/// to telemetry subscribers (only when someone listens).
+fn emit_conn(hub: &TelemetryHub, generation: u64, summary: IpcConnectionSummary) {
+    DecisionLog::global().update(&summary);
+    if hub.subscriber_count() > 0 {
+        hub.publish(IpcEvent::ConnectionBatch {
+            generation,
+            events: vec![summary],
+        });
+    }
 }
 
 fn now_epoch_ms() -> u64 {
@@ -213,7 +227,7 @@ fn decide_route(
     host: Option<&str>,
     dst_ip: IpAddr,
     meta: ConnMeta,
-) -> (u64, RouteDecision) {
+) -> (u64, RouteDecision, IpcRouteKind) {
     // Native Tailscale / Headscale routing (100.64.0.0/10, advertised subnets like
     // 192.168.x.0/24, *.ts.net MagicDNS, or configured Exit Node) takes precedence
     // over normal proxy rules so home soft routers & tailnet peers always work alongside
@@ -231,6 +245,7 @@ fn decide_route(
                 chain: vec!["Tailscale".to_string()],
                 rule_priority: None,
             },
+            IpcRouteKind::Tailscale,
         );
     }
 
@@ -243,6 +258,7 @@ fn decide_route(
                 chain: vec!["DIRECT".to_string()],
                 rule_priority: None,
             },
+            IpcRouteKind::NoProfile,
         );
     };
 
@@ -261,6 +277,7 @@ fn decide_route(
                 chain: vec!["DIRECT".to_string()],
                 rule_priority: None,
             },
+            IpcRouteKind::ProxyServerBypass,
         );
     }
 
@@ -278,6 +295,7 @@ fn decide_route(
                 return (
                     loaded.generation,
                     route_from_hit(&loaded, selections, registry_cache, best),
+                    IpcRouteKind::Rules,
                 );
             };
             let reg = resolve_registry(&loaded, registry_cache);
@@ -301,12 +319,14 @@ fn decide_route(
                     chain: vec!["RULE-RESOLVE".to_string()],
                     rule_priority: None,
                 },
+                IpcRouteKind::Rules,
             );
         }
     };
     (
         loaded.generation,
         route_from_hit(&loaded, selections, registry_cache, hit),
+        IpcRouteKind::Rules,
     )
 }
 
@@ -414,7 +434,6 @@ pub async fn run_tun_pump_with_tailscale(
     let total_down = Arc::new(AtomicU64::new(0));
     let mut prev_up: u64 = 0;
     let mut prev_down: u64 = 0;
-    let mut next_conn_id: u64 = 1;
 
     let start_instant = Instant::now();
     let mut poll_tick = tokio::time::interval(TCP_POLL_INTERVAL);
@@ -537,7 +556,7 @@ pub async fn run_tun_pump_with_tailscale(
                             Some(d) => TargetAddr::Domain(d, flow.dst.port()),
                             None => TargetAddr::Ip(flow.dst),
                         };
-                        let (gen_id, route) = decide_route(
+                        let (gen_id, route, route_kind) = decide_route(
                             &generations,
                             &selections,
                             &mut registry_cache,
@@ -547,19 +566,50 @@ pub async fn run_tun_pump_with_tailscale(
                             ConnMeta::new(flow.dst.port(), Network::Tcp),
                         );
 
-                        let conn_id = next_conn_id;
-                        next_conn_id = next_conn_id.saturating_add(1);
+                        let conn_id = DecisionLog::global().next_conn_id();
                         let started_at_ms = now_epoch_ms();
+                        {
+                            let (initial_chain, initial_priority) = match &route {
+                                RouteDecision::Reject { rule_priority } => {
+                                    (vec!["REJECT".to_string()], *rule_priority)
+                                }
+                                RouteDecision::Outbound { chain, rule_priority, .. } => {
+                                    (chain.clone(), *rule_priority)
+                                }
+                            };
+                            DecisionLog::global().begin(
+                                gen_id,
+                                IpcConnectionSummary {
+                                    conn_id,
+                                    started_at_ms,
+                                    host: host_display.clone(),
+                                    dst_ip: Some(flow.dst.ip().to_string()),
+                                    dst_port: flow.dst.port(),
+                                    is_udp: false,
+                                    dns_ms: 0,
+                                    handshake_ms: 0,
+                                    rule_priority: initial_priority,
+                                    outbound_chain: initial_chain,
+                                    upload_bytes: 0,
+                                    download_bytes: 0,
+                                    is_active: true,
+                                    error_reason: None,
+                                },
+                                if domain.is_some() {
+                                    IpcHostSource::FakeIpReverse
+                                } else {
+                                    IpcHostSource::IpLiteral
+                                },
+                                route_kind,
+                            );
+                        }
 
                         match route {
                             RouteDecision::Reject { rule_priority } => {
                                 if let Ok(mut stack) = tcp_stack.lock() {
                                     stack.close_tcp(flow.handle);
                                 }
-                                if telemetry_hub.subscriber_count() > 0 {
-                                    telemetry_hub.publish(IpcEvent::ConnectionBatch {
-                                        generation: gen_id,
-                                        events: vec![IpcConnectionSummary {
+                                emit_conn(&telemetry_hub, gen_id, IpcConnectionSummary {
                                             conn_id,
                                             started_at_ms,
                                             host: host_display,
@@ -574,9 +624,7 @@ pub async fn run_tun_pump_with_tailscale(
                                             download_bytes: 0,
                                             is_active: false,
                                             error_reason: Some("rejected by rule".to_string()),
-                                        }],
-                                    });
-                                }
+                                        });
                             }
                             RouteDecision::Outbound {
                                 outbound,
@@ -630,6 +678,7 @@ pub async fn run_tun_pump_with_tailscale(
                                         if matches!(fb_res, Ok(Ok(_))) {
                                             chain.push(fb_label);
                                             dial_res = fb_res;
+                                            DecisionLog::global().set_fallback_used(conn_id);
                                         }
                                     }
                                     let handshake_ms = u32::try_from(dial_start.elapsed().as_millis())
@@ -638,14 +687,17 @@ pub async fn run_tun_pump_with_tailscale(
                                         chain = final_chain;
                                         rule_priority = final_priority;
                                     }
+                                    if let Some((resolve, fallback_used)) = outbound.resolve_trace() {
+                                        DecisionLog::global().set_resolve(conn_id, resolve);
+                                        if fallback_used {
+                                            DecisionLog::global().set_fallback_used(conn_id);
+                                        }
+                                    }
 
                                     let mut stream = match dial_res {
                                         Ok(Ok(s)) => s,
                                         Ok(Err(e)) => {
-                                            if hub_clone.subscriber_count() > 0 {
-                                                hub_clone.publish(IpcEvent::ConnectionBatch {
-                                                    generation: gen_id,
-                                                    events: vec![IpcConnectionSummary {
+                                            emit_conn(&hub_clone, gen_id, IpcConnectionSummary {
                                                         conn_id,
                                                         started_at_ms,
                                                         host: host_display,
@@ -660,16 +712,11 @@ pub async fn run_tun_pump_with_tailscale(
                                                         download_bytes: 0,
                                                         is_active: false,
                                                         error_reason: Some(e.to_string()),
-                                                    }],
-                                                });
-                                            }
+                                                    });
                                             return;
                                         }
                                         Err(_) => {
-                                            if hub_clone.subscriber_count() > 0 {
-                                                hub_clone.publish(IpcEvent::ConnectionBatch {
-                                                    generation: gen_id,
-                                                    events: vec![IpcConnectionSummary {
+                                            emit_conn(&hub_clone, gen_id, IpcConnectionSummary {
                                                         conn_id,
                                                         started_at_ms,
                                                         host: host_display,
@@ -684,17 +731,12 @@ pub async fn run_tun_pump_with_tailscale(
                                                         download_bytes: 0,
                                                         is_active: false,
                                                         error_reason: Some("dial timed out".to_string()),
-                                                    }],
-                                                });
-                                            }
+                                                    });
                                             return;
                                         }
                                     };
 
-                                    if hub_clone.subscriber_count() > 0 {
-                                        hub_clone.publish(IpcEvent::ConnectionBatch {
-                                            generation: gen_id,
-                                            events: vec![IpcConnectionSummary {
+                                    emit_conn(&hub_clone, gen_id, IpcConnectionSummary {
                                                 conn_id,
                                                 started_at_ms,
                                                 host: host_display.clone(),
@@ -709,9 +751,7 @@ pub async fn run_tun_pump_with_tailscale(
                                                 download_bytes: 0,
                                                 is_active: true,
                                                 error_reason: None,
-                                            }],
-                                        });
-                                    }
+                                            });
 
                                     let mut read_buf = vec![0u8; 8 * 1024];
                                     let mut local_eof = false;
@@ -762,10 +802,7 @@ pub async fn run_tun_pump_with_tailscale(
                                         }
                                     }
 
-                                    if hub_clone.subscriber_count() > 0 {
-                                        hub_clone.publish(IpcEvent::ConnectionBatch {
-                                            generation: gen_id,
-                                            events: vec![IpcConnectionSummary {
+                                    emit_conn(&hub_clone, gen_id, IpcConnectionSummary {
                                                 conn_id,
                                                 started_at_ms,
                                                 host: host_display,
@@ -780,9 +817,7 @@ pub async fn run_tun_pump_with_tailscale(
                                                 download_bytes: conn_down.load(Ordering::Relaxed),
                                                 is_active: false,
                                                 error_reason: None,
-                                            }],
-                                        });
-                                    }
+                                            });
                                 });
                             }
                         }
@@ -808,7 +843,7 @@ pub async fn run_tun_pump_with_tailscale(
                         Some(d) => TargetAddr::Domain(d, dst_sa.port()),
                         None => TargetAddr::Ip(dst_sa),
                     };
-                    let (_, route) = decide_route(
+                    let (_, route, _) = decide_route(
                         &generations,
                         &selections,
                         &mut registry_cache,
