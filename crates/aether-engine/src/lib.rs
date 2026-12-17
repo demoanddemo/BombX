@@ -8,6 +8,7 @@ pub mod anytls;
 pub mod dns;
 pub mod error;
 pub mod generation;
+pub mod http;
 pub mod hysteria2;
 pub mod inbound;
 pub mod logfile;
@@ -214,4 +215,32 @@ pub mod limits {
     pub const MITM_CLIENT_HELLO_MAX: usize = 64 * 1024;
     /// Buffer of the in-memory pipe between the tunnel and a MITM session.
     pub const MITM_PIPE_BUFFER: usize = TCP_BUFFER_DEFAULT;
+
+    // HTTP/1.1 engine (M4.15 T5, ADR-0022).
+    /// Largest request / response head.
+    pub const HTTP_HEAD_MAX: usize = 64 * 1024;
+    /// Most header lines in one head.
+    pub const HTTP_MAX_HEADERS: usize = 128;
+    /// Longest chunk-size or trailer line.
+    pub const HTTP_CHUNK_LINE_MAX: usize = 4 * 1024;
+    /// Bytes read from a socket at a time.
+    pub const HTTP_READ_PIECE: usize = 16 * 1024;
+    /// Largest body held for a body rewrite (also the decompressed size).
+    /// Mirrors `http_body_buffer_kib_max = 2048` (Q36), which the maintainer
+    /// adds to `budgets.toml`; larger bodies pass through unchanged.
+    pub const HTTP_BODY_BUFFER_MAX: usize = 2048 * 1024;
+    /// Bodies buffered at the same time; further ones pass through.
+    pub const HTTP_BODY_BUFFERS: usize = 2;
+    /// A kept-alive connection with no new request is closed after this.
+    pub const HTTP_IDLE_TIMEOUT_SECS: u64 = 300;
+    /// Time allowed to open the upstream for a request.
+    pub const HTTP_DIAL_TIMEOUT_MS: u64 = 10_000;
+    /// Rules compiled per generation; the rest are skipped.
+    pub const HTTP_MAX_RULES: usize = 4096;
+    /// Longest pattern or regex accepted from a rule.
+    pub const HTTP_REGEX_MAX_LEN: usize = 2048;
+    /// Compiled size limit of one regex (`regex-lite`).
+    pub const HTTP_REGEX_SIZE_MAX: usize = 256 * 1024;
+    /// Largest Map Local file served.
+    pub const HTTP_MAP_LOCAL_MAX: u64 = 2048 * 1024;
 }

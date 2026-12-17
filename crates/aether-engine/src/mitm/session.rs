@@ -5,14 +5,14 @@
 //! decision record behave as before) and hands the caller one end of an
 //! in-memory pipe. A task on the other end reads the ClientHello and either
 //! replays it to the upstream unchanged (pass-through) or terminates TLS with
-//! a leaf certificate, opens TLS to the upstream and relays the plaintext.
+//! a leaf certificate, opens TLS to the upstream and runs the plaintext
+//! through the HTTP/1.1 engine ([`crate::http`]).
 
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use aether_runtime::TlsConfig;
 use async_trait::async_trait;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -20,6 +20,10 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::clienthello::{self, Peek};
 use super::{MitmPolicy, MitmReason, MitmRuntime};
+use crate::http::plain::InnerDialer;
+use crate::http::{
+    EngineConfig, HttpDialer, HttpRules, Mode, RuleChain, serve, upstream_tls_config,
+};
 use crate::outbound::{BoxedStream, Outbound, TargetAddr, UdpOutboundSocket};
 use crate::{EngineError, limits};
 
@@ -27,6 +31,7 @@ use crate::{EngineError, limits};
 pub struct MitmOutbound {
     rt: Arc<MitmRuntime>,
     policy: Arc<MitmPolicy>,
+    rules: Arc<HttpRules>,
     inner: Arc<dyn Outbound>,
     host_hint: Option<String>,
     port: u16,
@@ -36,6 +41,7 @@ impl MitmOutbound {
     pub(crate) fn new(
         rt: Arc<MitmRuntime>,
         policy: Arc<MitmPolicy>,
+        rules: Arc<HttpRules>,
         inner: Arc<dyn Outbound>,
         host_hint: Option<String>,
         port: u16,
@@ -43,6 +49,7 @@ impl MitmOutbound {
         Self {
             rt,
             policy,
+            rules,
             inner,
             host_hint,
             port,
@@ -84,6 +91,9 @@ impl Outbound for MitmOutbound {
         let session = Session {
             rt: Arc::clone(&self.rt),
             policy: Arc::clone(&self.policy),
+            rules: Arc::clone(&self.rules),
+            inner: Arc::clone(&self.inner),
+            target: target.clone(),
             host_hint: self.host_hint.clone(),
             port: self.port,
         };
@@ -102,6 +112,9 @@ impl Outbound for MitmOutbound {
 struct Session {
     rt: Arc<MitmRuntime>,
     policy: Arc<MitmPolicy>,
+    rules: Arc<HttpRules>,
+    inner: Arc<dyn Outbound>,
+    target: TargetAddr,
     host_hint: Option<String>,
     port: u16,
 }
@@ -171,14 +184,14 @@ impl Session {
         };
         let handshake_done = Instant::now();
 
-        let Ok(client_cfg) = upstream_config(self.policy.skip_server_cert_verify) else {
+        let Ok(client_cfg) = upstream_tls_config(self.policy.skip_server_cert_verify) else {
             return;
         };
         let Ok(name) = ServerName::try_from(host.clone()) else {
             return;
         };
         let connect = TlsConnector::from(client_cfg).connect(name, upstream);
-        let mut upstream_tls = match tokio::time::timeout(timeout, connect).await {
+        let upstream_tls = match tokio::time::timeout(timeout, connect).await {
             Ok(Ok(s)) => s,
             _ => {
                 // Upstream unreachable or its certificate failed verification:
@@ -188,30 +201,33 @@ impl Session {
             }
         };
 
-        match relay_decrypted(&mut client_tls, &mut upstream_tls).await {
-            Some((0, _))
-                if handshake_done.elapsed()
-                    < Duration::from_millis(limits::MITM_PIN_QUICK_CLOSE_MS) =>
-            {
-                // Closed right after the handshake without a request: how a
-                // pinning app built on the system TLS stack gives up.
-                self.rt.note_client_reject(&host);
-            }
-            Some((sent, _)) if sent > 0 => self.rt.note_client_accepted(&host),
-            _ => {}
+        let cfg = EngineConfig {
+            rules: RuleChain(vec![Arc::clone(&self.rules)]),
+            mode: Mode::Origin {
+                tls: true,
+                host: Some(host.clone()),
+                target: self.target.clone(),
+            },
+            skip_verify: self.policy.skip_server_cert_verify,
+        };
+        let dialer: Arc<dyn HttpDialer> = Arc::new(InnerDialer(Arc::clone(&self.inner)));
+        let stats = serve(
+            client_tls,
+            Vec::new(),
+            cfg,
+            dialer,
+            Some(Box::new(upstream_tls)),
+        )
+        .await;
+        if stats.client_spoke {
+            self.rt.note_client_accepted(&host);
+        } else if handshake_done.elapsed() < Duration::from_millis(limits::MITM_PIN_QUICK_CLOSE_MS)
+        {
+            // Closed right after the handshake without a request: how a
+            // pinning app built on the system TLS stack gives up.
+            self.rt.note_client_reject(&host);
         }
     }
-}
-
-/// Relays plaintext between the decrypted client and the upstream. Returns
-/// bytes client → upstream and upstream → client. The HTTP/1.1 engine (T5)
-/// takes over here.
-async fn relay_decrypted<C, U>(client: &mut C, upstream: &mut U) -> Option<(u64, u64)>
-where
-    C: AsyncRead + AsyncWrite + Unpin,
-    U: AsyncRead + AsyncWrite + Unpin,
-{
-    tokio::io::copy_bidirectional(client, upstream).await.ok()
 }
 
 /// Reads until the ClientHello is complete, the bytes turn out not to be TLS,
@@ -234,23 +250,6 @@ async fn read_hello(client: &mut DuplexStream, buf: &mut Vec<u8>) -> std::io::Re
             done => return Ok(done),
         }
     }
-}
-
-/// Upstream TLS settings: system-independent `webpki-roots`, or no
-/// verification when the configuration says `skip-server-cert-verify`.
-fn upstream_config(skip_verify: bool) -> Result<Arc<rustls::ClientConfig>, EngineError> {
-    static VERIFY: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    static SKIP: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    let slot = if skip_verify { &SKIP } else { &VERIFY };
-    if let Some(cfg) = slot.get() {
-        return Ok(Arc::clone(cfg));
-    }
-    let cfg = crate::transport::tls::build_tls_client_config(&TlsConfig {
-        alpn: vec!["http/1.1".to_string()],
-        insecure: skip_verify,
-        ..TlsConfig::default()
-    })?;
-    Ok(Arc::clone(slot.get_or_init(|| cfg)))
 }
 
 /// A stream that first yields bytes already read from it.

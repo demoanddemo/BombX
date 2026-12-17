@@ -2,7 +2,7 @@
 //! `state/selection.bin` persistence restoration (SPEC §5.7, §5.8).
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use aether_rules::RuleMatcher;
@@ -15,6 +15,9 @@ pub struct LoadedGeneration {
     pub generation: u64,
     pub profile: RuntimeProfile,
     pub matcher: RuleMatcher,
+    /// `gen-<N>/` on disk; Map Local and script files live under it.
+    /// `None` for generations built in memory (tests).
+    pub dir: Option<PathBuf>,
 }
 
 /// Holds the active [`LoadedGeneration`] behind an atomic pointer swap.
@@ -97,6 +100,7 @@ pub fn load_generation_from_dir(
         generation: profile.generation,
         profile,
         matcher,
+        dir: Some(gen_dir),
     })
 }
 

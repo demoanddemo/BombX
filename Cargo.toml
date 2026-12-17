@@ -66,6 +66,8 @@ fst = "0.4"
 blake3 = "1.6"
 # Linear-time regex for COMPLEX rule leaves (ADR-0012, Q12)
 regex-lite = "0.1"
+# gzip / deflate response bodies for HTTP body rewrite (M4.15 T5, Q44); pure-Rust backend
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # MITM CA (ADR-0022, M4.15 T3): certificates, PKCS#12 import, Apple Keychain
 rcgen = { version = "0.14", default-features = false, features = ["ring", "x509-parser", "zeroize"] }

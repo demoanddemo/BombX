@@ -66,6 +66,7 @@ fn loaded(generation: u64, policies: Vec<RuntimeNetworkPolicy>) -> Arc<LoadedGen
             http: None,
         },
         matcher: matcher(generation),
+        dir: None,
     })
 }
 

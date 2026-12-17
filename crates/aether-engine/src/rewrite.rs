@@ -1,7 +1,9 @@
-//! Opt-in URL & Header Rewrite engine (ADR-0010, M4.5 T1).
+//! M4.5 local-inbound URL & Header rewrite rules (ADR-0010), kept for the
+//! `shared/state/inbound.conf` format.
 //!
-//! Uses linear-time `*` wildcard matching (zero regex backtracking / ReDoS risk,
-//! zero external crate dependencies, zero memory overhead when unused).
+//! Since M4.15 T5 these rules run in the HTTP engine ([`crate::http`]): they
+//! are converted by [`crate::http::HttpRules::from_legacy`]. The functions
+//! here remain as the reference behaviour the conversion is tested against.
 
 /// Supported URL / Header rewrite actions (Shadowrocket / Surge / Stash subset).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,11 +36,7 @@ pub struct RewriteRule {
 }
 
 /// 1×1 transparent GIF payload for `reject-img`.
-pub const TRANSPARENT_GIF_1X1: &[u8] = &[
-    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00,
-    0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
-];
+pub use crate::http::TRANSPARENT_GIF_1X1;
 
 /// Parses an action string + optional replacement into [`RewriteAction`].
 pub fn parse_rewrite_action(action: &str, replacement: Option<&str>) -> Option<RewriteAction> {

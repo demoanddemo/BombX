@@ -9,6 +9,8 @@
 //! - memory pressure is not `Critical`;
 //! - the client accepts HTTP/1.1 (h2-only clients pass through, Q40).
 //!
+//! Decrypted requests go through the HTTP/1.1 engine ([`crate::http`]).
+//!
 //! Everything else keeps the existing path. QUIC: the TUN pump drops every
 //! UDP/443 datagram already, so clients of listed hosts fall back to TCP
 //! (ADR-0022 §2) without a per-host check here.
@@ -29,6 +31,8 @@ pub use hosts::{HostMatch, MitmPolicy};
 pub use session::MitmOutbound;
 
 use crate::generation::{GenerationStore, LoadedGeneration};
+use crate::http::HttpRules;
+use crate::http::plain::PlainHttpOutbound;
 use crate::outbound::Outbound;
 use crate::{EngineError, limits};
 
@@ -196,6 +200,12 @@ impl MitmRuntime {
         MitmReason::Decrypted
     }
 
+    /// `Critical` memory pressure: no new decryption, no body buffering.
+    #[must_use]
+    pub fn pressure_critical(&self) -> bool {
+        self.pressure.load(Ordering::Relaxed) >= PRESSURE_CRITICAL
+    }
+
     /// Wraps the routed outbound when this connection may be decrypted.
     /// `host` is the Fake-IP / CONNECT / SOCKS domain; `None` for a bare IP,
     /// whose SNI is then looked at. Returns `inner` unchanged otherwise, so
@@ -207,6 +217,30 @@ impl MitmRuntime {
         host: Option<&str>,
         port: u16,
     ) -> Arc<dyn Outbound> {
+        self.wrap_with(policy, None, inner, host, port)
+    }
+
+    /// [`Self::wrap`] with the HTTP rules decrypted requests go through.
+    /// Port 80 is handed to the plaintext HTTP engine when there are rules
+    /// (ADR-0022 §1).
+    pub fn wrap_with(
+        self: &Arc<Self>,
+        policy: Option<Arc<MitmPolicy>>,
+        rules: Option<Arc<HttpRules>>,
+        inner: Arc<dyn Outbound>,
+        host: Option<&str>,
+        port: u16,
+    ) -> Arc<dyn Outbound> {
+        if port == 80 {
+            return match rules.filter(|r| !r.is_empty()) {
+                Some(rules) if !self.pressure_critical() => Arc::new(PlainHttpOutbound::new(
+                    rules,
+                    inner,
+                    host.map(str::to_string),
+                )),
+                _ => inner,
+            };
+        }
         let Some(policy) = policy.filter(|p| p.enabled) else {
             return inner;
         };
@@ -223,13 +257,14 @@ impl MitmRuntime {
         Arc::new(MitmOutbound::new(
             Arc::clone(self),
             policy,
+            rules.unwrap_or_default(),
             inner,
             host.map(str::to_string),
             port,
         ))
     }
 
-    /// [`Self::wrap`] with the policy of the generation now in use.
+    /// [`Self::wrap_with`] with the policy and rules of the generation now in use.
     pub fn wrap_current(
         self: &Arc<Self>,
         generations: &GenerationStore,
@@ -237,8 +272,10 @@ impl MitmRuntime {
         host: Option<&str>,
         port: u16,
     ) -> Arc<dyn Outbound> {
-        let policy = generations.current().and_then(|g| self.policy_for(&g));
-        self.wrap(policy, inner, host, port)
+        let loaded = generations.current();
+        let policy = loaded.as_ref().and_then(|g| self.policy_for(g));
+        let rules = loaded.as_ref().and_then(crate::http::rules_for);
+        self.wrap_with(policy, rules, inner, host, port)
     }
 
     fn is_bypassed(&self, host: &str) -> bool {

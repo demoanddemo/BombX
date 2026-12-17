@@ -11,17 +11,18 @@ use std::sync::Arc;
 
 use aether_rules::{Action, MatchDecision, MatchHit, Network};
 use aether_runtime::{BuiltInTarget, GroupMember};
+use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 use crate::EngineError;
 use crate::generation::{GenerationStore, LoadedGeneration, SelectionStore};
+use crate::http::{EngineConfig, HttpDialer, HttpRules, Mode, RuleChain, serve};
 use crate::mitm::MitmRuntime;
+use crate::outbound::BoxedStream;
 use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
-use crate::rewrite::{
-    RewriteAction, RewriteRule, build_synthetic_http_response, match_rewrite_rule,
-};
+use crate::rewrite::RewriteRule;
 use crate::route::{
     ConnMeta, HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver,
 };
@@ -108,7 +109,7 @@ pub async fn start_mixed_inbound(
     let listener = TcpListener::bind(SocketAddr::new(bind_ip, cfg.port)).await?;
     let local_addr = listener.local_addr()?;
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-    let rewrite_rules = Arc::new(cfg.rewrite_rules);
+    let rewrite_rules = Arc::new(HttpRules::from_legacy(&cfg.rewrite_rules));
 
     tokio::spawn(async move {
         loop {
@@ -138,7 +139,7 @@ async fn handle_client(
     client: TcpStream,
     generations: Arc<GenerationStore>,
     selections: Arc<SelectionStore>,
-    rewrite_rules: Arc<Vec<RewriteRule>>,
+    rewrite_rules: Arc<HttpRules>,
 ) -> Result<(), EngineError> {
     let mut first = [0u8; 1];
     client.peek(&mut first).await?;
@@ -239,7 +240,7 @@ async fn handle_http(
     mut client: TcpStream,
     generations: Arc<GenerationStore>,
     selections: Arc<SelectionStore>,
-    rewrite_rules: Arc<Vec<RewriteRule>>,
+    legacy_rules: Arc<HttpRules>,
 ) -> Result<(), EngineError> {
     let mut raw = Vec::with_capacity(1024);
     let mut buf = [0u8; 2048];
@@ -258,12 +259,10 @@ async fn handle_http(
     };
 
     let head_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
-    let mut lines = head_str.split("\r\n");
-    let first_line = lines.next().unwrap_or("");
+    let first_line = head_str.split("\r\n").next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target_uri = parts.next().unwrap_or("");
-    let version = parts.next().unwrap_or("HTTP/1.1");
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let Some(target) = parse_host_port(target_uri, 443) else {
@@ -293,84 +292,52 @@ async fn handle_http(
         return Ok(());
     }
 
-    // Plain HTTP proxy request: check opt-in URL & Header Rewrite rules first.
-    let mut headers: Vec<(String, String)> = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect();
-
-    if let Some(rule) = match_rewrite_rule(&rewrite_rules, target_uri) {
-        if let Some(synthetic) = build_synthetic_http_response(&rule.action) {
-            client.write_all(&synthetic).await?;
-            return Ok(());
-        }
-        match &rule.action {
-            RewriteAction::HeaderReplace { name, value } => {
-                if let Some(existing) = headers
-                    .iter_mut()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                {
-                    existing.1 = value.clone();
-                } else {
-                    headers.push((name.clone(), value.clone()));
-                }
-            }
-            RewriteAction::HeaderDelete { name } => {
-                headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
-            }
-            _ => {}
-        }
+    // Plain HTTP proxy request: the HTTP engine applies the local rewrite
+    // rules, then the generation's HTTP rules (M4.15 T5).
+    let mut lists = vec![legacy_rules];
+    if let Some(rules) = generations
+        .current()
+        .as_ref()
+        .and_then(crate::http::rules_for)
+    {
+        lists.push(rules);
     }
-
-    let (host_port_str, path) = if let Some(rest) = target_uri.strip_prefix("http://") {
-        match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, "/"),
-        }
-    } else {
-        let host_hdr = headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("");
-        (host_hdr, target_uri)
+    let cfg = EngineConfig {
+        rules: RuleChain(lists),
+        mode: Mode::Proxy,
+        skip_verify: false,
     };
-
-    let Some(target) = parse_host_port(host_port_str, 80) else {
-        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
-        return Ok(());
-    };
-    let user_agent = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
-        .map(|(_, v)| v.as_str());
-    let Some(outbound) = pick_outbound(&generations, &selections, &target, user_agent) else {
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
-        return Ok(());
-    };
-    let mut upstream = match outbound.dial_tcp(&target, None).await {
-        Ok(s) => s,
-        Err(_) => {
-            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
-            return Ok(());
-        }
-    };
-
-    let mut rebuilt = format!("{method} {path} {version}\r\n");
-    for (k, v) in &headers {
-        if k.eq_ignore_ascii_case("proxy-connection") {
-            continue;
-        }
-        rebuilt.push_str(&format!("{k}: {v}\r\n"));
-    }
-    rebuilt.push_str("\r\n");
-    upstream.write_all(rebuilt.as_bytes()).await?;
-    let extra = &raw[header_end + 4..];
-    if !extra.is_empty() {
-        upstream.write_all(extra).await?;
-    }
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    let dialer: Arc<dyn HttpDialer> = Arc::new(ProxyDialer {
+        generations,
+        selections,
+    });
+    serve(client, raw, cfg, dialer, None).await;
     Ok(())
+}
+
+/// Routes each upstream of a plain-HTTP proxy connection by the rules, with
+/// the request's `User-Agent`.
+struct ProxyDialer {
+    generations: Arc<GenerationStore>,
+    selections: Arc<SelectionStore>,
+}
+
+#[async_trait]
+impl HttpDialer for ProxyDialer {
+    async fn dial(
+        &self,
+        target: &TargetAddr,
+        user_agent: Option<&str>,
+    ) -> Result<BoxedStream, EngineError> {
+        let outbound = pick_outbound(&self.generations, &self.selections, target, user_agent)
+            .ok_or_else(|| {
+                EngineError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "rejected by rule",
+                ))
+            })?;
+        outbound.dial_tcp(target, None).await
+    }
 }
 
 fn parse_host_port(raw: &str, default_port: u16) -> Option<TargetAddr> {
@@ -396,8 +363,6 @@ fn parse_host_port(raw: &str, default_port: u16) -> Option<TargetAddr> {
     Some(TargetAddr::Domain(s.to_string(), default_port))
 }
 
-/// Every local-inbound connection is TCP; `user_agent` is only known for a
-/// plaintext HTTP proxy request (not for `CONNECT` / SOCKS5).
 /// Lets HTTPS decryption take the tunnelled bytes when the target is listed
 /// (ADR-0022); otherwise returns the routed outbound unchanged.
 fn mitm_wrap(
@@ -412,6 +377,8 @@ fn mitm_wrap(
     MitmRuntime::global().wrap_current(generations, outbound, host, target.port())
 }
 
+/// Every local-inbound connection is TCP; `user_agent` is only known for a
+/// plaintext HTTP proxy request (not for `CONNECT` / SOCKS5).
 fn pick_outbound(
     generations: &GenerationStore,
     selections: &Arc<SelectionStore>,

@@ -160,6 +160,7 @@ fn loaded(m: RuleMatcher) -> Arc<LoadedGeneration> {
             http: None,
         },
         matcher: m,
+        dir: None,
     })
 }
 

@@ -115,6 +115,7 @@ fn loaded(m: RuleMatcher) -> Arc<LoadedGeneration> {
         generation: 1,
         profile: profile(1),
         matcher: m,
+        dir: None,
     })
 }
 
