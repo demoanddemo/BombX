@@ -18,6 +18,8 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `dbb7e73`) | 0 | `RESULT: PASS` after pulling M4.15 T2 |
+| 2026-12-18 | M4.15 T2 acceptance (local Mac mini, at `dbb7e73`): `cargo test -p aether-runtime`; `-p aether-facade --test m415_publish`; `-p aether-engine --test m415_generation_files` | 0 / 0 / 0 | `roundtrip` 13/13; `m415_publish` 1/1; `m415_generation_files` 1/1 |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T2; also `cargo test -p aether-runtime` (13), `cargo test -p aether-facade --test m415_publish`, facade lib `m415_publish_tests` + `gen_files`, `cargo test -p aether-engine --test m415_generation_files`, `aether-ir --test http_rules` (15) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `c34309f`) | 0 | `RESULT: PASS` after pulling M4.15 T1 |
 | 2026-12-18 | `cargo test -p aether-ir --test http_rules --test fixtures` (local Mac mini, at `c34309f`) | 0 | M4.15 T1 acceptance: `http_rules` 13/13, `fixtures` 2/2 |
