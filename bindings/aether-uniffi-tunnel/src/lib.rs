@@ -172,6 +172,14 @@ impl DataPlaneFacade {
             .notify_power_state(is_screen_on, is_low_power_mode);
     }
 
+    pub fn sleep(&self) {
+        self.inner.sleep();
+    }
+
+    pub fn wake(&self) {
+        self.inner.wake();
+    }
+
     pub fn notify_memory_pressure(&self, level: MemoryPressureLevel) {
         self.inner.notify_memory_pressure(level.into());
     }

@@ -146,6 +146,7 @@ pub struct ResolveThenRouteOutbound {
     meta: ConnMeta,
     detail: Mutex<Option<(Vec<String>, Option<u32>)>>,
     trace: Mutex<Option<(aether_ipc::IpcResolveTrace, bool)>>,
+    smart: Mutex<Option<crate::smart::measure::SmartTrace>>,
 }
 
 impl ResolveThenRouteOutbound {
@@ -166,6 +167,7 @@ impl ResolveThenRouteOutbound {
             meta: ConnMeta::default(),
             detail: Mutex::new(None),
             trace: Mutex::new(None),
+            smart: Mutex::new(None),
         }
     }
 
@@ -242,6 +244,10 @@ impl Outbound for ResolveThenRouteOutbound {
         self.trace.lock().ok().and_then(|g| g.clone())
     }
 
+    fn smart_trace(&self) -> Option<crate::smart::measure::SmartTrace> {
+        self.smart.lock().ok().and_then(|g| g.clone())
+    }
+
     async fn dial_tcp(
         &self,
         target: &TargetAddr,
@@ -250,6 +256,17 @@ impl Outbound for ResolveThenRouteOutbound {
         let (hit, routed) = self.finalize().await?;
         let primary = routed.outbound.dial_tcp(target, via).await;
         if primary.is_ok() {
+            // A smart group only knows its node after dialling.
+            if routed.outbound.is_smart_group() {
+                if let Some((chain, _)) = routed.outbound.route_detail()
+                    && let Ok(mut guard) = self.detail.lock()
+                {
+                    *guard = Some((chain, Some(hit.priority)));
+                }
+                if let Ok(mut g) = self.smart.lock() {
+                    *g = routed.outbound.smart_trace();
+                }
+            }
             return primary;
         }
         if let Some((fb, label)) = routed.fallback {

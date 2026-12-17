@@ -70,6 +70,7 @@ impl DecisionLog {
             route_kind,
             resolve: None,
             fallback_used: false,
+            smart: None,
         });
     }
 
@@ -93,6 +94,11 @@ impl DecisionLog {
     /// Stores the dial-time DNS resolve of a connection.
     pub fn set_resolve(&self, conn_id: u64, resolve: IpcResolveTrace) {
         self.with_entry(conn_id, |t| t.resolve = Some(resolve));
+    }
+
+    /// Stores how a smart group chose the node (IPC v1.4).
+    pub fn set_smart(&self, conn_id: u64, smart: aether_ipc::IpcSmartTrace) {
+        self.with_entry(conn_id, |t| t.smart = Some(smart));
     }
 
     /// Marks that a fallback node carried the connection.

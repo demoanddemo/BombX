@@ -151,6 +151,21 @@ fn pick_group_outbound(
         };
         chain.push(group.name.clone());
 
+        // Smart groups pick their node per connection (M4.12, ADR-0017).
+        if group.strategy == aether_runtime::GroupStrategy::SmartAuto {
+            let rt = crate::smart::runtime::SmartRuntime::global();
+            rt.ensure_installed(loaded);
+            if rt.is_smart_group(&group.id) {
+                return (
+                    Arc::new(crate::smart::measure::SmartGroupOutbound::new(
+                        group.id.clone(),
+                        chain.clone(),
+                    )),
+                    chain,
+                );
+            }
+        }
+
         let selected_id = selections.selected(&group.id).or_else(|| {
             selections.selected(&group.name).or_else(|| {
                 group.members.iter().find_map(|m| match m {
@@ -365,7 +380,13 @@ fn hit_to_routed(
         }),
         Action::ProxyGroup(group_idx) => {
             let (outbound, chain) = pick_group_outbound(loaded, selections, reg, group_idx);
-            let fallback = pick_fallback_outbound(loaded, reg, &chain);
+            // A smart group retries on its own nodes; no extra fallback.
+            let smart = outbound.is_smart_group();
+            let fallback = if smart {
+                None
+            } else {
+                pick_fallback_outbound(loaded, reg, &chain)
+            };
             Some(RoutedOutbound {
                 outbound,
                 chain,
@@ -717,7 +738,12 @@ pub async fn run_tun_pump_with_tailscale(
                                         .unwrap_or(u32::MAX);
                                     if let Some((final_chain, final_priority)) = outbound.route_detail() {
                                         chain = final_chain;
-                                        rule_priority = final_priority;
+                                        if final_priority.is_some() {
+                                            rule_priority = final_priority;
+                                        }
+                                    }
+                                    if let Some(smart) = outbound.smart_trace() {
+                                        DecisionLog::global().set_smart(conn_id, smart.to_ipc());
                                     }
                                     if let Some((resolve, fallback_used)) = outbound.resolve_trace() {
                                         DecisionLog::global().set_resolve(conn_id, resolve);

@@ -118,6 +118,24 @@ impl H2Pool {
         })
     }
 
+    /// Drops every connection with no open stream (network change, S7):
+    /// they were opened on the old network. Busy ones finish on their own.
+    pub fn close_idle(&self) {
+        let Ok(mut map) = self.conns.lock() else {
+            return;
+        };
+        for list in map.values_mut() {
+            list.retain(|c| {
+                let idle = c.active.load(Ordering::Acquire) == 0;
+                if idle {
+                    c.closed.store(true, Ordering::Release);
+                }
+                !idle && !c.closed.load(Ordering::Acquire)
+            });
+        }
+        map.retain(|_, l| !l.is_empty());
+    }
+
     /// Picks (or makes room for) a connection; `None` means "dial a new one".
     fn pick(&self, key: &str) -> Option<Arc<PooledConn>> {
         let mut map = self.conns.lock().ok()?;

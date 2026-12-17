@@ -14,6 +14,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var facade: DataPlaneFacade?
     private var watchdog: MemoryWatchdog?
     private var pathObservation: NSKeyValueObservation?
+    private var powerObserver: NSObjectProtocol?
 
     private var bridgeFd: Int32 = -1
     private var rustFd: Int32 = -1
@@ -156,16 +157,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
                 self.startPacketFlowBridge()
 
-                self.pathObservation = self.observe(\.defaultPath, options: [.new]) { [weak self] provider, _ in
+                self.pathObservation = self.observe(\.defaultPath, options: [.initial, .new]) { [weak self] provider, _ in
                     guard let self, let dp = self.facade else { return }
-                    let cellular = provider.defaultPath?.isExpensive ?? false
+                    let path = provider.defaultPath
+                    let cellular = path?.isExpensive ?? false
+                    let constrained = path?.isConstrained ?? false
                     let newMtu: UInt32 = cellular ? 1400 : 1500
+                    // "<status>|<cellular>|<constrained>": the core treats a
+                    // different value as a network change (smart routing).
+                    let pathKey = "\(path?.status.rawValue ?? 0)|\(cellular ? 1 : 0)|\(constrained ? 1 : 0)"
                     try? dp.notifyNetworkChanged(
-                        interfaceName: "default",
+                        interfaceName: pathKey,
                         isCellular: cellular,
                         mtu: newMtu
                     )
                 }
+
+                self.powerObserver = NotificationCenter.default.addObserver(
+                    forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: nil
+                ) { [weak self] _ in
+                    self?.facade?.notifyPowerState(
+                        isScreenOn: true,
+                        isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+                    )
+                }
+                dp.notifyPowerState(isScreenOn: true, isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
 
                 let wd = MemoryWatchdog { [weak self] level in
                     self?.facade?.notifyMemoryPressure(level: level)
@@ -261,12 +277,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// Smart routing stops probing and saves its stats while asleep.
+    override func sleep(completionHandler: @escaping () -> Void) {
+        facade?.sleep()
+        completionHandler()
+    }
+
+    override func wake() {
+        facade?.wake()
+    }
+
     override func stopTunnel(
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
         pathObservation?.invalidate()
         pathObservation = nil
+        if let o = powerObserver {
+            NotificationCenter.default.removeObserver(o)
+            powerObserver = nil
+        }
         watchdog?.stop()
         watchdog = nil
         try? facade?.stop()

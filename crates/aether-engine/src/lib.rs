@@ -144,5 +144,7 @@ pub mod limits {
     /// A wake after this long asleep is handled like a network change.
     pub const SMART_WAKE_AS_NETCHANGE_MS: u64 = 60_000;
     /// At most one failover notification per group in this period.
+    /// Candidates kept in a decision record's smart part (spec S8 shows a short list).
+    pub const SMART_TRACE_CANDIDATES: usize = 8;
     pub const SMART_NOTIFY_MIN_INTERVAL_MS: u64 = 10 * 60 * 1000;
 }

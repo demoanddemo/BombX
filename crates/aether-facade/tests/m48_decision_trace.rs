@@ -182,6 +182,7 @@ fn fake_ip_trace(
         route_kind: IpcRouteKind::Rules,
         resolve: None,
         fallback_used: false,
+        smart: None,
     }
 }
 

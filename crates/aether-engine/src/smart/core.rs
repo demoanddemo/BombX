@@ -100,6 +100,10 @@ pub struct Candidate {
     pub cost: f64,
     pub health: Health,
     pub samples: u32,
+    /// Latency (connect + first byte) of the stat used, ms.
+    pub latency_ms: Option<f64>,
+    /// Laplace success rate of the stat used.
+    pub success_rate: f64,
 }
 
 /// Result of [`SmartCore::select`].
@@ -322,11 +326,14 @@ impl SmartCore {
                     failure_penalty_ms: g.cfg.failure_penalty_ms,
                     site_flow_bytes: flow,
                 });
+                let used = site_stat.filter(|s| s.samples > 0).or(node_stat);
                 Candidate {
                     node: node.clone(),
                     cost: c,
                     health,
                     samples: site_stat.map_or(0, |s| s.samples),
+                    latency_ms: used.and_then(|s| s.latency_ms()),
+                    success_rate: used.map_or(0.5, |s| s.success_rate()),
                 }
             })
             .collect()
@@ -555,6 +562,20 @@ impl SmartCore {
         self.dirty = true;
     }
 
+    /// A finished flow's size and throughput (S2 throughput sampling).
+    pub fn record_transfer(
+        &mut self,
+        site: &str,
+        node: &str,
+        bytes: u64,
+        transfer_ms: u32,
+        now_ms: u64,
+    ) {
+        self.stats
+            .record_transfer(node, site, bytes, transfer_ms, now_ms);
+        self.dirty = true;
+    }
+
     /// A connection on `node` failed in `phase`. Applies the blame rules:
     /// 2+ nodes failing one site with no success there = the site's problem
     /// (nodes keep their score); one node failing 2+ sites = node health;
@@ -774,6 +795,14 @@ impl SmartCore {
     pub fn set_power(&mut self, low_power: bool, low_data: bool) {
         self.conditions.low_power = low_power;
         self.conditions.low_data = low_data;
+    }
+
+    pub fn set_low_power(&mut self, on: bool) {
+        self.conditions.low_power = on;
+    }
+
+    pub fn set_low_data(&mut self, on: bool) {
+        self.conditions.low_data = on;
     }
 
     /// Network path changed (Wi-Fi <-> cellular, IP change). Returns the

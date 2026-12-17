@@ -300,6 +300,38 @@ impl StatsTable {
         }
     }
 
+    /// Adds the size and throughput of a finished flow to `(node, site)` and
+    /// node-wide, without counting another success.
+    pub fn record_transfer(
+        &mut self,
+        node: &str,
+        site: &str,
+        bytes: u64,
+        transfer_ms: u32,
+        now_ms: u64,
+    ) {
+        if bytes == 0 {
+            return;
+        }
+        let n = self.node_id(node);
+        let site_i = self.site_id(site);
+        let wide = Self::wide_site();
+        let targets: &[u32] = if site_i == wide { &[0] } else { &[site_i, 0] };
+        for &si in targets {
+            let e = self.entry(n, si, now_ms);
+            #[allow(clippy::cast_precision_loss)]
+            {
+                e.flow_bytes_ewma =
+                    Stat::ewma(e.flow_bytes_ewma, bytes as f32, e.flow_bytes_ewma == 0.0);
+            }
+            if bytes >= limits::SMART_THROUGHPUT_MIN_BYTES && transfer_ms > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let kbps = (bytes as f32 / 1024.0) / (transfer_ms as f32 / 1000.0);
+                e.throughput_ewma = Stat::ewma(e.throughput_ewma, kbps, e.throughput_ewma == 0.0);
+            }
+        }
+    }
+
     /// Reads `(node, site)` decayed to `now_ms`; site `"*"` = node-wide.
     #[must_use]
     pub fn get(&self, node: &str, site: &str, now_ms: u64) -> Option<Stat> {

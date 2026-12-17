@@ -890,6 +890,83 @@ mod control_plane_impl {
         pub rules: Arc<Vec<crate::rule_debug::TaggedRule>>,
     }
 
+    /// Node display name in the active profile (falls back to the id).
+    fn node_display_name(state: &ControlPlaneState, id: &str) -> String {
+        state
+            .active_profile_id
+            .as_deref()
+            .and_then(|p| state.profiles.get(p))
+            .and_then(|p| p.nodes.iter().find(|n| n.id == id))
+            .map_or_else(|| id.to_string(), |n| n.name.clone())
+    }
+
+    /// Readable smart-routing part of a decision record (spec S8): reason,
+    /// statistics key, the ranked candidates and failed attempts.
+    pub fn smart_trace_detail(state: &ControlPlaneState, t: &aether_ipc::IpcSmartTrace) -> String {
+        use aether_ipc::{IpcFailPhase, IpcSmartReason};
+        let reason = match t.reason {
+            IpcSmartReason::Best => "综合延迟和成功率最好",
+            IpcSmartReason::Pinned => "按站点固定的节点",
+            IpcSmartReason::Failover => "原节点不可用，已换到下一个",
+            IpcSmartReason::OnlyAvailable => "只有这一个可用节点",
+            IpcSmartReason::AllDeadFallback => "所有节点都不健康，选了最近一次可用的",
+        };
+        let site = if t.site_key == "*" {
+            "所有站点"
+        } else {
+            t.site_key.as_str()
+        };
+        let mut out = format!("原因：{reason}；统计按 {site}");
+        let cands: Vec<String> = t
+            .candidates
+            .iter()
+            .take(3)
+            .map(|c| {
+                let lat = if c.latency_ms == u32::MAX {
+                    "延迟未知".to_string()
+                } else {
+                    format!("{} ms", c.latency_ms)
+                };
+                format!(
+                    "{}（{lat}，成功率 {:.1}%，{} 次样本，{}）",
+                    node_display_name(state, &c.node_id),
+                    f64::from(c.success_permille) / 10.0,
+                    c.samples,
+                    match c.health.as_str() {
+                        "healthy" => "健康",
+                        "suspect" => "可疑",
+                        "dead" => "不可用",
+                        "probing" => "探测中",
+                        other => other,
+                    }
+                )
+            })
+            .collect();
+        if !cands.is_empty() {
+            out.push_str("；候选：");
+            out.push_str(&cands.join("、"));
+        }
+        if !t.retries.is_empty() {
+            let r: Vec<String> = t
+                .retries
+                .iter()
+                .map(|r| {
+                    let phase = match r.phase {
+                        IpcFailPhase::Connect => "连接超时",
+                        IpcFailPhase::Handshake => "握手失败",
+                        IpcFailPhase::BeforeFirstByte => "首字节前断开",
+                        IpcFailPhase::AfterFirstByte => "传输中断开",
+                        IpcFailPhase::UdpNoReply => "UDP 无响应",
+                    };
+                    format!("{} {phase}", node_display_name(state, &r.node_id))
+                })
+                .collect();
+            out.push_str("；已重试：");
+            out.push_str(&r.join("、"));
+        }
+        out
+    }
+
     pub fn latest_rule_table(state: &ControlPlaneState) -> Option<RuleTable> {
         state.rule_tables.lock().ok()?.back().cloned()
     }
@@ -1411,7 +1488,14 @@ mod control_plane_impl {
             .filter(|c| !c.starts_with("fallback:"))
             .cloned()
             .collect();
-        if !policy_groups.is_empty() {
+        if let Some(smart) = &trace.smart {
+            steps.push(TraceStep {
+                stage: TraceStage::PolicyGroup,
+                title: format!("智能选路：{}", policy_groups.join(" → ")),
+                detail: smart_trace_detail(state, smart),
+                elapsed_ms: None,
+            });
+        } else if !policy_groups.is_empty() {
             steps.push(TraceStep {
                 stage: TraceStage::PolicyGroup,
                 title: format!("策略组：{}", policy_groups.join(" → ")),
@@ -7507,6 +7591,8 @@ mod data_plane_impl {
         pub pump_handle: Mutex<TunPumpHandle>,
         pub inbound_handle: Mutex<Option<aether_engine::inbound::MixedInboundHandle>>,
         pub shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        /// Last network path reported by the shell (smart routing, S7).
+        pub last_path: Mutex<Option<String>>,
         pub _runtime: tokio::runtime::Runtime,
     }
 
@@ -7573,6 +7659,7 @@ impl DataPlaneFacade {
         let telemetry_hub = std::sync::Arc::new(aether_ipc::server::TelemetryHub::new());
 
         let shared_path = std::path::PathBuf::from(&shared_dir);
+        aether_engine::smart::runtime::SmartRuntime::global().init_persistence(&shared_path);
         if shared_path.join("current").is_file() {
             generations.reload(&shared_path, None).map_err(|e| {
                 AetherError::new(ErrorCode::EngineStartFailed, e.to_string(), false)
@@ -7645,6 +7732,7 @@ impl DataPlaneFacade {
                 pump_handle: std::sync::Mutex::new(pump_handle),
                 inbound_handle: std::sync::Mutex::new(inbound_handle),
                 shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
+                last_path: std::sync::Mutex::new(None),
                 _runtime: runtime,
             },
         })
@@ -7668,10 +7756,14 @@ impl DataPlaneFacade {
         Ok(gen_id)
     }
 
+    /// Network path update from the shell. `interface_name` identifies the
+    /// path (the iOS shell sends `<status>|<cellular>|<constrained>`); smart
+    /// routing treats a different value than last time as a network change
+    /// (S7). A trailing `|1` / `|true` marks a constrained (Low Data) path.
     pub fn notify_network_changed(
         &self,
-        _interface_name: String,
-        _is_cellular: bool,
+        interface_name: String,
+        is_cellular: bool,
         mtu: u32,
     ) -> Result<(), AetherError> {
         if let Ok(mut nat) = self.inner.udp_nat.lock() {
@@ -7680,10 +7772,42 @@ impl DataPlaneFacade {
         if let Ok(mut stack) = self.inner.tcp_stack.lock() {
             stack.set_mtu(mtu as usize);
         }
+        let changed = self.inner.last_path.lock().is_ok_and(|mut last| {
+            let changed = last.as_deref().is_some_and(|l| l != interface_name);
+            *last = Some(interface_name.clone());
+            changed
+        });
+        let rt = aether_engine::smart::runtime::SmartRuntime::global();
+        let low_data = interface_name.ends_with("|1") || interface_name.ends_with("|true");
+        rt.with_core(|c| c.set_low_data(low_data));
+        if changed {
+            let _guard = self.inner._runtime.enter();
+            let kind = if is_cellular {
+                aether_engine::smart::NetKind::Cellular
+            } else {
+                aether_engine::smart::NetKind::Wifi
+            };
+            rt.network_changed(kind);
+        }
         Ok(())
     }
 
-    pub fn notify_power_state(&self, _is_screen_on: bool, _is_low_power_mode: bool) {}
+    pub fn notify_power_state(&self, _is_screen_on: bool, is_low_power_mode: bool) {
+        aether_engine::smart::runtime::SmartRuntime::global()
+            .with_core(|c| c.set_low_power(is_low_power_mode));
+    }
+
+    /// The tunnel is going to sleep (`NEPacketTunnelProvider.sleep`): smart
+    /// routing stops probing and writes its stats (S7).
+    pub fn sleep(&self) {
+        aether_engine::smart::runtime::SmartRuntime::global().sleep();
+    }
+
+    /// The tunnel woke up (`NEPacketTunnelProvider.wake`).
+    pub fn wake(&self) {
+        let _guard = self.inner._runtime.enter();
+        aether_engine::smart::runtime::SmartRuntime::global().wake();
+    }
 
     pub fn notify_memory_pressure(&self, level: MemoryPressureLevel) {
         if let Ok(mut stack) = self.inner.tcp_stack.lock() {
@@ -7698,6 +7822,7 @@ impl DataPlaneFacade {
         {
             handle.stop();
         }
+        aether_engine::smart::runtime::SmartRuntime::global().maybe_flush(true);
         if let Ok(mut pump) = self.inner.pump_handle.lock() {
             pump.stop();
         }

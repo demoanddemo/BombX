@@ -80,6 +80,16 @@ pub trait Outbound: Send + Sync {
     /// Final telemetry chain and rule priority when they are only known after
     /// dialing (e.g. a rule decision that needed a DNS resolve). `None` keeps
     /// the values chosen before the dial.
+    /// Whether this is a smart group's outbound (it retries on its own nodes).
+    fn is_smart_group(&self) -> bool {
+        false
+    }
+
+    /// Smart routing decision of the last dial (decision record, S8).
+    fn smart_trace(&self) -> Option<crate::smart::measure::SmartTrace> {
+        None
+    }
+
     fn route_detail(&self) -> Option<(Vec<String>, Option<u32>)> {
         None
     }

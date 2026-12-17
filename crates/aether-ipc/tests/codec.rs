@@ -127,6 +127,7 @@ fn roundtrip_every_client_and_server_message_variant() {
                         error: None,
                     }),
                     fallback_used: false,
+                    smart: None,
                 }],
             },
         },

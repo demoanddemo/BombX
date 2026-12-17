@@ -90,6 +90,13 @@
 
 ---
 
+### Q18 决策记录的选路字段：追加结构体字段还是新消息（M4.12 T9）
+- **阻塞**：不阻塞；已按推荐默认值实现（provisional, Q18）。
+- **背景**：ADR-0017 §6 写"`IpcConnectionTrace` 追加选路部分"，又写"只追加变体"。postcard 里给结构体末尾加字段不是追加变体：新旧两端互相解码决策记录会失败。App 与扩展在同一个安装包里同时升级，实际不会混用。
+- **选项**：(a) 在 `IpcConnectionTrace` 末尾加 `smart: Option<IpcSmartTrace>`；(b) 不改结构体，追加 `GetSmartTrace{conn_id}` 请求单独取。
+- **推荐**：(a)，界面一次请求就能拿到整条记录；`IPC_PROTOCOL.md` 已写明两端必须同版本。
+- **状态**：待维护者确认
+
 ## 已决
 
 - **Q2（2026-12-15）**：Apple Developer Team `Zemin Shao`（Team ID：`X7C6U5RBVY`，Individual，有效至 `2027-09-08`，已开通 App Groups 与 Network Extensions）。App Bundle ID：`com.X7C6U5RBVY.bombx`；PacketTunnel Bundle ID：`com.X7C6U5RBVY.bombx.packet-tunnel`；AetherKit Bundle ID：`com.X7C6U5RBVY.bombx.kit`；App Group ID：`group.com.X7C6U5RBVY.bombx.shared`。结论已写入 `apple/project.yml`、`apple/Entitlements/{App,PacketTunnel}.entitlements` 与 `apple/Sources/AetherKit/AetherSharedConstants.swift`。

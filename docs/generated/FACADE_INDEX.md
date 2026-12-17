@@ -119,6 +119,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `reload_runtime(&self) -> Result<u64, AetherError>`
 - `notify_network_changed(&self, interface_name: String, is_cellular: bool, mtu: u32) -> Result<(), AetherError>`
 - `notify_power_state(&self, is_screen_on: bool, is_low_power_mode: bool)`
+- `sleep(&self)`
+- `wake(&self)`
 - `notify_memory_pressure(&self, level: MemoryPressureLevel)`
 - `stop(&self) -> Result<(), AetherError>`
 

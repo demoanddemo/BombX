@@ -451,8 +451,19 @@ fn outbound_for_hit(
         Action::Reject | Action::RejectDrop => None,
         Action::Direct => Some(Arc::new(DirectOutbound)),
         Action::ProxyGroup(idx) => {
-            let reg = OutboundRegistry::from_runtime_profile(&loaded.profile);
             let group = loaded.profile.groups.get(idx as usize)?;
+            // Smart groups pick their node per connection (M4.12, ADR-0017).
+            if group.strategy == aether_runtime::GroupStrategy::SmartAuto {
+                let rt = crate::smart::runtime::SmartRuntime::global();
+                rt.ensure_installed(loaded);
+                if rt.is_smart_group(&group.id) {
+                    return Some(Arc::new(crate::smart::measure::SmartGroupOutbound::new(
+                        group.id.clone(),
+                        vec![group.name.clone()],
+                    )));
+                }
+            }
+            let reg = OutboundRegistry::from_runtime_profile(&loaded.profile);
             let sel_id = selections.selected(&group.id).or_else(|| {
                 selections.selected(&group.name).or_else(|| {
                     group.members.iter().find_map(|m| match m {

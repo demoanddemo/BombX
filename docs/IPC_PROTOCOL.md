@@ -1,4 +1,4 @@
-# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.3）
+# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.4）
 
 控制面（UI 进程）与数据面（Extension / Android `:vpn` / daemon）之间使用本地二进制流协议。常量以 `crates/aether-ipc/src/lib.rs` 为准。
 
@@ -136,6 +136,24 @@ pub struct IpcConnectionTrace {
     pub route_kind: IpcRouteKind,        // Rules / Tailscale / ProxyServerBypass / NoProfile
     pub resolve: Option<IpcResolveTrace>,// 仅当拨号时为 IP 规则做了解析
     pub fallback_used: bool,
+    pub smart: Option<IpcSmartTrace>,    // v1.4（ADR-0017）：智能组怎么选的节点
+}
+/// v1.4：决策记录的选路部分（规格 S8）。
+pub struct IpcSmartTrace {
+    pub group_id: String,
+    pub site_key: String,                // eTLD+1、服务组（如 @google）或 "*"
+    pub reason: IpcSmartReason,          // Best / Pinned / Failover / OnlyAvailable / AllDeadFallback
+    pub candidates: Vec<IpcSmartCandidate>, // 排序后的前 limits::SMART_TRACE_CANDIDATES 个
+    pub chosen_node: Option<String>,
+    pub retries: Vec<IpcSmartRetry>,     // 失败的尝试：节点 + IpcFailPhase
+}
+pub struct IpcSmartCandidate {
+    pub node_id: String,
+    pub cost: u32,                       // ms；u32::MAX = 不可选
+    pub latency_ms: u32,                 // u32::MAX = 未知
+    pub success_permille: u16,
+    pub samples: u32,
+    pub health: String,                  // healthy / suspect / dead / probing
 }
 pub struct IpcResolveTrace {
     pub candidate_priority: Option<u32>, // 解析前已知的最佳命中
@@ -145,7 +163,7 @@ pub struct IpcResolveTrace {
 }
 ```
 
-v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL_VERSION` 仍为 1。v1.3（ADR-0016）在 `IpcRouteKind` 末尾追加 `UpstreamFakeIp`：目标落在 Fake-IP 网段但不是本隧道分配的地址（上游设备如软路由的 Fake-IP），直连。旧数据面收到新请求时解码失败，回 `Error { code: BadRequest }`。
+v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL_VERSION` 仍为 1。v1.3（ADR-0016）在 `IpcRouteKind` 末尾追加 `UpstreamFakeIp`：目标落在 Fake-IP 网段但不是本隧道分配的地址（上游设备如软路由的 Fake-IP），直连。旧数据面收到新请求时解码失败，回 `Error { code: BadRequest }`。v1.4（ADR-0017）在 `IpcConnectionTrace` 末尾追加 `smart` 字段：这是结构体字段而不是枚举变体，新旧两端互相解码决策记录会失败，所以 App 与扩展必须同版本发布（同一个安装包里，本来就是）。`GetSmartStatus` 等请求在后续任务里只追加在枚举末尾。
 
 **每条连接最多一个遥测订阅**。facade 的 `subscribe_telemetry` 返回的 token 对应一条 IPC 连接；`unsubscribe_telemetry(token)` 发送 `UnsubscribeTelemetry` 并关闭这条连接。
 

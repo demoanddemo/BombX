@@ -206,4 +206,63 @@ pub struct IpcConnectionTrace {
     pub resolve: Option<IpcResolveTrace>,
     /// The primary outbound failed and a fallback node carried the connection.
     pub fallback_used: bool,
+    /// v1.4 (ADR-0017): how a smart group chose the node (`None` = not a smart group).
+    /// Appended struct field: app and extension must match (provisional, Q18).
+    pub smart: Option<IpcSmartTrace>,
+}
+
+/// v1.4: the smart-routing part of a decision record (spec S8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcSmartTrace {
+    pub group_id: String,
+    /// Statistics key the choice was made under (eTLD+1, service group or `*`).
+    pub site_key: String,
+    pub reason: IpcSmartReason,
+    /// Candidates in the order they were ranked (at most `SMART_TRACE_CANDIDATES`).
+    pub candidates: Vec<IpcSmartCandidate>,
+    /// Node that carried the connection (`None` = every attempt failed).
+    pub chosen_node: Option<String>,
+    /// Failed attempts in order.
+    pub retries: Vec<IpcSmartRetry>,
+}
+
+/// Why a smart group picked the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IpcSmartReason {
+    Best,
+    Pinned,
+    Failover,
+    OnlyAvailable,
+    AllDeadFallback,
+}
+
+/// One ranked candidate. Costs and latencies are whole milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcSmartCandidate {
+    pub node_id: String,
+    /// `u32::MAX` = not selectable.
+    pub cost: u32,
+    pub latency_ms: u32,
+    /// Success rate in per mille (0..=1000).
+    pub success_permille: u16,
+    pub samples: u32,
+    /// `healthy` / `suspect` / `dead` / `probing`.
+    pub health: String,
+}
+
+/// One failed attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcSmartRetry {
+    pub node_id: String,
+    pub phase: IpcFailPhase,
+}
+
+/// Where an attempt failed (spec S4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IpcFailPhase {
+    Connect,
+    Handshake,
+    BeforeFirstByte,
+    AfterFirstByte,
+    UdpNoReply,
 }
