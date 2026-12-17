@@ -32,6 +32,8 @@ mod module_audit;
 #[cfg(feature = "control-plane")]
 mod rule_debug;
 #[cfg(feature = "control-plane")]
+mod site_diagnosis;
+#[cfg(feature = "control-plane")]
 mod smart_config;
 #[cfg(feature = "control-plane")]
 mod smart_explain;
@@ -368,6 +370,36 @@ pub struct SpeedtestResult {
     /// Where the test traffic goes when the tunnel is on (rule → policy /
     /// node), from the rule simulator; empty when it cannot be worked out.
     pub route: String,
+}
+
+/// One-page answer to "why is this site slow or not opening" (P1-7):
+/// the rule, the node and why, DNS, a real connection test through the
+/// tunnel, and a one-line verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteDiagnosis {
+    pub host: String,
+    pub port: u16,
+    pub tunnel_connected: bool,
+    pub matched_rule: String,
+    pub action: String,
+    /// Node (or `直连`) the connection takes.
+    pub node: String,
+    pub route_reason: String,
+    pub resolved_ips: Vec<String>,
+    /// The answer came from the tunnel's Fake-IP range.
+    pub fake_ip: bool,
+    pub dns_ms: Option<u32>,
+    pub connect_ms: Option<u32>,
+    pub tls_ms: Option<u32>,
+    pub ttfb_ms: Option<u32>,
+    pub http_status: Option<u16>,
+    /// `dns`, `connect`, `tls`, `request` or `response`; None = success.
+    pub failed_at: Option<String>,
+    pub error: Option<String>,
+    pub ok: bool,
+    pub verdict: String,
+    /// Plain-text summary to copy and share.
+    pub report_text: String,
 }
 
 /// Complete rule simulation trace for the PRD Rule Debugger.
@@ -7571,6 +7603,43 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::export_config_format(&guard, &format)
+    }
+
+    /// Diagnoses `url_or_domain`: rule, node and why, DNS, and a real
+    /// connection test (through the tunnel when it is on), ending in a
+    /// verdict. Takes up to about 30 s on a dead path.
+    pub fn diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError> {
+        let (host, port) = site_diagnosis::host_port(&url_or_domain);
+        if host.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "请输入网址或域名",
+                false,
+            ));
+        }
+        let sim = self.simulate_rule(host.clone(), None, Some(port)).ok();
+        let fake_ip_range = self.get_fake_ip_range().unwrap_or_default();
+        let (tunnel_on, smart_choice) = match self.smart_status(None) {
+            Ok(groups) => {
+                let choice = groups.iter().find_map(|g| {
+                    g.choices
+                        .iter()
+                        .filter(|c| c.site != "*" && !c.site.starts_with('@'))
+                        .find(|c| host == c.site || host.ends_with(&format!(".{}", c.site)))
+                        .map(|c| (g.group_name.clone(), c.node_name.clone()))
+                });
+                (true, choice)
+            }
+            Err(e) => (e.code != ErrorCode::IpcDisconnected, None),
+        };
+        site_diagnosis::run(site_diagnosis::Context {
+            host,
+            port,
+            sim,
+            tunnel_on,
+            smart_choice,
+            fake_ip_range,
+        })
     }
 
     /// Explains why a particular node is recommended for `domain`, including

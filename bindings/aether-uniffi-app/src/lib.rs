@@ -1241,6 +1241,55 @@ impl From<aether_facade::NodeRouteCandidate> for NodeRouteCandidate {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct SiteDiagnosis {
+    pub host: String,
+    pub port: u16,
+    pub tunnel_connected: bool,
+    pub matched_rule: String,
+    pub action: String,
+    pub node: String,
+    pub route_reason: String,
+    pub resolved_ips: Vec<String>,
+    pub fake_ip: bool,
+    pub dns_ms: Option<u32>,
+    pub connect_ms: Option<u32>,
+    pub tls_ms: Option<u32>,
+    pub ttfb_ms: Option<u32>,
+    pub http_status: Option<u16>,
+    pub failed_at: Option<String>,
+    pub error: Option<String>,
+    pub ok: bool,
+    pub verdict: String,
+    pub report_text: String,
+}
+
+impl From<aether_facade::SiteDiagnosis> for SiteDiagnosis {
+    fn from(v: aether_facade::SiteDiagnosis) -> Self {
+        Self {
+            host: v.host,
+            port: v.port,
+            tunnel_connected: v.tunnel_connected,
+            matched_rule: v.matched_rule,
+            action: v.action,
+            node: v.node,
+            route_reason: v.route_reason,
+            resolved_ips: v.resolved_ips,
+            fake_ip: v.fake_ip,
+            dns_ms: v.dns_ms,
+            connect_ms: v.connect_ms,
+            tls_ms: v.tls_ms,
+            ttfb_ms: v.ttfb_ms,
+            http_status: v.http_status,
+            failed_at: v.failed_at,
+            error: v.error,
+            ok: v.ok,
+            verdict: v.verdict,
+            report_text: v.report_text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct DomainRouteExplanation {
     pub domain: String,
     pub recommended_node: String,
@@ -2092,6 +2141,13 @@ impl ControlPlaneFacade {
 
     pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
         self.inner.export_config_format(format).map_err(Into::into)
+    }
+
+    pub fn diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError> {
+        self.inner
+            .diagnose_site(url_or_domain)
+            .map(Into::into)
+            .map_err(Into::into)
     }
 
     pub fn explain_smart_route(

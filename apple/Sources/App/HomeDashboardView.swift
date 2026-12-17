@@ -226,6 +226,13 @@ struct HomeDashboardView: View {
                     }
 
                     NavigationLink {
+                        SiteDiagnosisView(vm: vm)
+                    } label: {
+                        Label("网站诊断", systemImage: "stethoscope")
+                            .foregroundStyle(.primary)
+                    }
+
+                    NavigationLink {
                         NetworkLabView(vm: vm)
                     } label: {
                         HStack {

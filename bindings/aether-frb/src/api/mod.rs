@@ -7,9 +7,10 @@ use aether_facade::{
     GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
     ModuleAuditReport, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
     RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
-    SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin, SpeedtestResult,
-    SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView, TailscaleStatusView,
-    TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
+    SiteDiagnosis, SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin,
+    SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView,
+    TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick,
+    UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -454,6 +455,10 @@ impl FrbControlPlane {
 
     pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
         self.inner.export_config_format(format)
+    }
+
+    pub fn diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError> {
+        self.inner.diagnose_site(url_or_domain)
     }
 
     pub fn explain_smart_route(

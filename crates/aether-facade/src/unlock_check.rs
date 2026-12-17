@@ -15,7 +15,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(7);
 const SPEEDTEST_TIMEOUT: Duration = Duration::from_secs(12);
 const SPEEDTEST_BYTES: usize = 5_000_000; // 5 MB edge sample
 
-fn build_tls_connector() -> Result<TlsConnector, String> {
+pub(crate) fn build_tls_connector() -> Result<TlsConnector, String> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     #[allow(deprecated)]

@@ -31,6 +31,10 @@ final class AetherViewModel: ObservableObject {
     @Published var groups: [GroupView] = []
     /// Live Activity / Dynamic Island while connected (off by default).
     @Published var liveActivityEnabled: Bool = UserDefaults.standard.bool(forKey: "live_activity_enabled")
+    // Site diagnosis (P1-7)
+    @Published var siteDiagnosis: SiteDiagnosis? = nil
+    @Published var siteDiagnosisError: String? = nil
+    @Published var isDiagnosingSite = false
     // Smart routing (M4.12)
     @Published var smartGroups: [SmartGroupStatus] = []
     @Published var smartPins: [SmartSitePin] = []
@@ -541,6 +545,30 @@ final class AetherViewModel: ObservableObject {
                 case .failure(let err):
                     self.lastError = describeError(err)
                     self.loadGeoDataStatus()
+                }
+            }
+        }
+    }
+
+    // MARK: - Site diagnosis
+
+    func diagnoseSite(_ input: String) {
+        guard let facade, !isDiagnosingSite else { return }
+        let target = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        isDiagnosingSite = true
+        siteDiagnosisError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try facade.diagnoseSite(urlOrDomain: target) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isDiagnosingSite = false
+                switch result {
+                case .success(let d):
+                    self.siteDiagnosis = d
+                case .failure(let err):
+                    self.siteDiagnosis = nil
+                    self.siteDiagnosisError = describeError(err)
                 }
             }
         }
