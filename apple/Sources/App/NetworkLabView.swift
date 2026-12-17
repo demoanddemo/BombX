@@ -158,6 +158,13 @@ struct NetworkLabView: View {
                         .padding(12)
                         .background(grade.color.opacity(0.06))
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        Label(speedRouteText(res), systemImage: "arrow.triangle.branch")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if let err = vm.speedtestError, !vm.isRunningSpeedtest {
+                        Label("测速失败：\(err)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
                     } else if !vm.isRunningSpeedtest {
                         Text("延迟低不代表带宽高。实测真实下载吞吐量，避免拥堵节点。")
                             .font(.footnote)
@@ -307,6 +314,13 @@ struct NetworkLabView: View {
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
+    }
+
+    private func speedRouteText(_ res: SpeedtestResult) -> String {
+        let server = "测速服务器：\(res.serverName)"
+        guard vm.isConnected else { return "\(server)；隧道未连接，走本机网络" }
+        if res.route.isEmpty { return server }
+        return "\(server)；经过 \(res.route)"
     }
 
     private func speedGrade(mbps: Double) -> (label: String, color: Color) {

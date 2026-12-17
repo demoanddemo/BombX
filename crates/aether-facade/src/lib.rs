@@ -365,6 +365,9 @@ pub struct SpeedtestResult {
     pub ttfb_ms: u32,
     pub elapsed_ms: u32,
     pub server_name: String,
+    /// Where the test traffic goes when the tunnel is on (rule → policy /
+    /// node), from the rule simulator; empty when it cannot be worked out.
+    pub route: String,
 }
 
 /// Complete rule simulation trace for the PRD Rule Debugger.
@@ -7478,7 +7481,22 @@ impl ControlPlaneFacade {
 
     /// Runs a real bounded 5 MB HTTPS download throughput speedtest against Cloudflare Global Edge.
     pub fn run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError> {
-        unlock_check::run_throughput_speedtest()
+        let route = self
+            .simulate_rule("speed.cloudflare.com".to_string(), None, Some(443))
+            .map(|r| {
+                if r.final_action == r.resolved_node || r.resolved_node.is_empty() {
+                    format!("{}（{}）", r.final_action, r.matched_rule)
+                } else {
+                    format!(
+                        "{} → {}（{}）",
+                        r.final_action, r.resolved_node, r.matched_rule
+                    )
+                }
+            })
+            .unwrap_or_default();
+        let mut res = unlock_check::run_throughput_speedtest()?;
+        res.route = route;
+        Ok(res)
     }
 
     /// Simulates a request (URL/domain, optional IP & port) against all active rules with a full decision trace.

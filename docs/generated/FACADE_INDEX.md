@@ -164,7 +164,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `SubscriptionImportOptions` | `url: String`, `name: Option<String>`, `user_agent: Option<String>`, `max_nodes: Option<u32>`, `filter_pattern: Option<String>`, `allow_insecure: Option<bool>`, `udp_relay: Option<bool>`, `tcp_fast_open: Option<bool>` |
 | struct | `UnlockServiceResult` | `service: String`, `status: String`, `region: String`, `detail: String`, `latency_ms: u32` |
 | struct | `UnlockCheckReport` | `exit_ip: String`, `country_code: String`, `colo: String`, `exit_latency_ms: u32`, `services: Vec<UnlockServiceResult>` |
-| struct | `SpeedtestResult` | `download_mbps: f64`, `bytes_transferred: u64`, `ttfb_ms: u32`, `elapsed_ms: u32`, `server_name: String` |
+| struct | `SpeedtestResult` | `download_mbps: f64`, `bytes_transferred: u64`, `ttfb_ms: u32`, `elapsed_ms: u32`, `server_name: String`, `route: String` |
 | struct | `RuleSimulationReport` | `host: String`, `port: u16`, `matched_rule: String`, `matched_source: String`, `final_action: String`, `resolved_node: String`, `evaluated_count: u32`, `matched_index: Option<u32>`, `skipped_sample: Vec<String>` |
 | struct | `RuleAuditIssue` | `rule_index: u32`, `severity: String`, `kind: String`, `rule_text: String`, `reason: String` |
 | struct | `RuleAuditReport` | `total_rules: u32`, `issue_count: u32`, `issues: Vec<RuleAuditIssue>` |

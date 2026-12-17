@@ -707,6 +707,7 @@ pub struct SpeedtestResult {
     pub ttfb_ms: u32,
     pub elapsed_ms: u32,
     pub server_name: String,
+    pub route: String,
 }
 
 impl From<aether_facade::SpeedtestResult> for SpeedtestResult {
@@ -717,6 +718,7 @@ impl From<aether_facade::SpeedtestResult> for SpeedtestResult {
             ttfb_ms: v.ttfb_ms,
             elapsed_ms: v.elapsed_ms,
             server_name: v.server_name,
+            route: v.route,
         }
     }
 }

@@ -66,6 +66,7 @@ final class AetherViewModel: ObservableObject {
     @Published var isCheckingUnlock: Bool = false
     @Published var speedtestResult: SpeedtestResult? = nil
     @Published var isRunningSpeedtest: Bool = false
+    @Published var speedtestError: String? = nil
     @Published var simulationReport: RuleSimulationReport? = nil
     @Published var auditReport: RuleAuditReport? = nil
     @Published var routeExplanation: DomainRouteExplanation? = nil
@@ -1132,6 +1133,7 @@ final class AetherViewModel: ObservableObject {
     func runThroughputSpeedtest() {
         guard let facade, !isRunningSpeedtest else { return }
         self.isRunningSpeedtest = true
+        self.speedtestError = nil
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try facade.runThroughputSpeedtest() }
@@ -1141,9 +1143,10 @@ final class AetherViewModel: ObservableObject {
                 switch result {
                 case .success(let res):
                     self.speedtestResult = res
-                    self.lastError = nil
+                    self.speedtestError = nil
                 case .failure(let err):
-                    self.lastError = describeError(err)
+                    self.speedtestResult = nil
+                    self.speedtestError = describeError(err)
                 }
             }
         }

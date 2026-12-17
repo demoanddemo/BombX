@@ -379,7 +379,32 @@ pub fn run_unlock_check() -> Result<UnlockCheckReport, AetherError> {
     }))
 }
 
-/// Runs a real bounded 5 MB HTTPS download speedtest against Cloudflare's global edge.
+/// Least body that makes a throughput figure meaningful.
+const SPEEDTEST_MIN_BYTES: u64 = 256 * 1024;
+
+fn speed_err(msg: impl Into<String>) -> AetherError {
+    AetherError::new(ErrorCode::InternalError, msg, true)
+}
+
+/// HTTP status code of a response head (`HTTP/1.1 200 OK`).
+fn parse_status(head: &[u8]) -> Option<u16> {
+    let line = head.split(|b| *b == b'\n').next()?;
+    let text = std::str::from_utf8(line).ok()?;
+    text.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Throughput in Mbps of `bytes` received over `secs`.
+fn mbps(bytes: u64, secs: f64) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let v = (bytes as f64 * 8.0) / (secs.max(0.05) * 1_000_000.0);
+    (v * 100.0).round() / 100.0
+}
+
+/// Runs a bounded 5 MB HTTPS download against Cloudflare's edge. The
+/// request leaves the app like any other app traffic, so with the tunnel on
+/// it follows the rules (the caller fills in `route`). Throughput counts
+/// body bytes only, from the first body byte; an error status or a too
+/// short download is an error instead of a misleading number.
 pub fn run_throughput_speedtest() -> Result<SpeedtestResult, AetherError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -393,55 +418,102 @@ pub fn run_throughput_speedtest() -> Result<SpeedtestResult, AetherError> {
             .map_err(|e| AetherError::new(ErrorCode::InternalError, e, false))?;
         let tcp = tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect((host, 443)))
             .await
-            .map_err(|_| AetherError::new(ErrorCode::IpcTimeout, "speedtest connect timed out", true))?
-            .map_err(|e| AetherError::new(ErrorCode::InternalError, e.to_string(), true))?;
+            .map_err(|_| AetherError::new(ErrorCode::IpcTimeout, "连接测速服务器超时（7 秒）", true))?
+            .map_err(|e| speed_err(format!("连不上测速服务器：{e}")))?;
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| AetherError::new(ErrorCode::InternalError, "invalid host", false))?;
         let mut tls = tokio::time::timeout(PROBE_TIMEOUT, connector.connect(server_name, tcp))
             .await
-            .map_err(|_| AetherError::new(ErrorCode::IpcTimeout, "speedtest TLS timed out", true))?
-            .map_err(|e| AetherError::new(ErrorCode::InternalError, e.to_string(), true))?;
+            .map_err(|_| AetherError::new(ErrorCode::IpcTimeout, "和测速服务器的 TLS 握手超时", true))?
+            .map_err(|e| speed_err(format!("和测速服务器的 TLS 握手失败：{e}")))?;
 
         let req = format!(
-            "GET /__down?bytes={SPEEDTEST_BYTES} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: BombX/1.0\r\nConnection: close\r\n\r\n"
+            "GET /__down?bytes={SPEEDTEST_BYTES} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: BombX/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
         );
         tls.write_all(req.as_bytes())
             .await
-            .map_err(|e| AetherError::new(ErrorCode::InternalError, e.to_string(), true))?;
+            .map_err(|e| speed_err(format!("发送测速请求失败：{e}")))?;
 
         let mut buf = vec![0u8; 16 * 1024];
-        let mut total_bytes: u64 = 0;
+        let mut head: Vec<u8> = Vec::new();
+        let mut status: Option<u16> = None;
+        let mut body_bytes: u64 = 0;
         let mut ttfb_ms: u32 = 0;
-        let dl_start = Instant::now();
+        let mut body_start: Option<Instant> = None;
+        let mut read_error: Option<String> = None;
 
-        let _ = tokio::time::timeout(SPEEDTEST_TIMEOUT, async {
+        let finished = tokio::time::timeout(SPEEDTEST_TIMEOUT, async {
             loop {
                 match tls.read(&mut buf).await {
                     Ok(0) => break,
                     Ok(n) => {
+                        let chunk = buf.get(..n).unwrap_or_default();
+                        if status.is_some() {
+                            body_bytes = body_bytes.saturating_add(n as u64);
+                            continue;
+                        }
                         if ttfb_ms == 0 {
                             ttfb_ms = u32::try_from(start.elapsed().as_millis())
                                 .unwrap_or(u32::MAX)
                                 .max(1);
                         }
-                        total_bytes = total_bytes.saturating_add(n as u64);
+                        head.extend_from_slice(chunk);
+                        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                            status = Some(parse_status(&head).unwrap_or(0));
+                            body_start = Some(Instant::now());
+                            body_bytes = (head.len() - pos - 4) as u64;
+                            head.truncate(pos);
+                        } else if head.len() > 16 * 1024 {
+                            status = Some(0);
+                            break;
+                        }
                     }
-                    Err(_) => break,
+                    Err(e) => {
+                        read_error = Some(e.to_string());
+                        break;
+                    }
                 }
             }
         })
-        .await;
+        .await
+        .is_ok();
 
-        let elapsed_secs = dl_start.elapsed().as_secs_f64().max(0.05);
-        let mbps = (total_bytes as f64 * 8.0) / (elapsed_secs * 1_000_000.0);
-        let elapsed_ms = u32::try_from(dl_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        match status {
+            None => {
+                return Err(speed_err(match read_error {
+                    Some(e) => format!("测速服务器没有返回数据：{e}"),
+                    None => "测速服务器在 12 秒内没有返回数据".to_string(),
+                }));
+            }
+            Some(code) if !(200..300).contains(&code) => {
+                return Err(speed_err(format!(
+                    "测速服务器返回 HTTP {code}，可能被拦截或限流，稍后再试"
+                )));
+            }
+            Some(_) => {}
+        }
+        if body_bytes < SPEEDTEST_MIN_BYTES {
+            return Err(speed_err(format!(
+                "只收到 {} KB 数据就断开了{}，测不出有效速度",
+                body_bytes / 1024,
+                read_error.map(|e| format!("（{e}）")).unwrap_or_default()
+            )));
+        }
+        let body_elapsed = body_start.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let elapsed_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let server_name = if finished {
+            "Cloudflare 边缘节点".to_string()
+        } else {
+            format!("Cloudflare 边缘节点（12 秒内收到 {} MB，按已收数据计算）", body_bytes / 1_000_000)
+        };
 
         Ok(SpeedtestResult {
-            download_mbps: (mbps * 100.0).round() / 100.0,
-            bytes_transferred: total_bytes,
+            download_mbps: mbps(body_bytes, body_elapsed),
+            bytes_transferred: body_bytes,
             ttfb_ms,
             elapsed_ms,
-            server_name: "Cloudflare Global Edge".to_string(),
+            server_name,
+            route: String::new(),
         })
     })
 }
@@ -450,6 +522,14 @@ pub fn run_throughput_speedtest() -> Result<SpeedtestResult, AetherError> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_and_throughput_helpers() {
+        assert_eq!(parse_status(b"HTTP/1.1 200 OK\r\nA: b"), Some(200));
+        assert_eq!(parse_status(b"HTTP/2 429 Too Many"), Some(429));
+        assert_eq!(parse_status(b"garbage"), None);
+        assert!((mbps(5_000_000, 4.0) - 10.0).abs() < 1e-9);
+    }
 
     #[test]
     fn parse_cf_trace_extracts_ip_loc_colo() {
