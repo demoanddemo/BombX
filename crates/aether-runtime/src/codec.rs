@@ -9,7 +9,10 @@
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use crate::{MAGIC, SCHEMA_VERSION, SELECTION_MAGIC, model::RuntimeProfile, model::SelectionState};
+use crate::{
+    MAGIC, MIN_READ_SCHEMA_VERSION, SCHEMA_VERSION, SELECTION_MAGIC, model::RuntimeProfile,
+    model::RuntimeProfileV3, model::SelectionState,
+};
 
 /// Fixed binary header size in bytes: `MAGIC (4) + SCHEMA_VERSION (2) + generation (8)`.
 pub const HEADER_LEN: usize = 4 + 2 + 8;
@@ -68,7 +71,13 @@ pub fn encode_runtime_profile(profile: &RuntimeProfile) -> Result<Vec<u8>, Runti
 /// Rejects truncated headers, wrong magic, wrong schema version, trailing bytes,
 /// corrupt postcard payloads, and header/payload generation mismatches. Never panics.
 pub fn decode_runtime_profile(bytes: &[u8]) -> Result<RuntimeProfile, RuntimeError> {
-    let (header, profile): (BinaryHeader, RuntimeProfile) = decode_with_header(bytes, MAGIC)?;
+    let header = parse_header(bytes, MAGIC)?;
+    let (header, profile): (BinaryHeader, RuntimeProfile) = if header.schema_version == 3 {
+        let (h, old): (BinaryHeader, RuntimeProfileV3) = decode_with_header(bytes, MAGIC)?;
+        (h, old.into())
+    } else {
+        decode_with_header(bytes, MAGIC)?
+    };
     if header.generation != profile.generation {
         return Err(RuntimeError::GenerationMismatch {
             header: header.generation,
@@ -128,7 +137,9 @@ fn parse_header(bytes: &[u8], expected_magic: [u8; 4]) -> Result<BinaryHeader, R
     let mut ver_bytes = [0u8; 2];
     ver_bytes.copy_from_slice(ver_slice);
     let schema_version = u16::from_le_bytes(ver_bytes);
-    if schema_version != SCHEMA_VERSION {
+    // `selection.bin` has not changed shape since v3; `runtime.bin` v3 is
+    // decoded through `RuntimeProfileV3` (ADR-0019).
+    if !(MIN_READ_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&schema_version) {
         return Err(RuntimeError::UnsupportedSchemaVersion {
             found: schema_version,
             expected: SCHEMA_VERSION,

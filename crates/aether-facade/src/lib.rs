@@ -32,6 +32,8 @@ mod guard;
 #[cfg(feature = "control-plane")]
 mod module_audit;
 #[cfg(feature = "control-plane")]
+mod network_policy;
+#[cfg(feature = "control-plane")]
 mod rule_debug;
 #[cfg(feature = "control-plane")]
 mod site_diagnosis;
@@ -492,6 +494,9 @@ pub struct ImportReport {
     /// be fetched (M4.14).
     pub remote_lists_total: u32,
     pub remote_lists_fetched: u32,
+    /// Per-network policies the document carried (Quantumult X `ssid`
+    /// policies) that were added to the Wi-Fi rules (M4.14, ADR-0019).
+    pub network_policies_added: u32,
 }
 
 /// A section skipped during import and its number of lines.
@@ -499,6 +504,54 @@ pub struct ImportReport {
 pub struct SkippedSectionView {
     pub name: String,
     pub lines: u32,
+}
+
+/// Which network a [`NetworkPolicy`] applies to (M4.14, ADR-0019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkMatch {
+    /// Wi-Fi with exactly this name.
+    Wifi { ssid: String },
+    /// Any Wi-Fi.
+    AnyWifi,
+    /// Cellular data.
+    Cellular,
+}
+
+/// Routing mode a [`NetworkPolicy`] switches to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkRouteMode {
+    Rule,
+    /// Every new connection goes to this policy group (by name).
+    Global {
+        group: String,
+    },
+    Direct,
+}
+
+/// "On this network, group `group` uses `target`" (a node, a group or DIRECT).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkSelection {
+    pub group: String,
+    pub target: String,
+}
+
+/// A per-network rule: on a matching network, switch mode and group
+/// selections for new connections; first match wins (M4.14, ADR-0019, Q26).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkPolicy {
+    /// Empty when saving a new policy; assigned by the core.
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub matcher: NetworkMatch,
+    /// `None` = keep the current mode.
+    pub mode: Option<NetworkRouteMode>,
+    pub selections: Vec<NetworkSelection>,
+    /// Wi-Fi only: the system turns the VPN off on this network (on-demand rules).
+    pub disconnect_vpn: bool,
+    /// Filled by `list_network_policies`: groups / targets missing from the
+    /// current configuration (those parts are ignored). Ignored on save.
+    pub issues: Vec<String>,
 }
 
 /// Target format of [`ControlPlaneFacade::export_profile`] (M4.14).
@@ -1068,7 +1121,9 @@ pub struct ControlPlaneFacade {
 mod control_plane_impl {
     use std::collections::HashMap;
 
-    use crate::{SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSiteChoice};
+    use crate::{
+        NetworkPolicy, SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSiteChoice,
+    };
     use std::fs::File;
     use std::io::Write;
     use std::path::Path;
@@ -1077,7 +1132,7 @@ mod control_plane_impl {
 
     use aether_ir::{
         IrError, IrRule, ParseWarningCode as IrWarnCode, ProfileIR, RuleTarget,
-        WarningScope as IrWarnScope, check_detour_cycles, compile_runtime_bin, parse_subscription,
+        WarningScope as IrWarnScope, check_detour_cycles, parse_subscription,
     };
     use aether_rules::{
         CompileOptions, CompileWarningCode as RulesWarnCode, SourceRule, compile_rules,
@@ -2469,6 +2524,125 @@ mod control_plane_impl {
         crate::rule_debug::export_config_format(format, profile, &extra_rules)
     }
 
+    fn recompile_active(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+    ) -> Result<(), AetherError> {
+        if let Some(pid) = state
+            .active_profile_id
+            .clone()
+            .or_else(|| state.active_config_id.clone())
+        {
+            state.version_reason = Some(crate::guard::VersionReason::Other);
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(())
+    }
+
+    fn policy_store(state: &ControlPlaneState) -> Result<&aether_storage::Storage, AetherError> {
+        state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::InternalError, "storage not available", false)
+        })
+    }
+
+    pub fn list_network_policies(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<NetworkPolicy>, AetherError> {
+        let mut all = crate::network_policy::load(policy_store(state)?);
+        let profile = state
+            .active_profile_id
+            .as_deref()
+            .or(state.active_config_id.as_deref())
+            .and_then(|pid| build_effective_profile(state, pid).ok())
+            .map(|(p, _, _)| p);
+        crate::network_policy::annotate(profile.as_ref(), &mut all);
+        Ok(all)
+    }
+
+    pub fn save_network_policy(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        policy: NetworkPolicy,
+    ) -> Result<NetworkPolicy, AetherError> {
+        let mut policy = crate::network_policy::normalize(policy)?;
+        let store = policy_store(state)?;
+        let mut all = crate::network_policy::load(store);
+        if let Some(slot) = all
+            .iter_mut()
+            .find(|p| !policy.id.is_empty() && p.id == policy.id)
+        {
+            *slot = policy.clone();
+        } else {
+            if all.len() >= crate::network_policy::MAX_POLICIES {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    "Wi-Fi 规则太多了，先删掉几条",
+                    false,
+                ));
+            }
+            policy.id = crate::network_policy::new_id(&all);
+            all.push(policy.clone());
+        }
+        crate::network_policy::store_all(store, &all)?;
+        recompile_active(state, shared_dir, ipc_endpoint)?;
+        Ok(list_network_policies(state)?
+            .into_iter()
+            .find(|p| p.id == policy.id)
+            .unwrap_or(policy))
+    }
+
+    pub fn delete_network_policy(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        id: &str,
+    ) -> Result<(), AetherError> {
+        let store = policy_store(state)?;
+        let mut all = crate::network_policy::load(store);
+        let before = all.len();
+        all.retain(|p| p.id != id);
+        if all.len() == before {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("network policy '{id}' not found"),
+                false,
+            ));
+        }
+        crate::network_policy::store_all(store, &all)?;
+        recompile_active(state, shared_dir, ipc_endpoint)
+    }
+
+    pub fn move_network_policy(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        id: &str,
+        to_index: u32,
+    ) -> Result<(), AetherError> {
+        let store = policy_store(state)?;
+        let mut all = crate::network_policy::load(store);
+        let Some(from) = all.iter().position(|p| p.id == id) else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("network policy '{id}' not found"),
+                false,
+            ));
+        };
+        let p = all.remove(from);
+        let to = (to_index as usize).min(all.len());
+        all.insert(to, p);
+        crate::network_policy::store_all(store, &all)?;
+        recompile_active(state, shared_dir, ipc_endpoint)
+    }
+
+    pub fn vpn_off_wifi_names(state: &ControlPlaneState) -> Result<Vec<String>, AetherError> {
+        Ok(crate::network_policy::vpn_off_ssids(
+            &crate::network_policy::load(policy_store(state)?),
+        ))
+    }
+
     /// Exports the effective profile (what `compile_and_activate` builds)
     /// with its rule-mode rules: user rules, enabled modules, the active
     /// `.conf`, the subscription. Site pins and pending previews are left out
@@ -2794,6 +2968,10 @@ mod control_plane_impl {
                 .map_err(map_storage_err)?;
         }
 
+        let network_policies_added = match &state.storage {
+            Some(store) => crate::network_policy::merge_imported(store, &outcome.extras)?,
+            None => 0,
+        };
         let imported_nodes = outcome.profile.nodes.len() as u32;
         let imported_groups = outcome.profile.groups.len() as u32;
         let imported_rules = outcome.profile.rules.len() as u32;
@@ -2857,6 +3035,7 @@ mod control_plane_impl {
             skipped_sections,
             remote_lists_total,
             remote_lists_fetched,
+            network_policies_added,
         })
     }
 
@@ -3314,7 +3493,15 @@ mod control_plane_impl {
         let disk_max = scan_max_generation(shared_dir);
         let generation = state.next_generation.max(disk_max).saturating_add(1);
 
-        let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
+        let mut runtime_profile =
+            aether_ir::to_runtime_profile(&profile, generation).map_err(map_ir_err)?;
+        if let Some(store) = &state.storage {
+            // ADR-0019: per-network overrides travel with the generation.
+            runtime_profile.network_policies =
+                crate::network_policy::compile(&profile, &crate::network_policy::load(store));
+        }
+        let runtime_bytes = aether_runtime::encode_runtime_profile(&runtime_profile)
+            .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
 
         let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
         let tagged_rules =
@@ -4202,6 +4389,9 @@ mod control_plane_impl {
         options: Option<&SubscriptionImportOptions>,
     ) -> Result<SubscriptionView, AetherError> {
         let mut outcome = parse_source(state, &fetched.body).map_err(map_ir_err)?;
+        if let Some(store) = &state.storage {
+            crate::network_policy::merge_imported(store, &outcome.extras)?;
+        }
         // M4.11: the same URL added again refreshes the existing subscription.
         let existing_profile_id =
             existing_profile_id.or_else(|| find_subscription_by_url(state, url));
@@ -6820,6 +7010,18 @@ mod control_plane_impl {
 
 #[cfg(feature = "control-plane")]
 impl ControlPlaneFacade {
+    fn lock_state(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, control_plane_impl::ControlPlaneState>, AetherError> {
+        self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })
+    }
+
     /// Open SQLite, migrate schema, prepare `shared_dir` (SPEC §5.7 layout).
     pub fn init(
         data_dir: String,
@@ -8472,6 +8674,55 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::export_config_format(&guard, &format)
+    }
+
+    /// Per-network rules in priority order, each with `issues` for parts the
+    /// current configuration cannot satisfy (M4.14, ADR-0019).
+    pub fn list_network_policies(&self) -> Result<Vec<NetworkPolicy>, AetherError> {
+        let guard = self.lock_state()?;
+        control_plane_impl::list_network_policies(&guard)
+    }
+
+    /// Adds (empty `id`) or replaces a per-network rule, then recompiles so
+    /// the tunnel picks it up. Returns the stored rule.
+    pub fn save_network_policy(&self, policy: NetworkPolicy) -> Result<NetworkPolicy, AetherError> {
+        let mut guard = self.lock_state()?;
+        control_plane_impl::save_network_policy(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            policy,
+        )
+    }
+
+    /// Deletes a per-network rule and recompiles.
+    pub fn delete_network_policy(&self, id: String) -> Result<(), AetherError> {
+        let mut guard = self.lock_state()?;
+        control_plane_impl::delete_network_policy(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &id,
+        )
+    }
+
+    /// Moves a per-network rule to `to_index` (first match wins) and recompiles.
+    pub fn move_network_policy(&self, id: String, to_index: u32) -> Result<(), AetherError> {
+        let mut guard = self.lock_state()?;
+        control_plane_impl::move_network_policy(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &id,
+            to_index,
+        )
+    }
+
+    /// Wi-Fi names on which the system should turn the VPN off: the shell
+    /// installs them as on-demand rules (ADR-0019 §5).
+    pub fn vpn_off_wifi_names(&self) -> Result<Vec<String>, AetherError> {
+        let guard = self.lock_state()?;
+        control_plane_impl::vpn_off_wifi_names(&guard)
     }
 
     /// Exports the active configuration (nodes, groups, rules, DNS) to

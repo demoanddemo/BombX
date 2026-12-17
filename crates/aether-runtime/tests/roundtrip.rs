@@ -246,6 +246,7 @@ fn full_sample_profile(generation: u64) -> RuntimeProfile {
             fake_ip_range: Some("28.0.0.0/8".to_string()),
             fake_ip_filter: vec!["+.lan".to_string(), "time.apple.com".to_string()],
         },
+        network_policies: Vec::new(),
     }
 }
 
@@ -382,4 +383,51 @@ fn rejects_corrupt_payload_without_panicking() {
     let truncated = &encoded[..HEADER_LEN + 1];
     let err = decode_runtime_profile(truncated).unwrap_err();
     assert!(matches!(err, RuntimeError::DecodeFailed(_)));
+}
+
+#[test]
+fn schema4_network_policies_round_trip() {
+    use aether_runtime::{NetworkMatch, NetworkMode, RuntimeNetworkPolicy};
+    let mut profile = full_sample_profile(11);
+    profile.network_policies = vec![
+        RuntimeNetworkPolicy {
+            name: "Home".to_string(),
+            matcher: NetworkMatch::Wifi("Home Wi-Fi".to_string()),
+            mode: Some(NetworkMode::Direct),
+            selections: Vec::new(),
+        },
+        RuntimeNetworkPolicy {
+            name: "Cell".to_string(),
+            matcher: NetworkMatch::Cellular,
+            mode: Some(NetworkMode::Global("g-main".to_string())),
+            selections: vec![("g-main".to_string(), "DIRECT".to_string())],
+        },
+        RuntimeNetworkPolicy {
+            name: "Any".to_string(),
+            matcher: NetworkMatch::AnyWifi,
+            mode: Some(NetworkMode::Rule),
+            selections: Vec::new(),
+        },
+    ];
+    let encoded = encode_runtime_profile(&profile).expect("encode");
+    assert_eq!(peek_runtime_header(&encoded).unwrap().schema_version, 4);
+    assert_eq!(decode_runtime_profile(&encoded).expect("decode"), profile);
+}
+
+#[test]
+fn schema3_runtime_bin_still_decodes_without_policies() {
+    // A v3 payload is a v4 payload without the trailing (empty) policy list.
+    let profile = full_sample_profile(12);
+    assert!(profile.network_policies.is_empty());
+    let mut v3 = encode_runtime_profile(&profile).expect("encode");
+    assert_eq!(v3.pop(), Some(0), "empty Vec encodes as a single 0 byte");
+    v3[4..6].copy_from_slice(&3u16.to_le_bytes());
+    assert_eq!(decode_runtime_profile(&v3).expect("v3 decodes"), profile);
+
+    // Schema 2 is refused.
+    v3[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert!(matches!(
+        decode_runtime_profile(&v3),
+        Err(RuntimeError::UnsupportedSchemaVersion { found: 2, .. })
+    ));
 }

@@ -735,6 +735,7 @@ mod tests {
             ],
             groups: vec![],
             dns: RuntimeDnsConfig::default(),
+            network_policies: Vec::new(),
         };
 
         let reg = OutboundRegistry::from_runtime_profile(&profile);

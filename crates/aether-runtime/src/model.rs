@@ -338,6 +338,68 @@ pub struct RuntimeProfile {
     pub groups: Vec<RuntimeGroup>,
     pub default_group_id: Option<String>,
     pub dns: RuntimeDnsConfig,
+    /// Schema 4 (ADR-0019): per-network overrides, first match wins.
+    pub network_policies: Vec<RuntimeNetworkPolicy>,
+}
+
+/// Which network a [`RuntimeNetworkPolicy`] applies to (ADR-0019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkMatch {
+    /// Wi-Fi with exactly this SSID.
+    Wifi(String),
+    /// Any Wi-Fi.
+    AnyWifi,
+    /// Cellular data.
+    Cellular,
+}
+
+/// Routing mode forced by a [`RuntimeNetworkPolicy`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkMode {
+    /// Match rules as usual.
+    Rule,
+    /// Every new connection goes to this group id.
+    Global(String),
+    /// Every new connection goes DIRECT.
+    Direct,
+}
+
+/// One per-network override compiled into `runtime.bin` (ADR-0019).
+/// Group and node ids are resolved at compile time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeNetworkPolicy {
+    /// Display name, used in the decision trace and the log.
+    pub name: String,
+    pub matcher: NetworkMatch,
+    /// `None` = keep the current mode.
+    pub mode: Option<NetworkMode>,
+    /// `(group_id, node_id)` selections laid over the manual ones.
+    pub selections: Vec<(String, String)>,
+}
+
+/// Schema 3 layout, decoded only to read an old `runtime.bin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RuntimeProfileV3 {
+    pub generation: u64,
+    pub profile_id: String,
+    pub nodes: Vec<RuntimeNode>,
+    pub groups: Vec<RuntimeGroup>,
+    pub default_group_id: Option<String>,
+    pub dns: RuntimeDnsConfig,
+}
+
+impl From<RuntimeProfileV3> for RuntimeProfile {
+    fn from(v: RuntimeProfileV3) -> Self {
+        Self {
+            generation: v.generation,
+            profile_id: v.profile_id,
+            nodes: v.nodes,
+            groups: v.groups,
+            default_group_id: v.default_group_id,
+            dns: v.dns,
+            network_policies: Vec::new(),
+        }
+    }
 }
 
 /// Persisted manual node selection stored in `shared/state/selection.bin` (SPEC §5.7).

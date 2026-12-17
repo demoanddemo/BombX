@@ -126,6 +126,7 @@ fn profile(generation: u64) -> RuntimeProfile {
         groups: Vec::new(),
         default_group_id: None,
         dns: RuntimeDnsConfig::default(),
+        network_policies: Vec::new(),
     }
 }
 

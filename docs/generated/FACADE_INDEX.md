@@ -115,6 +115,11 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `list_recent_connections(&self, limit: u16) -> Result<Vec<ConnectionSummary>, AetherError>`
 - `audit_rules(&self) -> Result<RuleAuditReport, AetherError>`
 - `export_config_format(&self, format: String) -> Result<String, AetherError>`
+- `list_network_policies(&self) -> Result<Vec<NetworkPolicy>, AetherError>`
+- `save_network_policy(&self, policy: NetworkPolicy) -> Result<NetworkPolicy, AetherError>`
+- `delete_network_policy(&self, id: String) -> Result<(), AetherError>`
+- `move_network_policy(&self, id: String, to_index: u32) -> Result<(), AetherError>`
+- `vpn_off_wifi_names(&self) -> Result<Vec<String>, AetherError>`
 - `export_profile(&self, format: ExportFormat, include_secrets: bool) -> Result<ExportResult, AetherError>`
 - `diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError>`
 - `explain_smart_route(&self, domain: String) -> Result<DomainRouteExplanation, AetherError>`
@@ -184,8 +189,12 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
-| struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>`, `skipped_sections: Vec<SkippedSectionView>`, `remote_lists_total: u32`, `remote_lists_fetched: u32` |
+| struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>`, `skipped_sections: Vec<SkippedSectionView>`, `remote_lists_total: u32`, `remote_lists_fetched: u32`, `network_policies_added: u32` |
 | struct | `SkippedSectionView` | `name: String`, `lines: u32` |
+| enum | `NetworkMatch` | `Wifi { … }`, `AnyWifi`, `Cellular` |
+| enum | `NetworkRouteMode` | `Rule`, `Global { … }`, `Direct` |
+| struct | `NetworkSelection` | `group: String`, `target: String` |
+| struct | `NetworkPolicy` | `id: String`, `name: String`, `enabled: bool`, `matcher: NetworkMatch`, `mode: Option<NetworkRouteMode>`, `selections: Vec<NetworkSelection>`, `disconnect_vpn: bool`, `issues: Vec<String>` |
 | enum | `ExportFormat` | `Clash`, `SingBox`, `Surge`, `Shadowrocket`, `QuantumultX`, `Loon` |
 | struct | `ExportResult` | `text: String`, `file_name: String`, `unsupported: Vec<String>`, `includes_secrets: bool` |
 | enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet`, `ApproximateMatch` |

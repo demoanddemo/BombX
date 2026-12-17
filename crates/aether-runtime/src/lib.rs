@@ -19,15 +19,21 @@ pub const SELECTION_MAGIC: [u8; 4] = *b"ASEL";
 
 /// Bump on any breaking change to the encoded schema.
 /// v3 (ADR-0017): `RuntimeGroup.smart`.
-pub const SCHEMA_VERSION: u16 = 3;
+/// v4 (ADR-0019): `RuntimeProfile.network_policies`; a v3 file still decodes,
+/// with no policies.
+pub const SCHEMA_VERSION: u16 = 4;
+
+/// Oldest schema the decoders still read.
+pub const MIN_READ_SCHEMA_VERSION: u16 = 3;
 
 pub use codec::{
     BinaryHeader, HEADER_LEN, RuntimeError, decode_runtime_profile, decode_selection_state,
     encode_runtime_profile, encode_selection_state, peek_runtime_header, peek_selection_header,
 };
 pub use model::{
-    BuiltInTarget, GroupMember, GroupStrategy, ProtocolConfig, ProtocolKind, RealityConfig,
-    RuntimeDnsConfig, RuntimeDnsPolicy, RuntimeGroup, RuntimeHostEntry, RuntimeNode,
-    RuntimeNodeWeight, RuntimeProfile, RuntimeSiteGroup, RuntimeSmartConfig, RuntimeSmartPin,
-    SelectionState, SiteScope, TlsConfig, TransportConfig,
+    BuiltInTarget, GroupMember, GroupStrategy, NetworkMatch, NetworkMode, ProtocolConfig,
+    ProtocolKind, RealityConfig, RuntimeDnsConfig, RuntimeDnsPolicy, RuntimeGroup,
+    RuntimeHostEntry, RuntimeNetworkPolicy, RuntimeNode, RuntimeNodeWeight, RuntimeProfile,
+    RuntimeSiteGroup, RuntimeSmartConfig, RuntimeSmartPin, SelectionState, SiteScope, TlsConfig,
+    TransportConfig,
 };

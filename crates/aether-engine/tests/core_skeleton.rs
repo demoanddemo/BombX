@@ -51,6 +51,7 @@ fn write_generation(shared_dir: &Path, generation: u64, corrupt_rules: bool) {
         }],
         default_group_id: Some("Proxy".to_string()),
         dns: RuntimeDnsConfig::default(),
+        network_policies: Vec::new(),
     };
     let rt_bytes = encode_runtime_profile(&profile).unwrap();
     std::fs::write(gen_dir.join("runtime.bin"), &rt_bytes).unwrap();

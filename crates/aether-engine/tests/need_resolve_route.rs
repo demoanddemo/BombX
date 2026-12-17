@@ -156,6 +156,7 @@ fn loaded(m: RuleMatcher) -> Arc<LoadedGeneration> {
             groups: Vec::new(),
             default_group_id: None,
             dns: RuntimeDnsConfig::default(),
+            network_policies: Vec::new(),
         },
         matcher: m,
     })
