@@ -1301,6 +1301,18 @@
           "strategy": "SmartAuto"
         }
       ]
+    },
+    {
+      "file": "export/source.yaml",
+      "detected_format": "Clash",
+      "note": "M4.14 T4 export round-trip source; RULE-SET names resolve to the rule-provider URL",
+      "expect": {
+        "result": "ok",
+        "nodes": 11,
+        "groups": 4,
+        "rules": 11,
+        "warnings": []
+      }
     }
   ]
 }

@@ -1,0 +1,44 @@
+# Synthetic profile used as the export round-trip source (M4.14 T4).
+# Documentation-range addresses and fake credentials only.
+mixed-port: 7890
+proxies:
+  - {name: "HK SS", type: ss, server: 198.51.100.21, port: 8388, cipher: aes-128-gcm, password: "ss-pass"}
+  - {name: "JP Trojan", type: trojan, server: 203.0.113.30, port: 443, password: "trojan-pass", sni: jp.example.com}
+  - {name: "KR VMess WS", type: vmess, server: vm.example.com, port: 443, uuid: "00000000-0000-4000-8000-000000000002", alterId: 0, cipher: auto, tls: true, servername: vm.example.com, network: ws, ws-opts: {path: /ws, headers: {Host: vm.example.com}}}
+  - {name: "US VLESS Reality", type: vless, server: 203.0.113.40, port: 443, uuid: "00000000-0000-4000-8000-000000000001", flow: xtls-rprx-vision, tls: true, servername: www.example.com, client-fingerprint: chrome, reality-opts: {public-key: dGVzdC1wdWJrZXk, short-id: 0123abcd}}
+  - {name: "SG VLESS gRPC", type: vless, server: 203.0.113.41, port: 443, uuid: "00000000-0000-4000-8000-000000000003", tls: true, servername: grpc.example.com, network: grpc, grpc-opts: {grpc-service-name: svc}}
+  - {name: "SG Hy2", type: hysteria2, server: hy.example.com, port: 8443, password: "hy2-pass", sni: hy.example.com, obfs: salamander, obfs-password: "salamander-secret", down: 100}
+  - {name: "TW TUIC", type: tuic, server: 203.0.113.50, port: 443, uuid: "00000000-0000-4000-8000-000000000004", password: "tuic-pass", sni: tuic.example.com, congestion-controller: bbr}
+  - {name: "DE WG", type: wireguard, server: 198.51.100.60, port: 51820, private-key: "wg-private-key", public-key: "wg-public-key", ip: 10.0.0.2, mtu: 1280}
+  - {name: "Home Socks", type: socks5, server: 192.0.2.72, port: 1080, username: user, password: "socks-pass"}
+  - {name: "Office HTTP", type: http, server: 192.0.2.73, port: 8080, username: user, password: "http-pass"}
+  - {name: "FR AnyTLS", type: anytls, server: 203.0.113.60, port: 443, password: "anytls-pass", sni: any.example.com}
+proxy-groups:
+  - {name: Select, type: select, proxies: [Auto, Fallback, "HK SS", "JP Trojan", DIRECT]}
+  - {name: Auto, type: url-test, proxies: ["HK SS", "JP Trojan", "KR VMess WS", "US VLESS Reality", "SG Hy2"], url: "http://www.gstatic.com/generate_204", interval: 600}
+  - {name: Fallback, type: fallback, proxies: ["JP Trojan", "TW TUIC", "Home Socks"], url: "http://www.gstatic.com/generate_204", interval: 300}
+  - {name: Balance, type: load-balance, proxies: ["HK SS", "SG VLESS gRPC", "DE WG", "Office HTTP", "FR AnyTLS"], url: "http://www.gstatic.com/generate_204", interval: 300}
+rule-providers:
+  ads: {type: http, behavior: classical, url: "https://rules.example.com/ads.list", path: ./ads.list, interval: 86400}
+rules:
+  - DOMAIN,www.example.com,Select
+  - DOMAIN-SUFFIX,example.org,DIRECT
+  - DOMAIN-KEYWORD,ads,REJECT
+  - IP-CIDR,203.0.113.0/24,DIRECT,no-resolve
+  - IP-CIDR6,2001:db8::/32,Select
+  - GEOIP,CN,DIRECT
+  - IP-ASN,64500,Balance
+  - RULE-SET,ads,REJECT
+  - DST-PORT,8443,Auto
+  - AND,((DOMAIN-SUFFIX,example.net),(NETWORK,udp)),REJECT
+  - MATCH,Select
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  nameserver: [223.5.5.5, "https://dns.example.net/dns-query"]
+  nameserver-policy:
+    "+.corp.example": 192.0.2.53
+  fake-ip-filter: ["+.lan"]
+hosts:
+  nas.home: 192.168.1.10

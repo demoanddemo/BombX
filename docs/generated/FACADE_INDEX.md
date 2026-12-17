@@ -115,6 +115,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `list_recent_connections(&self, limit: u16) -> Result<Vec<ConnectionSummary>, AetherError>`
 - `audit_rules(&self) -> Result<RuleAuditReport, AetherError>`
 - `export_config_format(&self, format: String) -> Result<String, AetherError>`
+- `export_profile(&self, format: ExportFormat, include_secrets: bool) -> Result<ExportResult, AetherError>`
 - `diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError>`
 - `explain_smart_route(&self, domain: String) -> Result<DomainRouteExplanation, AetherError>`
 - `pin_domain_node(&self, domain: String, node_name: String) -> Result<CompileSummary, AetherError>`
@@ -185,6 +186,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
 | struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>`, `skipped_sections: Vec<SkippedSectionView>`, `remote_lists_total: u32`, `remote_lists_fetched: u32` |
 | struct | `SkippedSectionView` | `name: String`, `lines: u32` |
+| enum | `ExportFormat` | `Clash`, `SingBox`, `Surge`, `Shadowrocket`, `QuantumultX`, `Loon` |
+| struct | `ExportResult` | `text: String`, `file_name: String`, `unsupported: Vec<String>`, `includes_secrets: bool` |
 | enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet`, `ApproximateMatch` |
 | struct | `CompileWarning` | `rule_index: u32`, `code: CompileWarningCode`, `detail: String` |
 | struct | `CompileSummary` | `generation: u64`, `runtime_bytes: u64`, `rule_blob_bytes: u64`, `rule_count: u32`, `compile_ms: u32`, `warnings: Vec<CompileWarning>` |

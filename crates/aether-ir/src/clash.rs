@@ -224,6 +224,20 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
                 continue;
             };
             match parse_rule_line(line) {
+                // `RULE-SET,<provider>` → the provider's URL, so the list is
+                // fetched like Surge / QX remote lists (M4.14).
+                Ok(IrRule::RuleSet { name, target }) => {
+                    let url = map_get(map, "rule-providers")
+                        .and_then(Yaml::as_hash)
+                        .and_then(|p| map_get(p, &name))
+                        .and_then(Yaml::as_hash)
+                        .and_then(|p| yaml_str(p, "url"))
+                        .map(str::to_string);
+                    rules.push(IrRule::RuleSet {
+                        name: url.unwrap_or(name),
+                        target,
+                    });
+                }
                 Ok(rule) => rules.push(rule),
                 Err(detail) => warnings.push(ParseWarning {
                     scope: WarningScope::Rule,

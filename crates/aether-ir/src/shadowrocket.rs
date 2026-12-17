@@ -485,7 +485,10 @@ pub(crate) fn build_conf_node(
             obfs_type: kv.get("obfs").cloned(),
             obfs_password: kv.get("obfs-password").cloned(),
             up_mbps: kv.get("up-mbps").and_then(|v| v.parse().ok()),
-            down_mbps: kv.get("down-mbps").and_then(|v| v.parse().ok()),
+            down_mbps: kv
+                .get("down-mbps")
+                .or_else(|| kv.get("download-bandwidth"))
+                .and_then(|v| v.parse().ok()),
             hop_ports: kv.get("hop-ports").cloned(),
             hop_interval_secs: kv.get("hop-interval").and_then(|v| v.parse().ok()),
         },

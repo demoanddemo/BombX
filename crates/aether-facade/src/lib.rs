@@ -501,6 +501,29 @@ pub struct SkippedSectionView {
     pub lines: u32,
 }
 
+/// Target format of [`ControlPlaneFacade::export_profile`] (M4.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExportFormat {
+    Clash,
+    SingBox,
+    Surge,
+    Shadowrocket,
+    QuantumultX,
+    Loon,
+}
+
+/// An exported configuration (M4.14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportResult {
+    pub text: String,
+    /// Suggested file name, such as `BombX.yaml`.
+    pub file_name: String,
+    /// One line per item the format cannot express (not exported).
+    pub unsupported: Vec<String>,
+    /// `false` = share copy: passwords, UUIDs and keys replaced by a placeholder.
+    pub includes_secrets: bool,
+}
+
 /// Machine-readable reason a rule was skipped or altered at compile time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompileWarningCode {
@@ -1069,11 +1092,11 @@ mod control_plane_impl {
 
     use super::{
         AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConfigFileView,
-        ConnectionSummary, DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView,
-        ImportReport, LocalProxyConfig, ModuleView, NodeView, ParseWarning, ParseWarningCode,
-        ProxyProtocol, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind,
-        RuleTestResult, RuleView, SkippedSectionView, SubscriptionImportOptions,
-        SubscriptionUpdateReport, SubscriptionView, WarningScope,
+        ConnectionSummary, DailyTrafficView, ErrorCode, ExportFormat, ExportResult, GroupStrategy,
+        GroupView, HostMappingView, ImportReport, LocalProxyConfig, ModuleView, NodeView,
+        ParseWarning, ParseWarningCode, ProxyProtocol, RewriteRuleView, RewriteTestResult,
+        RoutingMode, RuleAction, RuleMatchKind, RuleTestResult, RuleView, SkippedSectionView,
+        SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -2444,6 +2467,91 @@ mod control_plane_impl {
             .map(|p| p.rules.clone())
             .unwrap_or_default();
         crate::rule_debug::export_config_format(format, profile, &extra_rules)
+    }
+
+    /// Exports the effective profile (what `compile_and_activate` builds)
+    /// with its rule-mode rules: user rules, enabled modules, the active
+    /// `.conf`, the subscription. Site pins and pending previews are left out
+    /// (M4.14 T4, Q25).
+    pub fn export_profile(
+        state: &ControlPlaneState,
+        format: ExportFormat,
+        include_secrets: bool,
+    ) -> Result<ExportResult, AetherError> {
+        let Some(pid) = state
+            .active_profile_id
+            .as_deref()
+            .or(state.active_config_id.as_deref())
+        else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "还没有可导出的配置",
+                false,
+            ));
+        };
+        let (mut profile, _pins, _) = build_effective_profile(state, pid)?;
+        profile.groups.retain(|g| !g.name.starts_with("__pin_"));
+
+        let mut unsupported = Vec::new();
+        let mut rules: Vec<IrRule> = Vec::new();
+        let mut extra: Vec<SourceRule> = Vec::new();
+        if let Some(store) = &state.storage {
+            for ov in store.list_user_override_rules().map_err(map_storage_err)? {
+                if let Some(sr) = user_override_to_source_rule(&ov) {
+                    extra.push(sr);
+                }
+            }
+            extra.extend(collect_enabled_module_rules(store)?);
+        }
+        let mut unparsed = 0u32;
+        for sr in &extra {
+            match aether_ir::rule_parse::parse_rule_line(&crate::rule_debug::format_source_rule(sr))
+            {
+                Ok(r) => rules.push(r),
+                Err(_) => unparsed += 1,
+            }
+        }
+        if unparsed > 0 {
+            unsupported.push(format!("{unparsed} 条用户规则或模块规则无法转换，未导出"));
+        }
+        if let Some(cfg_id) = state.active_config_id.as_deref()
+            && cfg_id != pid
+            && let Some(cfg) = state.profiles.get(cfg_id)
+        {
+            rules.extend(cfg.rules.iter().cloned());
+        }
+        rules.extend(profile.rules.iter().cloned());
+        // Only the first FINAL counts; later ones are unreachable.
+        if let Some(first) = rules.iter().position(|r| matches!(r, IrRule::Final { .. })) {
+            let mut i = 0usize;
+            rules.retain(|r| {
+                let keep = i <= first || !matches!(r, IrRule::Final { .. });
+                i += 1;
+                keep
+            });
+        } else if let Some(g) = profile.groups.first() {
+            rules.push(IrRule::Final {
+                target: RuleTarget::GroupOrNode(g.name.clone()),
+            });
+        }
+        profile.rules = rules;
+
+        let fmt = match format {
+            ExportFormat::Clash => aether_ir::export::ExportFormat::Clash,
+            ExportFormat::SingBox => aether_ir::export::ExportFormat::SingBox,
+            ExportFormat::Surge => aether_ir::export::ExportFormat::Surge,
+            ExportFormat::Shadowrocket => aether_ir::export::ExportFormat::Shadowrocket,
+            ExportFormat::QuantumultX => aether_ir::export::ExportFormat::QuantumultX,
+            ExportFormat::Loon => aether_ir::export::ExportFormat::Loon,
+        };
+        let out = aether_ir::export::export_profile(&profile, fmt, include_secrets);
+        unsupported.extend(out.unsupported);
+        Ok(ExportResult {
+            text: out.text,
+            file_name: fmt.file_name().to_string(),
+            unsupported,
+            includes_secrets: include_secrets,
+        })
     }
 
     fn ensure_default_group(profile: &mut ProfileIR) {
@@ -8364,6 +8472,24 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::export_config_format(&guard, &format)
+    }
+
+    /// Exports the active configuration (nodes, groups, rules, DNS) to
+    /// `format`. `include_secrets = false` gives the share copy with every
+    /// password, UUID and key replaced by `REPLACE_ME` (M4.14, Q25).
+    pub fn export_profile(
+        &self,
+        format: ExportFormat,
+        include_secrets: bool,
+    ) -> Result<ExportResult, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::export_profile(&guard, format, include_secrets)
     }
 
     /// Diagnoses `url_or_domain`: rule, node and why, DNS, and a real
