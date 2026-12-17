@@ -11,6 +11,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after the empty-refresh subscription fix (`subscription_empty_refresh_guard` 3/3) |
 | 2026-12-17 | `docs/plans/M4.12/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (all baseline steps + `smart::stats`, `smart::measure` 7/7, `smart_scenarios` 10/10, A8 bench < 4 MiB, ipc codec, `m412_smart_import` 5/5, `m412_smart_facade` 4/4, data-plane clippy, isolation) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after M4.12 T11 |
 | 2026-12-17 | `docs/plans/M4.9/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (baseline steps + `m49_takeover_mode` + macOS unsigned build) |
@@ -65,6 +66,7 @@
 
 ## Next step
 Owner verification list (nothing below can be done by the agent):
+- M4.13 update guardrails: review `docs/plans/M4.13.md` + ADR-0018 (facade additions are a red line), answer Q19–Q22; then copy `docs/plans/M4.13/gate_proposal.sh` → `scripts/gates/m4_13.sh`.
 - Copy gate proposals into `scripts/gates/`: `docs/plans/M4.8/gate_proposal.sh` → `m4_8.sh`, `M4.9` → `m4_9.sh`, `M4.10` → `m4_10.sh`, `M4.11` → `m4_11.sh`.
 - Review ADRs: 0015 (IPC v1.2 decision trace), 0016 (`runtime.bin` schema v2 + IPC v1.3 `UpstreamFakeIp`).
 - `[H]` M4.6 (2 checks), M4.7 (gRPC / H2 on iPhone incl. speed test; 20 gRPC nodes × 50 streams memory), M4.8 (decision chain within 3 taps; simulator agrees), M4.10 (soft-router fake IPs go direct; Fake-IP range change; `quic://` DNS), M4.11 (rename survives update + report; hourly auto update).
@@ -88,6 +90,7 @@ Owner verification list (nothing below can be done by the agent):
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Owner sent another AI's "ProxyAgentKit" pack; compared it with the repo and the owner approved both follow-ups ("可以做"). Fixed: a subscription refresh that parsed to 0 nodes (empty Clash list, error page with a link, only broken URIs) wiped the previous nodes; now kept, failure recorded, `ParseFailed` (`baed017`; `subscription_empty_refresh_guard` 3/3, fixtures in `test-fixtures/subscriptions/regression/`, manifest updated). `baseline.sh` PASS (exit 0). Wrote M4.13 "update guardrails" plan `docs/plans/M4.13.md`, gate proposal, ADR-0018 (Proposed), Q19–Q22; docs only, stopped for owner review (AGENTS.md §4.2). Work is on branch `claude/project-thread-1mtlon` (from `claude/project-thread-sfu30d`).
 - 2026-12-17 — Polish list (owner: everything except battery / endurance; MITM / scripts out): WidgetKit extension `BombXWidgets-iOS` (status widget, iOS 18 Control Center toggle, Live Activity off by default) + App Shortcuts (`1659ab9`); three-step onboarding (`d7fb207`); facade `diagnose_site` + 网站诊断 page (`a41a9f7`); smart summary line on Home groups. `baseline.sh` PASS (exit 0); iOS + macOS build; not installed (phone away). Not done from P0-5: weekly "manual switches vs automatic failovers" counter (needs persisted counters).
 - 2026-12-17 — iOS polish ("按推荐来"): Network Lab speed test reports real failures + route (`0671dc2`); remaining English UI text in Chinese (`1ff46ce`); tunnel memory reading via new data-plane `report_memory_footprint` and smart-routing exploration (`SMART_EXPLORE_EVERY` = 20, reason `explore`, A4 test skips explorations; `8f88e38`); error banner on every page. `baseline.sh` PASS (exit 0), iOS + macOS build. Not installed: owner took the iPhone away ("编译后不要试图安装"). No iOS simulator runtime on this Mac, so the visual walkthrough waits for the owner.
 - 2026-12-17 — M4.12 implemented per the approved plan: commits `bb827d6` (core + bench), `0c0caf1` (data plane), `88d10b3` (config / import / upgrade / pins), `4033919` (IPC + iOS page). Gate proposal self-test PASS (exit 0); iOS and macOS builds succeed; app installed on the iPhone 13 Pro Max.
