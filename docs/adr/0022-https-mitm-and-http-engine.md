@@ -1,6 +1,6 @@
 # 0022 — HTTPS MITM 与 HTTP 改写引擎：拦截位置、CA 与 Keychain、HTTP/1.1、正则
 
-- **状态**：Proposed
+- **状态**：Accepted（维护者 2026-12-18 "都按推荐来"）
 - **日期**：2026-12-18
 - **提出者**：agent
 - **关联**：`docs/plans/M4.15.md` §2.1–2.3；SPEC §1.2、§3、§5.3、§5.4；ADR-0010（放开 MITM，Accepted）、ADR-0012 / Q12（`regex-lite`）；Q37、Q40、Q41、Q44

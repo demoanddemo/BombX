@@ -44,8 +44,8 @@
 
 以下内容**禁止**在未经 ADR 批准的情况下实现。导入时遇到相关配置，按"跳过 + 告警"处理。
 
-- HTTPS MITM / 证书注入 / 报文解密；HTTP Header / URL 重写；脚本引擎（Shadowrocket `[Script]`、JS 规则等）。
-- 本地 HTTP / SOCKS5 入站代理（v1 只有 TUN 入站）。
+- ~~HTTPS MITM / 证书注入 / 报文解密；HTTP Header / URL 重写；脚本引擎~~：已由 ADR-0010 放开，做法以 ADR-0022（MITM 与 HTTP 引擎）、ADR-0023（QuickJS-ng 脚本引擎，取代 ADR-0010 §2 的脚本条款）、ADR-0024（`runtime.bin` schema 5 与脚本文件）、ADR-0025（模块）为准（M4.15）。仍不做：HTTP/2 / HTTP/3 MITM、`rule` / `dns` 类脚本（会改变匹配语义）。
+- ~~本地 HTTP / SOCKS5 入站代理~~：已由 ADR-0010 放开（M4.5）。
 - 数据面远程拉取任何内容（订阅、rule-provider、GEO 数据都由控制面获取并编译）。
 - 内置节点、订阅链接、推广内容、第三方遥测 SDK。
 - iOS 上按进程分流（系统不提供；`ProcessName` 规则仅 macOS，M4）。
@@ -93,7 +93,8 @@ Control Plane（UI 进程） = aether-facade[control-plane]
                 │  原子发布（§5.7） + IPC（docs/IPC_PROTOCOL.md）
                 ▼
 Data Plane（隧道 / daemon 进程） = aether-facade[data-plane]
-  aether-engine（tokio + TUN + 出站 + DNS + Smart Router）
+  aether-engine（tokio + TUN + 出站 + DNS + Smart Router + MITM / HTTP 引擎）
+  aether-script（QuickJS-ng 脚本沙箱，ADR-0023；控制面也用它做语法检查与试运行）
   aether-rules[mmap-reader]
   aether-ipc[server]
   aether-runtime（schema）
@@ -128,6 +129,7 @@ aether-proxy/
 │   ├── aether-ir/                 # 解析器 + runtime.bin 写入（控制面）
 │   ├── aether-rules/              # .arule 编译器 / mmap 匹配器
 │   ├── aether-engine/             # 数据面
+│   ├── aether-script/             # 脚本沙箱（QuickJS-ng，ADR-0023；两个角色都可链接）
 │   ├── aether-storage/            # SQLite / 脱敏 / E2EE（控制面）
 │   ├── aether-ipc/                # 帧协议
 │   └── aether-facade/             # 唯一对外门面
@@ -255,10 +257,15 @@ shared/
 ├── gen-000041/           # 上一代（保留，便于回滚和延迟释放）
 ├── gen-000042/
 │   ├── runtime.bin
-│   └── rules.arule
+│   ├── rules.arule
+│   ├── scripts/          # 可选（ADR-0024）：<sha256>.js，runtime.bin 只存哈希引用
+│   └── http/             # 可选（ADR-0024）：Map Local 数据 <sha256>
 └── state/
-    └── selection.bin     # 手动选择的节点（postcard，带 generation）
+    ├── selection.bin     # 手动选择的节点（postcard，带 generation）
+    └── script_store.bin  # 脚本持久存储（ADR-0024）：数据面写，AES-256-GCM，密钥在 Keychain
 ```
+
+`scripts/`、`http/` 与两个主文件一起在 `gen-<N>.tmp/` 里写好并 fsync，随目录整体 rename。数据面加载时校验 `runtime.bin` 引用的每个文件存在且 SHA-256 一致，否则按下文保留旧代并返回 `ValidationFailed`。
 
 **控制面发布流程（MUST，按顺序）**
 1. 在 `gen-<N>.tmp/` 里写出两个文件并 fsync。两个文件头部的 `generation` 都等于 N。
@@ -282,6 +289,11 @@ shared/
 | 健康分、RTT | 数据面内存 | 数据面 | 控制面用 `GetHealthSnapshot` 拉取，不持久化 |
 | 连接记录 | 数据面 RingBuffer（`limits::CONNECTION_RING_CAPACITY`） | 数据面 | 易失 |
 | 按天流量统计 | SQLite | 控制面 | App 在前台时由 `TrafficTick` 聚合；后台期间的统计方式待定（OPEN_QUESTIONS Q8） |
+| MITM CA 证书与私钥（ADR-0022） | 证书：SQLite；私钥：Keychain 共享访问组（`AfterFirstUnlockThisDeviceOnly`，不进 iCloud） | 控制面 | 数据面用 `security-framework` 只读私钥；私钥**禁止**进 SQLite、`runtime.bin`、共享目录、导出、同步、日志 |
+| HTTP 改写规则、MITM 域名、脚本条目（ADR-0024） | SQLite（含模块原文与参数） | 控制面 | 编进 `runtime.bin` 的 `http` 段 |
+| 脚本正文、Map Local 数据 | SQLite（控制面下载，记 SHA-256） | 控制面 | 发布进 `gen-N/scripts/`、`gen-N/http/` |
+| 脚本持久存储（`$persistentStore` / `$prefs`） | `state/script_store.bin`（加密，密钥在 Keychain） | 数据面 | 控制面列键 / 清空经 IPC 交给数据面执行，避免两个进程同时写 |
+| MITM 临时放行列表、HTTP 请求记录 | 数据面内存 | 数据面 | IPC `GetMitmStatus` / `GetHttpRecords` 拉取，易失 |
 
 ### 5.9 `aether-runtime`
 只放 `runtime.bin` 的类型定义与编解码（ADR-0004）。**禁止**加入解析器、I/O 或 SQLite。

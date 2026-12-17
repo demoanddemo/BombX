@@ -1,6 +1,6 @@
 # 0023 — 脚本引擎：QuickJS-ng（新 crate `aether-script`），部分取代 ADR-0010 §2 脚本条款
 
-- **状态**：Proposed（若 Accepted，ADR-0010 §2 "轻量沙箱脚本引擎"一段由本 ADR 取代，其余不变）
+- **状态**：Accepted（维护者 2026-12-18 "都按推荐来"；ADR-0010 §2 "轻量沙箱脚本引擎"一段由本 ADR 取代，其余不变）
 - **日期**：2026-12-18
 - **提出者**：agent
 - **关联**：`docs/plans/M4.15.md` §2.4；SPEC §3、§5.3.1、§7；ADR-0010；Q35、Q36、Q38、Q39、Q42；`budgets.toml` `ios_tunnel_*`

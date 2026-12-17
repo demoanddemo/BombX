@@ -52,6 +52,12 @@
 - FRB 侧：在 `bindings/aether-frb` 中写一个实现了 `TelemetrySink` 的适配器，把回调转成 `StreamSink<TelemetryEvent>`。`TelemetryEvent` 与 `TelemetrySink` 承载完全相同的信息。
 - 回调**可能在任意线程**触发，UI 侧必须自己切回主线程。
 
+### 4.1 `ScriptEventSink`（M4.15，Q42 / ADR-0023）
+- 数据面 facade 唯一的反向调用（除遥测外）：`DataPlaneFacade::set_script_event_sink(sink: Box<dyn ScriptEventSink>)`，UniFFI 侧作为外部实现的回调接口导出到 `aether-uniffi-tunnel`。
+- 用途只有一个：脚本调用 `$notification.post` / `$notify` 时，由 PacketTunnel 壳发本地通知。壳只负责显示，不做任何判断。
+- 限频在 Rust 里做：每个脚本每分钟最多 3 条，超出丢弃并计数（计数经 IPC `GetHttpRecords` / 日志可见）。不是逐包、不是逐请求，也不是遥测，不违反 IPC_PROTOCOL §4 与 AGENTS.md 的"无逐包回调"红线。
+- 回调可能在任意线程触发；没有设置 sink 时通知直接丢弃。参数类型限定在 §1 的子集（标题、副标题、正文、可选的打开链接，均为 `String`）。
+
 ---
 
 ## 5. 错误与 panic

@@ -1,6 +1,6 @@
 # 0010 — 放开本地 HTTP/SOCKS5 入站与可选 HTTPS MITM / Rewrite / 脚本引擎（修订 SPEC §1.2）
 
-- **状态**：Accepted（2026-12-16 维护者批准）
+- **状态**：Accepted（2026-12-16 维护者批准）；§2 脚本条款 Superseded by 0023（维护者 2026-12-18）
 - **日期**：2026-12-16
 - **关联**：SPEC §1.2、§3.2、§5.3；`budgets.toml`（`ios_tunnel_*`）
 

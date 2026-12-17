@@ -1,4 +1,4 @@
-# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.4）
+# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.5）
 
 控制面（UI 进程）与数据面（Extension / Android `:vpn` / daemon）之间使用本地二进制流协议。常量以 `crates/aether-ipc/src/lib.rs` 为准。
 
@@ -57,6 +57,12 @@ pub enum IpcRequest {
     GetSmartStatus { group_id: Option<String> },           // v1.4（ADR-0017）；None = 所有智能组
     GetNodeStats { node_id: String, site: Option<String> }, // v1.4；site None = 节点整体
     ProbeNode { node_id: String, test_url: Option<String> },// v1.4；手动测速，不受调度器限制
+    GetHttpRecords { limit: u16 },              // v1.5（ADR-0022）；≤ limits::HTTP_RECORD_CAPACITY，旧→新
+    GetMitmStatus,                              // v1.5
+    ClearMitmBypass { host: Option<String> },   // v1.5；None = 清空全部临时放行
+    RunScriptNow { script_name: String },       // v1.5（ADR-0023）；手动跑定时脚本，结果由应答带回
+    ListScriptStoreKeys { script_name: Option<String> }, // v1.5（ADR-0024）；None = 所有脚本
+    ClearScriptStore { script_name: Option<String> },    // v1.5；None = 清空整个存储
 }
 
 // server -> client
@@ -76,6 +82,10 @@ pub enum IpcResponse {
     SmartStatus { groups: Vec<IpcSmartGroupStatus> },         // v1.4；每组站点选择最多 SMART_STATUS_CHOICES_MAX 条
     NodeStats { stats: Option<IpcSmartNodeStats> },           // v1.4；None = 数据面不认识这个节点
     ProbeResult { node_id: String, handshake_ms: Option<u32>, full_ms: Option<u32> }, // v1.4
+    HttpRecords { records: Vec<IpcHttpRecord> },              // v1.5
+    MitmStatus { status: IpcMitmStatus },                     // v1.5
+    ScriptRun { result: IpcScriptRunResult },                 // v1.5；应答 RunScriptNow
+    ScriptStoreKeys { entries: Vec<IpcScriptStoreKey> },      // v1.5；只有键名与字节数，不含值
 }
 
 pub enum IpcEvent {
@@ -143,6 +153,14 @@ pub struct IpcConnectionTrace {
     pub resolve: Option<IpcResolveTrace>,// 仅当拨号时为 IP 规则做了解析
     pub fallback_used: bool,
     pub smart: Option<IpcSmartTrace>,    // v1.4（ADR-0017）：智能组怎么选的节点
+    pub mitm: Option<IpcMitmTrace>,      // v1.5（ADR-0022）：只在目的 443 / 80 且有 HTTP 配置时出现
+}
+/// v1.5：这条连接有没有被解密，没解密的原因。
+pub struct IpcMitmTrace {
+    pub decrypted: bool,
+    pub reason: IpcMitmReason,           // Decrypted / NotListed / Excluded / NoCa / Bypassed / H2Only
+                                         // / MemoryPressure / UpstreamCertInvalid / PlainHttp
+    pub host: String,                    // SNI 或 Fake-IP 反查得到的域名
 }
 /// v1.4：决策记录的选路部分（规格 S8）。
 pub struct IpcSmartTrace {
@@ -169,7 +187,43 @@ pub struct IpcResolveTrace {
 }
 ```
 
-v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL_VERSION` 仍为 1。v1.3（ADR-0016）在 `IpcRouteKind` 末尾追加 `UpstreamFakeIp`：目标落在 Fake-IP 网段但不是本隧道分配的地址（上游设备如软路由的 Fake-IP），直连。旧数据面收到新请求时解码失败，回 `Error { code: BadRequest }`。v1.4（ADR-0017）在 `IpcConnectionTrace` 末尾追加 `smart` 字段：这是结构体字段而不是枚举变体，新旧两端互相解码决策记录会失败，所以 App 与扩展必须同版本发布（同一个安装包里，本来就是）。`GetSmartStatus` / `GetNodeStats` / `ProbeNode` 与对应应答只追加在枚举末尾。`IpcSmartReason` 末尾追加 `Explore`（探索，ADR-0017）。ADR-0017 列出的 `SetPin` / `ClearPin` 没有做成 IPC：站点固定由控制面写进设置并编译进 `runtime.bin`，重新加载即生效；`NodeHealthChanged` / `Failover` / `ProbeResult` 事件也暂不推送，界面按需拉取 `GetSmartStatus`。
+```rust
+/// v1.5（ADR-0022）：经过 HTTP 引擎的一次请求。数据面环形缓冲 limits::HTTP_RECORD_CAPACITY 条，
+/// 满了丢最旧；只有元数据，**不含**报文正文、Cookie、Authorization。
+pub struct IpcHttpRecord {
+    pub conn_id: u64,
+    pub started_at_ms: u64,
+    pub method: String,
+    pub url: String,                     // 已脱敏（query 中的凭据替换），截断到 limits::HTTP_RECORD_URL_MAX
+    pub status: Option<u16>,             // None = 被改写拒绝或上游失败
+    pub rewrites: Vec<String>,           // 命中的规则标签（来源 + 序号），按执行顺序
+    pub scripts: Vec<IpcScriptExec>,
+    pub decrypted: bool,                 // false = 明文 HTTP
+}
+pub struct IpcScriptExec {
+    pub script_name: String,
+    pub phase: String,                   // request / response
+    pub elapsed_ms: u32,
+    pub outcome: String,                 // ok / timeout / error / skipped-pressure / skipped-busy
+    pub error: Option<String>,           // 已脱敏、截断 1 KiB
+}
+pub struct IpcMitmStatus {
+    pub ca_loaded: bool,
+    pub active_hosts: u32,               // 当前代 MITM 列表条数
+    pub bypass: Vec<IpcMitmBypass>,      // 证书固定自动放行（Q41）
+    pub leaf_cache_len: u32,
+}
+pub struct IpcMitmBypass { pub host: String, pub until_ms: u64, pub reason: String }
+pub struct IpcScriptRunResult {
+    pub script_name: String,
+    pub elapsed_ms: u32,
+    pub outcome: String,
+    pub logs: Vec<String>,               // console.log，已脱敏，每条截断 1 KiB，最多 50 条
+}
+pub struct IpcScriptStoreKey { pub script_name: String, pub key: String, pub bytes: u32 }
+```
+
+v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL_VERSION` 仍为 1。v1.3（ADR-0016）在 `IpcRouteKind` 末尾追加 `UpstreamFakeIp`：目标落在 Fake-IP 网段但不是本隧道分配的地址（上游设备如软路由的 Fake-IP），直连。旧数据面收到新请求时解码失败，回 `Error { code: BadRequest }`。v1.4（ADR-0017）在 `IpcConnectionTrace` 末尾追加 `smart` 字段：这是结构体字段而不是枚举变体，新旧两端互相解码决策记录会失败，所以 App 与扩展必须同版本发布（同一个安装包里，本来就是）。`GetSmartStatus` / `GetNodeStats` / `ProbeNode` 与对应应答只追加在枚举末尾。`IpcSmartReason` 末尾追加 `Explore`（探索，ADR-0017）。ADR-0017 列出的 `SetPin` / `ClearPin` 没有做成 IPC：站点固定由控制面写进设置并编译进 `runtime.bin`，重新加载即生效；`NodeHealthChanged` / `Failover` / `ProbeResult` 事件也暂不推送，界面按需拉取 `GetSmartStatus`。v1.5（ADR-0022 / 0023 / 0024）：请求与应答各追加 6 / 4 个变体；`IpcConnectionTrace` 末尾追加 `mitm` 字段（同 v1.4，App 与扩展同版本发布）。脚本的通知不走 IPC，走数据面 facade 的 `ScriptEventSink` 回调（Q42，FACADE_API §4）；HTTP 请求记录只能拉取，不推送（§4 第 1 条）。
 
 **每条连接最多一个遥测订阅**。facade 的 `subscribe_telemetry` 返回的 token 对应一条 IPC 连接；`unsubscribe_telemetry(token)` 发送 `UnsubscribeTelemetry` 并关闭这条连接。
 
@@ -177,7 +231,7 @@ v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL
 
 ## 4. 背压、省电与内存上限
 
-1. **RingBuffer**：数据面只保留 `limits::CONNECTION_RING_CAPACITY` 条 `IpcConnectionSummary`。**禁止**缓存任何 HTTP / TLS 报文正文；单条估算 ≤ 280 B。
+1. **RingBuffer**：数据面只保留 `limits::CONNECTION_RING_CAPACITY` 条 `IpcConnectionSummary`。**禁止**缓存任何 HTTP / TLS 报文正文；单条估算 ≤ 280 B。v1.5 的 `IpcHttpRecord` 另有自己的环形缓冲（`limits::HTTP_RECORD_CAPACITY`），同样只存元数据；没有任何 HTTP 配置时不分配。
 2. **按需推送**：没有订阅者时，数据面不做任何序列化，也不启动定时推送。有订阅者时，每 1 s 推送一次 `TrafficTick`；`ConnectionBatch` 每 250 ms 或攒满 32 条推送一次。
 3. **非阻塞写**：每个订阅者有一个容量为 `TELEMETRY_QUEUE_FRAMES` 的有界队列，满了就丢最旧的遥测帧。**禁止**阻塞转发路径。应答帧（`Response` / `Error`）不受这条丢弃规则影响。
 4. **App 进入后台**（`scenePhase == .background` / `AppLifecycleState.paused`）时，**必须**立即 `unsubscribe_telemetry()` 并关闭 socket。服务端读到 EOF 后立即清理订阅状态。
