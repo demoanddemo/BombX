@@ -198,3 +198,10 @@
 - **选项**：(a) `LogSettings` 带 `utc_offset_minutes`，App 每次保存设置（以及启动时）填当前时区；(b) 数据面新增 `notify_time_zone`；(c) 按 UTC 切分。
 - **推荐**：(a)。不加接口；跨时区旅行时，下次打开 App 就更新。没设置过时按 UTC。
 - **状态**：provisional
+
+### Q33 Tailscale 端点只经 CallMeMaybe 告诉对端，没写进 MapRequest（M4.14 T8）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **背景**：ADR-0021 §1 要把本机端点写进 `MapRequest.Endpoints`。但现在每个对端隧道各自绑一个 UDP 端口（v4 + v6），没有全机共用的端口；写进控制面的端点只能是一个端口，对不上任何一条隧道。
+- **选项**：(a) 端点（STUN 公网地址 + 局域网 v4 / v6）只放进每条隧道发出的 `CallMeMaybe`，由手机主动发起时对端照样能打洞；(b) 改成全机共用一个 UDP 端口，按 disco 公钥 / WireGuard 接收索引分发给各隧道，再上报控制面（较大的改动，要新 ADR）。
+- **推荐**：(a)。手机访问家里设备的主场景由手机发起，已覆盖；对端先找手机、而手机还没开过到它的隧道时，仍走 DERP，直到手机这边有流量。真机上若发现需要，再做 (b)。
+- **状态**：provisional

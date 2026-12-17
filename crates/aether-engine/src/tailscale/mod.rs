@@ -9,6 +9,7 @@ pub mod derp;
 pub mod disco;
 pub mod keys;
 pub mod noise_ts2021;
+pub mod path;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -36,6 +37,7 @@ use crate::tailscale::control::{
 };
 use crate::tailscale::derp::DerpClient;
 use crate::tailscale::keys::TailscaleIdentity;
+use crate::tailscale::path::{PathChange, PathSelector, PathStatus};
 
 /// [`Outbound`] adapter wrapping [`TailscaleManager`] for seamless `tun/pump.rs` integration.
 pub struct TailscaleOutbound(pub Arc<TailscaleManager>);
@@ -56,11 +58,9 @@ impl Outbound for TailscaleOutbound {
 
     async fn dial_udp(
         &self,
-        _target: &TargetAddr,
+        target: &TargetAddr,
     ) -> Result<Box<dyn UdpOutboundSocket>, EngineError> {
-        Err(EngineError::OutboundFailed(
-            "Tailscale UDP outbound not yet enabled".into(),
-        ))
+        self.0.dial_udp(target).await
     }
 }
 
@@ -110,6 +110,15 @@ pub struct TailscalePeerSummary {
     pub subnets: Vec<String>,
     pub is_exit_node: bool,
     pub home_derp: u16,
+    /// ADR-0021: `"direct"`, `"derp"`, or empty when no tunnel to the peer is open.
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub last_change_reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -192,7 +201,13 @@ fn ipv4_matches_cidr(ip: Ipv4Addr, net: u32, prefix: u8) -> bool {
 pub struct TailscaleManager {
     shared_dir: PathBuf,
     state: RwLock<Option<Arc<LiveTailscaleState>>>,
+    /// Bumped on every network change; peer tunnels re-punch (ADR-0021).
+    net_epoch: tokio::sync::watch::Sender<u64>,
+    /// Path of each open peer tunnel, by peer node key.
+    paths: PathTable,
 }
+
+type PathTable = Arc<std::sync::Mutex<HashMap<[u8; 32], PathStatus>>>;
 
 struct LiveTailscaleState {
     config: TailscaleConfig,
@@ -208,7 +223,21 @@ impl TailscaleManager {
         Arc::new(Self {
             shared_dir,
             state: RwLock::new(None),
+            net_epoch: tokio::sync::watch::channel(0).0,
+            paths: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
+    }
+
+    /// The device changed network: every peer tunnel re-runs STUN, refreshes
+    /// its endpoints and probes again from DERP (ADR-0021).
+    pub fn network_changed(&self) {
+        self.net_epoch.send_modify(|e| *e = e.wrapping_add(1));
+    }
+
+    /// Path of every open peer tunnel (status display).
+    #[must_use]
+    pub fn path_statuses(&self) -> HashMap<[u8; 32], PathStatus> {
+        self.paths.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Starts the background Tailscale control-plane sync task on `handle`.
@@ -265,7 +294,11 @@ impl TailscaleManager {
                                 .await
                             {
                                 Ok(session) => {
-                                    let snap = build_status_snapshot(&session.map, None);
+                                    let snap = build_status_snapshot_with_paths(
+                                        &session.map,
+                                        None,
+                                        &mgr.path_statuses(),
+                                    );
                                     append_diag_log(
                                         &mgr.shared_dir,
                                         &format!(
@@ -321,6 +354,11 @@ impl TailscaleManager {
                             );
                         }
                     }
+                } else if let Some(live) = mgr.state.read().ok().and_then(|g| g.clone()) {
+                    // Keep the per-peer path fields fresh (ADR-0021).
+                    let snap =
+                        build_status_snapshot_with_paths(&live.map, None, &mgr.path_statuses());
+                    write_status_atomic(&mgr.shared_dir, &snap);
                 }
 
                 tokio::time::sleep(Duration::from_secs(15)).await;
@@ -344,9 +382,12 @@ impl TailscaleManager {
         match_peer_for_ipv4(&live.map, &live.config, v4).is_some()
     }
 
-    /// Dials a TCP connection to `target` through the matching Tailscale peer over
-    /// `boringtun` WireGuard (using Direct UDP or DERP-over-TLS relay).
-    pub async fn dial_tcp(&self, target: &TargetAddr) -> Result<BoxedStream, EngineError> {
+    /// Peer route for `target`: the live state, the peer, and the IPv4
+    /// destination (MagicDNS names resolve to the peer's address).
+    fn route(
+        &self,
+        target: &TargetAddr,
+    ) -> Result<(Arc<LiveTailscaleState>, TailscalePeer, Ipv4Addr, u16), EngineError> {
         let (dst_ip, dst_port) = match target {
             TargetAddr::Ip(SocketAddr::V4(v4)) => (*v4.ip(), v4.port()),
             TargetAddr::Domain(host, port) => {
@@ -362,7 +403,6 @@ impl TailscaleManager {
                 ));
             }
         };
-
         let live =
             {
                 let guard = self.state.read().map_err(|_| {
@@ -372,96 +412,121 @@ impl TailscaleManager {
                     EngineError::OutboundFailed("Tailscale is not connected".into())
                 })?
             };
-
         let peer = match_peer_for_ipv4(&live.map, &live.config, dst_ip)
             .cloned()
             .ok_or_else(|| {
                 EngineError::OutboundFailed(format!("no Tailscale peer route for {dst_ip}"))
             })?;
-        let self_ipv4 = live
-            .map
-            .self_ipv4
-            .unwrap_or_else(|| Ipv4Addr::new(100, 64, 0, 2));
+        Ok((live, peer, dst_ip, dst_port))
+    }
 
-        let node_priv = live.identity.node_secret()?;
-        let node_pub = live.identity.node_public()?;
-        let disco_priv = live.identity.disco_secret()?;
-        let disco_pub = live.identity.disco_public()?;
-        let peer_key = peer.node_pubkey;
+    /// Dials a TCP connection to `target` through the matching Tailscale peer over
+    /// `boringtun` WireGuard (using Direct UDP or DERP-over-TLS relay).
+    pub async fn dial_tcp(&self, target: &TargetAddr) -> Result<BoxedStream, EngineError> {
+        let (live, peer, dst_ip, dst_port) = self.route(target)?;
         // Reuse existing persistent PeerTunnel (1 DERP + 1 boringtun WireGuard session per peer)
         // so concurrent browser TCP connections never kick each other off DERP or reset WG keys.
         let existing = {
             let guard = live.tunnels.lock().await;
-            guard.get(&peer_key).cloned()
+            guard.get(&peer.node_pubkey).cloned()
         };
         if let Some(tun) = existing
             && let Ok(stream) = tun.open_tcp(dst_ip, dst_port).await
         {
             return Ok(stream);
         }
-
-        let tun = {
-            let mut guard = live.tunnels.lock().await;
-            if let Some(t) = guard.get(&peer_key)
-                && !t.is_closed()
-            {
-                Arc::clone(t)
-            } else {
-                let derp_candidates = live
-                    .map
-                    .derp_regions
-                    .get(&peer.home_derp)
-                    .or_else(|| live.map.derp_regions.values().next())
-                    .cloned()
-                    .unwrap_or_default();
-                let attempt = live
-                    .derp_rr
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let derp_endpoint = if derp_candidates.is_empty() {
-                    None
-                } else {
-                    derp_candidates
-                        .get(attempt % derp_candidates.len())
-                        .cloned()
-                };
-                append_diag_log(
-                    &self.shared_dir,
-                    &format!(
-                        "peer_tunnel connect target={dst_ip}:{dst_port} peer={} home_derp={} always_derp={} derp={:?} eps={}",
-                        peer.name,
-                        peer.home_derp,
-                        live.config.always_derp,
-                        derp_endpoint.as_ref().map(|d| (&d.host_name, d.port)),
-                        peer.endpoints.len()
-                    ),
-                );
-                let created = PeerTunnel::connect(
-                    self.shared_dir.clone(),
-                    self_ipv4,
-                    node_priv,
-                    node_pub,
-                    disco_priv,
-                    disco_pub,
-                    peer,
-                    derp_endpoint,
-                    live.config.always_derp,
-                )
-                .await;
-                match created {
-                    Ok(t) => {
-                        let arc = Arc::new(t);
-                        guard.insert(peer_key, Arc::clone(&arc));
-                        arc
-                    }
-                    Err(e) => {
-                        append_diag_log(&self.shared_dir, &format!("peer_tunnel failed: {e}"));
-                        return Err(e);
-                    }
-                }
-            }
-        };
-
+        let tun = self.tunnel(&live, peer, dst_ip, dst_port).await?;
         tun.open_tcp(dst_ip, dst_port).await
+    }
+
+    /// Opens a UDP flow to `target` through the matching peer (ADR-0021 §5).
+    pub async fn dial_udp(
+        &self,
+        target: &TargetAddr,
+    ) -> Result<Box<dyn UdpOutboundSocket>, EngineError> {
+        let (live, peer, dst_ip, dst_port) = self.route(target)?;
+        let tun = self.tunnel(&live, peer, dst_ip, dst_port).await?;
+        tun.open_udp(dst_ip, dst_port).await
+    }
+
+    /// The open tunnel to `peer`, or a new one.
+    async fn tunnel(
+        &self,
+        live: &Arc<LiveTailscaleState>,
+        peer: TailscalePeer,
+        dst_ip: Ipv4Addr,
+        dst_port: u16,
+    ) -> Result<Arc<PeerTunnel>, EngineError> {
+        let self_ipv4 = live
+            .map
+            .self_ipv4
+            .unwrap_or_else(|| Ipv4Addr::new(100, 64, 0, 2));
+        let peer_key = peer.node_pubkey;
+        let mut guard = live.tunnels.lock().await;
+        if let Some(t) = guard.get(&peer_key)
+            && !t.is_closed()
+        {
+            return Ok(Arc::clone(t));
+        }
+        let node_priv = live.identity.node_secret()?;
+        let node_pub = live.identity.node_public()?;
+        let disco_priv = live.identity.disco_secret()?;
+        let disco_pub = live.identity.disco_public()?;
+        let derp_candidates = live
+            .map
+            .derp_regions
+            .get(&peer.home_derp)
+            .or_else(|| live.map.derp_regions.values().next())
+            .cloned()
+            .unwrap_or_default();
+        let attempt = live
+            .derp_rr
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let derp_endpoint = if derp_candidates.is_empty() {
+            None
+        } else {
+            derp_candidates
+                .get(attempt % derp_candidates.len())
+                .cloned()
+        };
+        append_diag_log(
+            &self.shared_dir,
+            &format!(
+                "peer_tunnel connect target={dst_ip}:{dst_port} peer={} home_derp={} always_derp={} derp={:?} eps={}",
+                peer.name,
+                peer.home_derp,
+                live.config.always_derp,
+                derp_endpoint.as_ref().map(|d| (&d.host_name, d.port)),
+                peer.endpoints.len()
+            ),
+        );
+        let created = PeerTunnel::connect(
+            TunnelEnv {
+                shared_dir: self.shared_dir.clone(),
+                net_rx: self.net_epoch.subscribe(),
+                paths: Arc::clone(&self.paths),
+            },
+            self_ipv4,
+            node_priv,
+            node_pub,
+            disco_priv,
+            disco_pub,
+            peer,
+            derp_endpoint,
+            live.config.always_derp,
+        )
+        .await;
+        match created {
+            Ok(t) => {
+                let arc = Arc::new(t);
+                guard.insert(peer_key, Arc::clone(&arc));
+                Ok(arc)
+            }
+            Err(e) => {
+                append_diag_log(&self.shared_dir, &format!("peer_tunnel failed: {e}"));
+                Err(e)
+            }
+        }
     }
 
     fn resolve_peer_name(&self, host: &str) -> Option<Ipv4Addr> {
@@ -482,6 +547,26 @@ impl TailscaleManager {
         }
         None
     }
+}
+
+/// [`build_status_snapshot`] plus each peer's path (ADR-0021).
+pub fn build_status_snapshot_with_paths(
+    map: &TailscaleMapState,
+    last_error: Option<String>,
+    paths: &HashMap<[u8; 32], PathStatus>,
+) -> TailscaleStatusSnapshot {
+    let mut snap = build_status_snapshot(map, last_error);
+    for (summary, peer) in snap.peers.iter_mut().zip(&map.peers) {
+        if let Some(ps) = paths.get(&peer.node_pubkey) {
+            summary.path.clone_from(&ps.path);
+            summary.endpoint.clone_from(&ps.endpoint);
+            summary.rtt_ms = ps.rtt_ms;
+            summary
+                .last_change_reason
+                .clone_from(&ps.last_change_reason);
+        }
+    }
+    snap
 }
 
 pub fn build_status_snapshot(
@@ -520,6 +605,7 @@ pub fn build_status_snapshot(
                 subnets: peer_subnets,
                 is_exit_node: p.is_exit_node,
                 home_derp: p.home_derp,
+                ..TailscalePeerSummary::default()
             }
         })
         .collect();
@@ -675,6 +761,204 @@ struct OpenTcpReq {
     tx_to_app: mpsc::Sender<Vec<u8>>,
 }
 
+struct OpenUdpReq {
+    rx_from_app: mpsc::Receiver<UdpDatagram>,
+    tx_to_app: mpsc::Sender<UdpDatagram>,
+}
+
+/// `(peer-side address, port, payload)`.
+type UdpDatagram = (Ipv4Addr, u16, Vec<u8>);
+
+enum OpenReq {
+    Tcp(OpenTcpReq),
+    Udp(OpenUdpReq),
+}
+
+struct UdpFlow {
+    handle: smoltcp::iface::SocketHandle,
+    rx_from_app: mpsc::Receiver<UdpDatagram>,
+    tx_to_app: mpsc::Sender<UdpDatagram>,
+    last_active: std::time::Instant,
+}
+
+/// One UDP flow through a peer tunnel ([`UdpOutboundSocket`]).
+struct TailscaleUdpSocket {
+    dst: (Ipv4Addr, u16),
+    tx: mpsc::Sender<UdpDatagram>,
+    rx: tokio::sync::Mutex<mpsc::Receiver<UdpDatagram>>,
+}
+
+#[async_trait::async_trait]
+impl UdpOutboundSocket for TailscaleUdpSocket {
+    async fn send_to(&self, payload: &[u8], target: &TargetAddr) -> Result<usize, EngineError> {
+        let (ip, port) = match target {
+            TargetAddr::Ip(SocketAddr::V4(v4)) => (*v4.ip(), v4.port()),
+            _ => self.dst,
+        };
+        self.tx
+            .send((ip, port, payload.to_vec()))
+            .await
+            .map_err(|_| EngineError::OutboundFailed("Tailscale peer tunnel closed".into()))?;
+        Ok(payload.len())
+    }
+
+    async fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, TargetAddr), EngineError> {
+        let (ip, port, data) =
+            self.rx.lock().await.recv().await.ok_or_else(|| {
+                EngineError::OutboundFailed("Tailscale peer tunnel closed".into())
+            })?;
+        let n = data.len().min(buf.len());
+        if let (Some(dst), Some(src)) = (buf.get_mut(..n), data.get(..n)) {
+            dst.copy_from_slice(src);
+        }
+        Ok((n, TargetAddr::Ip(SocketAddr::from((ip, port)))))
+    }
+}
+
+/// What a peer tunnel shares with its manager.
+struct TunnelEnv {
+    shared_dir: PathBuf,
+    net_rx: tokio::sync::watch::Receiver<u64>,
+    paths: PathTable,
+}
+
+/// The tunnel's UDP sockets: IPv4 always, IPv6 when the device has it.
+struct DualUdp {
+    v4: Option<UdpSocket>,
+    v6: Option<UdpSocket>,
+}
+
+impl DualUdp {
+    async fn bind() -> Self {
+        Self {
+            v4: UdpSocket::bind("0.0.0.0:0").await.ok(),
+            v6: UdpSocket::bind("[::]:0").await.ok(),
+        }
+    }
+
+    fn none() -> Self {
+        Self { v4: None, v6: None }
+    }
+
+    fn is_some(&self) -> bool {
+        self.v4.is_some() || self.v6.is_some()
+    }
+
+    async fn send_to(&self, buf: &[u8], addr: SocketAddr) -> bool {
+        let sock = if addr.is_ipv4() { &self.v4 } else { &self.v6 };
+        match sock {
+            Some(s) => s.send_to(buf, addr).await.is_ok(),
+            None => false,
+        }
+    }
+
+    async fn recv(&self, a: &mut [u8], b: &mut [u8]) -> Option<(Vec<u8>, SocketAddr)> {
+        async fn one(s: Option<&UdpSocket>, buf: &mut [u8]) -> Option<(Vec<u8>, SocketAddr)> {
+            match s {
+                Some(s) => s
+                    .recv_from(buf)
+                    .await
+                    .ok()
+                    .and_then(|(n, addr)| buf.get(..n).map(|d| (d.to_vec(), addr))),
+                None => std::future::pending().await,
+            }
+        }
+        tokio::select! {
+            r = one(self.v4.as_ref(), a) => r,
+            r = one(self.v6.as_ref(), b) => r,
+        }
+    }
+
+    /// Our endpoints for `CallMeMaybe`: the STUN address plus the LAN
+    /// addresses of both sockets (ADR-0021 §1).
+    fn endpoints(&self, reflexive: Option<SocketAddr>) -> Vec<SocketAddr> {
+        let mut out: Vec<SocketAddr> = reflexive.into_iter().collect();
+        if let Some(port) = self
+            .v4
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port())
+            && let Some(ip) = route_source("8.8.8.8:53")
+        {
+            out.push(SocketAddr::new(ip, port));
+        }
+        if let Some(port) = self
+            .v6
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port())
+            && let Some(ip) = route_source("[2001:4860:4860::8888]:53")
+        {
+            out.push(SocketAddr::new(ip, port));
+        }
+        out.dedup();
+        out
+    }
+}
+
+/// Source address the OS would use towards `probe` (a UDP `connect` sends
+/// nothing). Tailscale, Fake-IP, loopback and link-local answers are dropped.
+fn route_source(probe: &str) -> Option<IpAddr> {
+    let bind = if probe.starts_with('[') {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let s = std::net::UdpSocket::bind(bind).ok()?;
+    s.connect(probe).ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    let usable = match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)))
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            !(v6.is_unspecified()
+                || v6.is_loopback()
+                || (seg[0] & 0xffc0) == 0xfe80
+                || (seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0))
+        }
+    };
+    usable.then_some(ip)
+}
+
+/// Logs a path change and records the new status.
+fn report_path(
+    env: &TunnelEnv,
+    peer_name: &str,
+    peer_key: [u8; 32],
+    selector: &PathSelector,
+    change: Option<PathChange>,
+) {
+    if let Ok(mut g) = env.paths.lock() {
+        g.insert(peer_key, selector.status());
+    }
+    let Some(ch) = change else {
+        return;
+    };
+    let to = ch
+        .to
+        .map_or_else(|| "DERP 中继".to_string(), |a| format!("直连 {a}"));
+    append_diag_log(
+        &env.shared_dir,
+        &format!(
+            "path peer={peer_name} {:?} -> {:?} reason={}",
+            ch.from,
+            ch.to,
+            ch.reason.as_str()
+        ),
+    );
+    crate::logfile::event(
+        crate::logfile::Level::Info,
+        &format!("Tailscale「{peer_name}」改走{to}（{}）", ch.reason.as_str()),
+    );
+}
+
 struct ActiveStream {
     handle: smoltcp::iface::SocketHandle,
     rx_from_app: mpsc::Receiver<Vec<u8>>,
@@ -686,7 +970,7 @@ struct ActiveStream {
 /// Persistent WireGuard (`boringtun`) + DERP/UDP + `smoltcp` multiplexer shared by all
 /// concurrent TCP connections targeting a single Tailscale peer (e.g. home soft router).
 struct PeerTunnel {
-    tx_open: mpsc::Sender<OpenTcpReq>,
+    tx_open: mpsc::Sender<OpenReq>,
 }
 
 impl PeerTunnel {
@@ -700,12 +984,12 @@ impl PeerTunnel {
         let (tx_to_app, mut rx_to_app) = mpsc::channel::<Vec<u8>>(32);
 
         self.tx_open
-            .send(OpenTcpReq {
+            .send(OpenReq::Tcp(OpenTcpReq {
                 dst_ip,
                 dst_port,
                 rx_from_app,
                 tx_to_app,
-            })
+            }))
             .await
             .map_err(|_| EngineError::OutboundFailed("Tailscale peer tunnel closed".into()))?;
 
@@ -735,9 +1019,30 @@ impl PeerTunnel {
         Ok(Box::new(client_io))
     }
 
+    async fn open_udp(
+        &self,
+        dst_ip: Ipv4Addr,
+        dst_port: u16,
+    ) -> Result<Box<dyn UdpOutboundSocket>, EngineError> {
+        let (tx_from_app, rx_from_app) = mpsc::channel::<UdpDatagram>(32);
+        let (tx_to_app, rx_to_app) = mpsc::channel::<UdpDatagram>(32);
+        self.tx_open
+            .send(OpenReq::Udp(OpenUdpReq {
+                rx_from_app,
+                tx_to_app,
+            }))
+            .await
+            .map_err(|_| EngineError::OutboundFailed("Tailscale peer tunnel closed".into()))?;
+        Ok(Box::new(TailscaleUdpSocket {
+            dst: (dst_ip, dst_port),
+            tx: tx_from_app,
+            rx: tokio::sync::Mutex::new(rx_to_app),
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn connect(
-        shared_dir: PathBuf,
+        env: TunnelEnv,
         self_ipv4: Ipv4Addr,
         node_priv: [u8; 32],
         node_pub: [u8; 32],
@@ -752,6 +1057,7 @@ impl PeerTunnel {
                 "Tailscale peer has no DERP relay endpoint".into(),
             ));
         };
+        let shared_dir = env.shared_dir.clone();
 
         // Always establish DERP first so traffic flows immediately with zero hole-punch wait.
         let derp = DerpClient::connect(&dep.host_name, dep.port, node_priv, node_pub).await?;
@@ -761,49 +1067,46 @@ impl PeerTunnel {
         // When `always_derp=false`, also bind a UDP socket, run STUN to discover our
         // reflexive 5G/NAT ip:port, and kick off bidirectional Disco hole-punching
         // (`CallMeMaybe` over DERP + `Ping` over UDP to all peer IPv4 endpoints).
-        let udp_candidates: Vec<SocketAddr> = peer
+        // ADR-0021: every endpoint of the peer, IPv4 and IPv6, is a candidate.
+        let mut selector = PathSelector::new();
+        for sa in peer
             .endpoints
             .iter()
             .filter_map(|ep| ep.parse::<SocketAddr>().ok())
-            .filter(|sa| sa.is_ipv4())
-            .collect();
+        {
+            selector.add_candidate(sa);
+        }
 
-        let (udp_sock, my_reflexive) = if !always_derp {
-            match UdpSocket::bind("0.0.0.0:0").await {
-                Ok(sock) => {
-                    let refl = disco::stun_probe(&sock, &dep.host_name, dep.stun_port).await;
-                    append_diag_log(
-                        &shared_dir,
-                        &format!(
-                            "stun probe host={}:{} reflexive={:?} peer_eps={:?}",
-                            dep.host_name, dep.stun_port, refl, udp_candidates
-                        ),
-                    );
-                    (Some(sock), refl)
-                }
-                Err(_) => (None, None),
-            }
+        let udp = if always_derp {
+            DualUdp::none()
         } else {
-            (None, None)
+            DualUdp::bind().await
         };
+        let stun_host = dep.host_name.clone();
+        let stun_port = dep.stun_port;
+        let mut my_eps = match udp.v4.as_ref() {
+            Some(sock) => {
+                let refl = disco::stun_probe(sock, &stun_host, stun_port).await;
+                udp.endpoints(refl)
+            }
+            None => udp.endpoints(None),
+        };
+        append_diag_log(
+            &shared_dir,
+            &format!(
+                "stun host={stun_host}:{stun_port} my_eps={my_eps:?} peer_eps={:?}",
+                selector.candidates()
+            ),
+        );
 
-        // Fire initial hole-punch burst (CallMeMaybe over DERP + Disco Pings over UDP).
-        if let (Some(sock), Some(p_disco)) = (udp_sock.as_ref(), peer_disco_pub) {
-            if let Some(refl) = my_reflexive
-                && let Some(cmm) =
-                    disco::build_disco_call_me_maybe(disco_priv, disco_pub, p_disco, &[refl])
-            {
-                let _ = derp.send_packet(peer_node_pub, cmm).await;
-            }
-            let mut tx_id = [0u8; 12];
-            let _ = getrandom::getrandom(&mut tx_id);
-            if let Some(ping) =
-                disco::build_disco_ping(disco_priv, disco_pub, p_disco, node_pub, tx_id)
-            {
-                for ep in &udp_candidates {
-                    let _ = sock.send_to(&ping, *ep).await;
-                }
-            }
+        // Initial hole-punch burst: CallMeMaybe over DERP; the first probe
+        // round runs on the first tick.
+        if let (true, Some(p_disco)) = (udp.is_some(), peer_disco_pub)
+            && !my_eps.is_empty()
+            && let Some(cmm) =
+                disco::build_disco_call_me_maybe(disco_priv, disco_pub, p_disco, &my_eps)
+        {
+            let _ = derp.send_packet(peer_node_pub, cmm).await;
         }
 
         let mut idx_bytes = [0u8; 4];
@@ -818,8 +1121,10 @@ impl PeerTunnel {
             None,
         );
 
-        let (tx_open, mut rx_open) = mpsc::channel::<OpenTcpReq>(64);
+        let (tx_open, mut rx_open) = mpsc::channel::<OpenReq>(64);
         let peer_name = peer.name.clone();
+        let mut env = env;
+        report_path(&env, &peer_name, peer_node_pub, &selector, None);
 
         tokio::spawn(async move {
             let mut dev = MemDevice::new(1280);
@@ -844,14 +1149,14 @@ impl PeerTunnel {
             let mut wg_out = vec![0u8; 2048];
             let mut wg_dec = vec![0u8; 2048];
             let mut udp_rx = vec![0u8; 2048];
+            let mut udp_rx6 = vec![0u8; 2048];
+            let mut udp_flows: Vec<UdpFlow> = Vec::new();
+            let mut status_ticks: u32 = 0;
             let mut tick = tokio::time::interval(Duration::from_millis(10));
             let mut idle_ticks: u32 = 0;
-            let mut reprobe_ticks: u32 = 0;
             let mut logged_wg_rx = false;
             let mut tx_wire_count: u32 = 0;
             let mut rx_wire_count: u32 = 0;
-            let mut active_udp: Option<(SocketAddr, std::time::Instant)> = None;
-            let mut dynamic_eps = udp_candidates;
             let mut derp_closed = false;
 
             append_diag_log(
@@ -860,9 +1165,11 @@ impl PeerTunnel {
             );
 
             loop {
-                let direct_addr = active_udp
-                    .filter(|(_, ts)| ts.elapsed() < Duration::from_secs(20))
-                    .map(|(addr, _)| addr);
+                let idle_change = selector.check_idle(std::time::Instant::now());
+                if idle_change.is_some() {
+                    report_path(&env, &peer_name, peer_node_pub, &selector, idle_change);
+                }
+                let direct_addr = selector.current();
                 if derp_closed && direct_addr.is_none() {
                     append_diag_log(
                         &shared_dir,
@@ -888,15 +1195,17 @@ impl PeerTunnel {
                                     ),
                                 );
                             }
-                            let send_err = if let (Some(sock), Some(addr)) =
-                                (udp_sock.as_ref(), direct_addr)
-                            {
-                                sock.send_to(wire, addr).await.is_err()
-                            } else {
-                                derp.send_packet(peer_node_pub, wire.to_vec())
-                                    .await
-                                    .is_err()
+                            // A failed direct send (network just went away) goes
+                            // over DERP instead; DERP stays open (ADR-0021 §3).
+                            let direct_ok = match direct_addr {
+                                Some(addr) => udp.send_to(wire, addr).await,
+                                None => false,
                             };
+                            let send_err = !direct_ok
+                                && derp
+                                    .send_packet(peer_node_pub, wire.to_vec())
+                                    .await
+                                    .is_err();
                             if send_err {
                                 append_diag_log(
                                     &shared_dir,
@@ -1004,6 +1313,57 @@ impl PeerTunnel {
                     }
                 }
 
+                // 3. Pump UDP flows (ADR-0021 §5).
+                let mut j = 0;
+                while j < udp_flows.len() {
+                    let remove_flow = {
+                        let fl = &mut udp_flows[j];
+                        let sock = sockets.get_mut::<smoltcp::socket::udp::Socket<'_>>(fl.handle);
+                        let mut gone = false;
+                        while sock.can_send() {
+                            match fl.rx_from_app.try_recv() {
+                                Ok((ip, port, data)) => {
+                                    let ep = IpEndpoint::new(
+                                        IpAddress::Ipv4(Ipv4Address::from(ip.octets())),
+                                        port,
+                                    );
+                                    let _ = sock.send_slice(&data, ep);
+                                    fl.last_active = std::time::Instant::now();
+                                    had_tx_work = true;
+                                    idle_ticks = 0;
+                                }
+                                Err(mpsc::error::TryRecvError::Empty) => break,
+                                Err(mpsc::error::TryRecvError::Disconnected) => {
+                                    gone = true;
+                                    break;
+                                }
+                            }
+                        }
+                        while let Ok((data, meta)) = sock.recv() {
+                            let IpAddress::Ipv4(src) = meta.endpoint.addr else {
+                                continue;
+                            };
+                            let src = Ipv4Addr::from(src.octets());
+                            // UDP is lossy: a full app queue drops the datagram.
+                            let _ = fl
+                                .tx_to_app
+                                .try_send((src, meta.endpoint.port, data.to_vec()));
+                            fl.last_active = std::time::Instant::now();
+                            had_tx_work = true;
+                            idle_ticks = 0;
+                        }
+                        gone || fl.tx_to_app.is_closed()
+                            || fl.last_active.elapsed()
+                                >= Duration::from_secs(crate::limits::UDP_NAT_IDLE_SECS)
+                    };
+                    if remove_flow {
+                        let fl = udp_flows.remove(j);
+                        sockets.remove(fl.handle);
+                    } else {
+                        j += 1;
+                    }
+                }
+
                 if had_tx_work {
                     continue;
                 }
@@ -1012,6 +1372,35 @@ impl PeerTunnel {
                     maybe_req = rx_open.recv() => {
                         let Some(req) = maybe_req else { break };
                         idle_ticks = 0;
+                        let req = match req {
+                            OpenReq::Tcp(r) => r,
+                            OpenReq::Udp(r) => {
+                                if udp_flows.len() < crate::limits::TS_MAX_UDP_FLOWS {
+                                    let mut usock = smoltcp::socket::udp::Socket::new(
+                                        smoltcp::socket::udp::PacketBuffer::new(
+                                            vec![smoltcp::socket::udp::PacketMetadata::EMPTY; 16],
+                                            vec![0u8; 16 * 1024],
+                                        ),
+                                        smoltcp::socket::udp::PacketBuffer::new(
+                                            vec![smoltcp::socket::udp::PacketMetadata::EMPTY; 16],
+                                            vec![0u8; 16 * 1024],
+                                        ),
+                                    );
+                                    let local_port = next_local_port;
+                                    next_local_port = if next_local_port >= 60000 { 40000 } else { next_local_port + 1 };
+                                    if usock.bind(local_port).is_ok() {
+                                        let handle = sockets.add(usock);
+                                        udp_flows.push(UdpFlow {
+                                            handle,
+                                            rx_from_app: r.rx_from_app,
+                                            tx_to_app: r.tx_to_app,
+                                            last_active: std::time::Instant::now(),
+                                        });
+                                    }
+                                }
+                                continue;
+                            }
+                        };
                         let mut tcp_sock = smol_tcp::Socket::new(
                             smol_tcp::SocketBuffer::new(vec![0u8; 64 * 1024]),
                             smol_tcp::SocketBuffer::new(vec![0u8; 64 * 1024]),
@@ -1033,8 +1422,37 @@ impl PeerTunnel {
                             });
                         }
                     }
+                    changed = env.net_rx.changed() => {
+                        if changed.is_err() {
+                            // The manager is gone; keep serving until idle.
+                            env.net_rx = tokio::sync::watch::channel(0).1;
+                            continue;
+                        }
+                        // ADR-0021 §4: re-run STUN, refresh endpoints, probe again from DERP.
+                        let refl = match udp.v4.as_ref() {
+                            Some(sock) => disco::stun_probe(sock, &stun_host, stun_port).await,
+                            None => None,
+                        };
+                        my_eps = udp.endpoints(refl);
+                        let ch = selector.reset();
+                        report_path(&env, &peer_name, peer_node_pub, &selector, ch);
+                        if let Some(p_disco) = peer_disco_pub
+                            && udp.is_some()
+                            && let Some(cmm) = disco::build_disco_call_me_maybe(
+                                disco_priv, disco_pub, p_disco, &my_eps,
+                            )
+                        {
+                            let _ = derp.send_packet(peer_node_pub, cmm).await;
+                        }
+                    }
                     _ = tick.tick() => {
-                        if streams.is_empty() {
+                        status_ticks = status_ticks.saturating_add(1);
+                        if status_ticks >= 100 {
+                            // About once a second: refresh RTT in the status table.
+                            status_ticks = 0;
+                            report_path(&env, &peer_name, peer_node_pub, &selector, None);
+                        }
+                        if streams.is_empty() && udp_flows.is_empty() {
                             idle_ticks = idle_ticks.saturating_add(1);
                             if idle_ticks > 30000 { // 5 min completely idle -> close tunnel
                                 append_diag_log(&shared_dir, &format!("peer_tunnel idle exit peer={peer_name}"));
@@ -1050,53 +1468,46 @@ impl PeerTunnel {
                             }
                         }
                         if let TunnResult::WriteToNetwork(wire) = tunn.update_timers(&mut wg_out) {
-                            if let (Some(sock), Some(addr)) = (udp_sock.as_ref(), direct_addr) {
-                                let _ = sock.send_to(wire, addr).await;
-                            } else {
+                            let direct_ok = match direct_addr {
+                                Some(addr) => udp.send_to(wire, addr).await,
+                                None => false,
+                            };
+                            if !direct_ok {
                                 let _ = derp.send_packet(peer_node_pub, wire.to_vec()).await;
                             }
                         }
-                        // Periodically re-probe direct UDP every 10s when not yet on direct UDP
-                        if let (Some(sock), Some(p_disco)) = (udp_sock.as_ref(), peer_disco_pub) {
-                            reprobe_ticks = reprobe_ticks.saturating_add(1);
-                            if direct_addr.is_none() && reprobe_ticks >= 1000 {
-                                reprobe_ticks = 0;
-                                if let Some(refl) = my_reflexive
-                                    && let Some(cmm) = disco::build_disco_call_me_maybe(
-                                        disco_priv,
-                                        disco_pub,
-                                        p_disco,
-                                        &[refl],
-                                    )
-                                {
-                                    let _ = derp.send_packet(peer_node_pub, cmm).await;
-                                }
+                        // ADR-0021 §2: ping every candidate every probe interval
+                        // (also on a direct path, to keep the choice the fastest).
+                        let now_i = std::time::Instant::now();
+                        if let Some(p_disco) = peer_disco_pub
+                            && udp.is_some()
+                            && selector.probe_due(now_i)
+                        {
+                            let (targets, ch) = selector.begin_probe(now_i);
+                            if ch.is_some() {
+                                report_path(&env, &peer_name, peer_node_pub, &selector, ch);
+                            }
+                            if selector.current().is_none()
+                                && !my_eps.is_empty()
+                                && let Some(cmm) = disco::build_disco_call_me_maybe(
+                                    disco_priv, disco_pub, p_disco, &my_eps,
+                                )
+                            {
+                                let _ = derp.send_packet(peer_node_pub, cmm).await;
+                            }
+                            for ep in targets {
                                 let mut tx_id = [0u8; 12];
                                 let _ = getrandom::getrandom(&mut tx_id);
                                 if let Some(ping) = disco::build_disco_ping(
-                                    disco_priv,
-                                    disco_pub,
-                                    p_disco,
-                                    node_pub,
-                                    tx_id,
-                                ) {
-                                    for ep in &dynamic_eps {
-                                        let _ = sock.send_to(&ping, *ep).await;
-                                    }
+                                    disco_priv, disco_pub, p_disco, node_pub, tx_id,
+                                ) && udp.send_to(&ping, ep).await
+                                {
+                                    selector.record_ping(ep, tx_id, now_i);
                                 }
                             }
                         }
                     }
-                    udp_res = async {
-                        match udp_sock.as_ref() {
-                            Some(sock) => sock
-                                .recv_from(&mut udp_rx)
-                                .await
-                                .ok()
-                                .map(|(n, addr)| (udp_rx[..n].to_vec(), addr)),
-                            None => std::future::pending().await,
-                        }
-                    } => {
+                    udp_res = udp.recv(&mut udp_rx, &mut udp_rx6), if udp.is_some() => {
                         let Some((wire_in, src_addr)) = udp_res else {
                             continue;
                         };
@@ -1104,50 +1515,47 @@ impl PeerTunnel {
                         if let Some((sender_disco, msg)) = disco::parse_disco_packet(&wire_in, disco_priv) {
                             match msg {
                                 disco::DiscoMessage::Ping { tx_id } => {
-                                    if active_udp.map(|(a, _)| a) != Some(src_addr) {
-                                        append_diag_log(
-                                            &shared_dir,
-                                            &format!("DIRECT UDP UPGRADED (ping) peer={peer_name} addr={src_addr}"),
-                                        );
+                                    let now_i = std::time::Instant::now();
+                                    let ch = selector.on_inbound(src_addr, now_i);
+                                    if ch.is_some() {
+                                        report_path(&env, &peer_name, peer_node_pub, &selector, ch);
                                     }
-                                    active_udp = Some((src_addr, std::time::Instant::now()));
                                     if let Some(pong) = disco::build_disco_pong(
                                         disco_priv,
                                         disco_pub,
                                         sender_disco,
                                         tx_id,
                                         Some(src_addr),
-                                    ) && let Some(sock) = udp_sock.as_ref()
+                                    ) {
+                                        let _ = udp.send_to(&pong, src_addr).await;
+                                    }
+                                    // Measure this path from our side too.
+                                    let mut my_tx = [0u8; 12];
+                                    let _ = getrandom::getrandom(&mut my_tx);
+                                    if let Some(ping) = disco::build_disco_ping(
+                                        disco_priv, disco_pub, sender_disco, node_pub, my_tx,
+                                    ) && udp.send_to(&ping, src_addr).await
                                     {
-                                        let _ = sock.send_to(&pong, src_addr).await;
+                                        selector.record_ping(src_addr, my_tx, now_i);
                                     }
                                 }
-                                disco::DiscoMessage::Pong { .. } => {
-                                    if active_udp.map(|(a, _)| a) != Some(src_addr) {
-                                        append_diag_log(
-                                            &shared_dir,
-                                            &format!("DIRECT UDP UPGRADED (pong) peer={peer_name} addr={src_addr}"),
-                                        );
+                                disco::DiscoMessage::Pong { tx_id, .. } => {
+                                    let ch = selector.on_pong(tx_id, std::time::Instant::now());
+                                    if ch.is_some() {
+                                        report_path(&env, &peer_name, peer_node_pub, &selector, ch);
                                     }
-                                    active_udp = Some((src_addr, std::time::Instant::now()));
                                 }
                                 disco::DiscoMessage::CallMeMaybe { addrs } => {
-                                    if let Some(sock) = udp_sock.as_ref() {
-                                        let mut tx_id = [0u8; 12];
-                                        let _ = getrandom::getrandom(&mut tx_id);
+                                    let now_i = std::time::Instant::now();
+                                    for ep in addrs {
+                                        selector.add_candidate(ep);
+                                        let mut my_tx = [0u8; 12];
+                                        let _ = getrandom::getrandom(&mut my_tx);
                                         if let Some(ping) = disco::build_disco_ping(
-                                            disco_priv,
-                                            disco_pub,
-                                            sender_disco,
-                                            node_pub,
-                                            tx_id,
-                                        ) {
-                                            for ep in addrs.into_iter().filter(|a| a.is_ipv4()) {
-                                                if !dynamic_eps.contains(&ep) {
-                                                    dynamic_eps.push(ep);
-                                                }
-                                                let _ = sock.send_to(&ping, ep).await;
-                                            }
+                                            disco_priv, disco_pub, sender_disco, node_pub, my_tx,
+                                        ) && udp.send_to(&ping, ep).await
+                                        {
+                                            selector.record_ping(ep, my_tx, now_i);
                                         }
                                     }
                                 }
@@ -1155,26 +1563,21 @@ impl PeerTunnel {
                             continue;
                         }
                         // Direct UDP WireGuard packet!
-                        if active_udp.map(|(a, _)| a) != Some(src_addr) {
-                            append_diag_log(
-                                &shared_dir,
-                                &format!("DIRECT UDP UPGRADED (wg) peer={peer_name} addr={src_addr}"),
-                            );
+                        let ch = selector.on_inbound(src_addr, std::time::Instant::now());
+                        if ch.is_some() {
+                            report_path(&env, &peer_name, peer_node_pub, &selector, ch);
                         }
-                        active_udp = Some((src_addr, std::time::Instant::now()));
                         match tunn.decapsulate(None, &wire_in, &mut wg_dec) {
                             TunnResult::WriteToNetwork(reply) => {
                                 if !logged_wg_rx {
                                     logged_wg_rx = true;
                                     append_diag_log(&shared_dir, &format!("wg handshake ok (UDP) peer={peer_name}"));
                                 }
-                                if let Some(sock) = udp_sock.as_ref() {
-                                    let _ = sock.send_to(reply, src_addr).await;
-                                    while let TunnResult::WriteToNetwork(more) =
-                                        tunn.decapsulate(None, &[], &mut wg_dec)
-                                    {
-                                        let _ = sock.send_to(more, src_addr).await;
-                                    }
+                                let _ = udp.send_to(reply, src_addr).await;
+                                while let TunnResult::WriteToNetwork(more) =
+                                    tunn.decapsulate(None, &[], &mut wg_dec)
+                                {
+                                    let _ = udp.send_to(more, src_addr).await;
                                 }
                             }
                             TunnResult::WriteToTunnelV4(ip_pkt, _) => {
@@ -1186,7 +1589,7 @@ impl PeerTunnel {
                     pkt_opt = derp.recv_packet(), if !derp_closed => {
                         let Some((_, wire_in)) = pkt_opt else {
                             derp_closed = true;
-                            if active_udp.is_some_and(|(_, ts)| ts.elapsed() < Duration::from_secs(20)) {
+                            if selector.current().is_some() {
                                 append_diag_log(&shared_dir, &format!("derp closed, staying on DIRECT UDP peer={peer_name}"));
                                 continue;
                             }
@@ -1208,22 +1611,16 @@ impl PeerTunnel {
                                     }
                                 }
                                 disco::DiscoMessage::CallMeMaybe { addrs } => {
-                                    if let Some(sock) = udp_sock.as_ref() {
-                                        let mut tx_id = [0u8; 12];
-                                        let _ = getrandom::getrandom(&mut tx_id);
+                                    let now_i = std::time::Instant::now();
+                                    for ep in addrs {
+                                        selector.add_candidate(ep);
+                                        let mut my_tx = [0u8; 12];
+                                        let _ = getrandom::getrandom(&mut my_tx);
                                         if let Some(ping) = disco::build_disco_ping(
-                                            disco_priv,
-                                            disco_pub,
-                                            sender_disco,
-                                            node_pub,
-                                            tx_id,
-                                        ) {
-                                            for ep in addrs.into_iter().filter(|a| a.is_ipv4()) {
-                                                if !dynamic_eps.contains(&ep) {
-                                                    dynamic_eps.push(ep);
-                                                }
-                                                let _ = sock.send_to(&ping, ep).await;
-                                            }
+                                            disco_priv, disco_pub, sender_disco, node_pub, my_tx,
+                                        ) && udp.send_to(&ping, ep).await
+                                        {
+                                            selector.record_ping(ep, my_tx, now_i);
                                         }
                                     }
                                 }

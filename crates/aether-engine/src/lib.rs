@@ -63,6 +63,23 @@ pub mod limits {
     pub const LOG_TOTAL_MAX_BYTES: u64 = 20 * 1024 * 1024;
     /// Days kept when the user has not chosen (1 / 3 / 7).
     pub const LOG_DEFAULT_RETENTION_DAYS: u32 = 3;
+    // Tailscale direct path (ADR-0021).
+    /// Candidate endpoints remembered per peer.
+    pub const TS_MAX_CANDIDATES: usize = 16;
+    /// Every candidate is pinged this often (also while on a direct path).
+    pub const TS_PROBE_INTERVAL_SECS: u64 = 10;
+    /// A ping without a pong after this long counts as missed.
+    pub const TS_PING_TIMEOUT_SECS: u64 = 5;
+    /// Missed pings in a row on the current path before falling back to DERP.
+    pub const TS_MAX_MISSED_PINGS: u8 = 3;
+    /// No pong or inbound packet on the direct path for this long: back to DERP.
+    pub const TS_DIRECT_IDLE_SECS: u64 = 20;
+    /// A path must be at least this much faster (fraction) to replace the current one ...
+    pub const TS_SWITCH_GAIN: f64 = 0.2;
+    /// ... on this many consecutive probes.
+    pub const TS_SWITCH_STREAK: u8 = 2;
+    /// UDP flows open at once through one peer tunnel.
+    pub const TS_MAX_UDP_FLOWS: usize = 64;
     /// UDP NAT LRU capacity.
     pub const UDP_NAT_CAPACITY: usize = 2048;
     /// UDP NAT idle timeout.

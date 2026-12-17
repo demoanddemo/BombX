@@ -243,7 +243,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `AiRuleProposal` | `used_llm: bool`, `explanation: String`, `added_rules: Vec<String>`, `diff_preview: String`, `redacted_prompt_preview: String` |
 | struct | `AiApplyResult` | `applied_count: u32`, `generation: u64`, `can_rollback: bool` |
 | struct | `AiDiagnosisReport` | `used_llm: bool`, `summary: String`, `root_cause: String`, `suggested_steps: Vec<String>`, `suggested_rule: Option<String>`, `redacted_context_preview: String` |
-| struct | `TailscalePeerView` | `name: String`, `tailscale_ip: String`, `subnets: Vec<String>`, `is_exit_node: bool`, `home_derp: u16` |
+| struct | `TailscalePeerView` | `name: String`, `tailscale_ip: String`, `subnets: Vec<String>`, `is_exit_node: bool`, `home_derp: u16`, `path: String`, `endpoint: Option<String>`, `rtt_ms: Option<u32>`, `last_change_reason: String` |
 | struct | `TailscaleStatusView` | `connected: bool`, `state: String`, `self_ip: String`, `self_name: String`, `derp_region: u16`, `peers: Vec<TailscalePeerView>`, `advertised_subnets: Vec<String>`, `last_error: Option<String>`, `updated_at_ms: u64` |
 | enum | `TakeoverMode` | `Tun`, `SystemProxy` |
 | struct | `TakeoverConfig` | `mode: TakeoverMode`, `proxy_port: u16` |

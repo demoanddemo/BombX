@@ -1082,6 +1082,17 @@ pub struct TailscalePeerView {
     pub subnets: Vec<String>,
     pub is_exit_node: bool,
     pub home_derp: u16,
+    /// `"direct"`, `"derp"`, or empty when no tunnel to the peer is open (ADR-0021).
+    #[serde(default)]
+    pub path: String,
+    /// Direct endpoint in use, such as `203.0.113.5:41641`.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub rtt_ms: Option<u32>,
+    /// `start`, `pong`, `inbound`, `faster`, `missed-pings`, `idle` or `network-change`.
+    #[serde(default)]
+    pub last_change_reason: String,
 }
 
 /// Live Tailscale status snapshot read from `shared/state/tailscale_status.json` (ADR-0011).
@@ -9348,6 +9359,8 @@ mod data_plane_impl {
         pub last_path: Mutex<Option<String>>,
         /// Last Wi-Fi name from `notify_wifi`, to log only changes.
         pub last_wifi: Mutex<Option<String>>,
+        /// Re-punches direct paths on network changes (ADR-0021).
+        pub tailscale: std::sync::Arc<aether_engine::tailscale::TailscaleManager>,
         pub _runtime: tokio::runtime::Runtime,
     }
 
@@ -9460,6 +9473,7 @@ impl DataPlaneFacade {
         let tailscale_mgr =
             aether_engine::tailscale::TailscaleManager::new(std::path::PathBuf::from(&shared_dir));
         tailscale_mgr.spawn_background(runtime.handle());
+        let tailscale_for_net = std::sync::Arc::clone(&tailscale_mgr);
 
         let tcp_stack = std::sync::Arc::new(std::sync::Mutex::new(
             aether_engine::tun::TunTcpStack::new(1500, false),
@@ -9510,6 +9524,7 @@ impl DataPlaneFacade {
                 shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
                 last_path: std::sync::Mutex::new(None),
                 last_wifi: std::sync::Mutex::new(None),
+                tailscale: tailscale_for_net,
                 _runtime: runtime,
             },
         })
@@ -9559,6 +9574,7 @@ impl DataPlaneFacade {
         let low_data = interface_name.ends_with("|1") || interface_name.ends_with("|true");
         rt.with_core(|c| c.set_low_data(low_data));
         if changed {
+            self.inner.tailscale.network_changed();
             aether_engine::logfile::event(
                 aether_engine::logfile::Level::Info,
                 if is_cellular {

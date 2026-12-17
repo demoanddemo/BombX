@@ -33,7 +33,7 @@ pub struct DerpNodeEndpoint {
     pub stun_port: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TailscalePeer {
     pub name: String,
     pub node_pubkey: [u8; 32],
@@ -45,7 +45,7 @@ pub struct TailscalePeer {
     pub is_exit_node: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TailscaleMapState {
     pub self_ipv4: Option<Ipv4Addr>,
     pub self_name: String,
