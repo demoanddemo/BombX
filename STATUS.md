@@ -22,6 +22,9 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | M4.15 T6 Apple builds (local Mac mini, at `1f5e4bd`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS (`ConnectionTraceView.swift` new switch case compiles). Not installed |
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `1f5e4bd`) | 0 | `RESULT: PASS` after pulling M4.15 T6 |
+| 2026-12-18 | M4.15 T6 acceptance (local Mac mini, at `1f5e4bd`): `cargo test -p aether-ipc`; facade `m415_http_records`; engine `http_records`; `cargo test -p aether-engine`; `cargo test -p aether-facade` | 0 / 0 / 0 / 0 / 0 | ipc 4/4; `m415_http_records` 6/6; `http_records` 8/8; engine all 200 passed, 8 ignored; facade all 127 passed |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T6; also `cargo test -p aether-ipc` (codec 4/4), `cargo test -p aether-facade --test m415_http_records` 6/6 (+ `m48_decision_trace`, `m412_smart_facade`: 16 in all), `cargo test -p aether-engine --test http_records` 8/8, engine all 200 passed, 8 ignored (as before), `cargo test -p aether-uniffi-app -p aether-frb`, `cargo clippy --workspace --all-targets` |
 | 2026-12-18 | M4.15 T5 Apple builds (local Mac mini, at `9639019`): `scripts/build_apple_xcframework.sh` (tunnel now links `flate2`); signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS. Not installed |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `9639019`) | 0 | `RESULT: PASS` after pulling M4.15 T5 |
