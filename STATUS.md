@@ -19,6 +19,10 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | M4.15 T3 signed Xcode builds (local Mac mini, at `46e9b85`): `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug, automatic signing | 0 / 0 | `BUILD SUCCEEDED` both; signed App + PacketTunnel (iOS and macOS) carry `keychain-access-groups` = `X7C6U5RBVY.com.X7C6U5RBVY.bombx.shared` |
+| 2026-12-18 | `scripts/build_apple_xcframework.sh` (local Mac mini, at `46e9b85`) | 0 | app + tunnel XCFrameworks for iOS arm64, iOS Simulator arm64, macOS; `security-framework` 3.7.0 compiles for iOS |
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `46e9b85`) | 0 | `RESULT: PASS` after pulling M4.15 T3 |
+| 2026-12-18 | `cargo test -p aether-facade --test m415_mitm_ca` (local Mac mini, at `46e9b85`) | 0 | M4.15 T3 acceptance: 7/7 |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T3; also `cargo test -p aether-facade` (lib 40 incl. `mitm_keystore` / `mitm_ca`, `m415_mitm_ca` 7/7), data-plane facade clippy, `check_feature_isolation.sh`; Keychain module checked with `cargo clippy --target aarch64-apple-ios` / `aarch64-apple-darwin` in a stub crate (full facade needs a C cross compiler for `ring`) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `dbb7e73`) | 0 | `RESULT: PASS` after pulling M4.15 T2 |
 | 2026-12-18 | M4.15 T2 acceptance (local Mac mini, at `dbb7e73`): `cargo test -p aether-runtime`; `-p aether-facade --test m415_publish`; `-p aether-engine --test m415_generation_files` | 0 / 0 / 0 | `roundtrip` 13/13; `m415_publish` 1/1; `m415_generation_files` 1/1 |
