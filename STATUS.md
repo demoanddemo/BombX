@@ -23,6 +23,9 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | M4.15 T7 Apple builds (local Mac mini, at `b6c6e00`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built with the new bindings; `BUILD SUCCEEDED` iOS and macOS. Not installed |
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `b6c6e00`) | 0 | `RESULT: PASS` after pulling M4.15 T7 |
+| 2026-12-18 | M4.15 T7 acceptance (local Mac mini, at `b6c6e00`): facade `m415_http_rules`; `cargo test -p aether-facade`; `-p aether-storage`; `-p aether-uniffi-app -p aether-uniffi-tunnel -p aether-frb` | 0 / 0 / 0 / 0 | `m415_http_rules` 7/7; facade all 136 passed (incl. `m45_local_proxy_rewrite`); storage 5/5; bindings 3/3 |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T7; also `cargo test -p aether-facade --test m415_http_rules` 7/7, `m45_local_proxy_rewrite` unchanged and passing, facade all 136 passed, `cargo test -p aether-storage` 5/5, `cargo test -p aether-uniffi-app -p aether-frb`, `cargo clippy --workspace --all-targets` |
 | 2026-12-18 | M4.15 T6 Apple builds (local Mac mini, at `1f5e4bd`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS (`ConnectionTraceView.swift` new switch case compiles). Not installed |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `1f5e4bd`) | 0 | `RESULT: PASS` after pulling M4.15 T6 |
