@@ -17,6 +17,8 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `c34309f`) | 0 | `RESULT: PASS` after pulling M4.15 T1 |
+| 2026-12-18 | `cargo test -p aether-ir --test http_rules --test fixtures` (local Mac mini, at `c34309f`) | 0 | M4.15 T1 acceptance: `http_rules` 13/13, `fixtures` 2/2 |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T1; also `cargo test -p aether-ir --test http_rules --test fixtures` 15/15 |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, Rust 1.100.1, at `e1ad8a7`) | 0 | `RESULT: PASS` after pulling M4.15 T0 + the Linux `tun/pump.rs` fix; no Xcode build (no Apple-side change) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T0 (docs) + Linux build fix in `tun/pump.rs` |
