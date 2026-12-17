@@ -16,6 +16,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, Rust 1.100.1, at `e1ad8a7`) | 0 | `RESULT: PASS` after pulling M4.15 T0 + the Linux `tun/pump.rs` fix; no Xcode build (no Apple-side change) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T0 (docs) + Linux build fix in `tun/pump.rs` |
 | 2026-12-18 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after the M4.15 plan (docs only) |
 | 2026-12-18 | `docs/plans/M4.14/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (all baseline steps + fixtures, `m414_import`, `export_roundtrip`, `m414_export`, `aether-runtime`, `m414_network_policy`, `network_policy`, `logfile`, `m414_logs`, `tailscale_direct` 8/8, regressions, UniFFI / FRB, data-plane clippy, isolation) |
