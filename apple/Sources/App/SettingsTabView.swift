@@ -89,6 +89,37 @@ struct SettingsTabView: View {
                     }
                 }
 
+                // Update guardrails (M4.13)
+                Section {
+                    NavigationLink {
+                        ProtectedServicesView(vm: vm)
+                    } label: {
+                        Label("保护清单", systemImage: "lock.shield")
+                    }
+                    NavigationLink {
+                        PendingUpdatesView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("待处理更新", systemImage: "tray.full")
+                            Spacer()
+                            if !vm.pendingUpdates.isEmpty {
+                                Text("\(vm.pendingUpdates.count) 个")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    NavigationLink {
+                        ConfigHistoryView(vm: vm)
+                    } label: {
+                        Label("配置历史与回退", systemImage: "clock.arrow.circlepath")
+                    }
+                } header: {
+                    Text("更新护栏")
+                } footer: {
+                    Text("订阅更新、改配置或 AI 改规则前，先检查保护清单里的服务会不会换线路；有问题就暂缓，由你决定。")
+                }
+
                 // 3. Tunnel
                 Section("隧道") {
                     NavigationLink {

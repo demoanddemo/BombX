@@ -355,6 +355,9 @@ struct HomeDashboardView: View {
                         Section {
                             SubscriptionHeaderRow(
                                 sub: sub,
+                                hasPending: vm.pendingUpdates.contains {
+                                    $0.sourceKind == "subscription" && $0.sourceName == sub.name
+                                },
                                 isActive: isActiveProfile,
                                 isExpanded: isExpanded,
                                 isBusy: vm.isBusy,
@@ -437,6 +440,20 @@ struct HomeDashboardView: View {
                             ForEach(displayedNodes, id: \.id) { node in
                                 nodeRow(node)
                             }
+                        }
+                    }
+                }
+
+                if !vm.pendingUpdates.isEmpty {
+                    Section {
+                        NavigationLink {
+                            PendingUpdatesView(vm: vm)
+                        } label: {
+                            Label(
+                                "有 \(vm.pendingUpdates.count) 个更新被暂缓，等你确认",
+                                systemImage: "exclamationmark.shield"
+                            )
+                            .foregroundStyle(.orange)
                         }
                     }
                 }
@@ -626,6 +643,7 @@ struct HomeDashboardView: View {
 
 private struct SubscriptionHeaderRow: View {
     let sub: SubscriptionView
+    var hasPending: Bool = false
     let isActive: Bool
     let isExpanded: Bool
     let isBusy: Bool
@@ -647,6 +665,11 @@ private struct SubscriptionHeaderRow: View {
                                 Text(sub.name)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
+                                if hasPending {
+                                    Label("更新待确认", systemImage: "exclamationmark.shield")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                }
                                 if isActive {
                                     Text("\(sub.nodeCount)")
                                         .font(.caption2)

@@ -11,6 +11,14 @@ struct SubscriptionReportView: View {
         NavigationStack {
             List {
                 if let report {
+                    if report.pendingUpdateId != nil {
+                        Section {
+                            Label("这次更新会影响受保护的服务，已暂缓，没有生效。", systemImage: "exclamationmark.shield")
+                                .foregroundStyle(.orange)
+                        } footer: {
+                            Text("到「设置 → 更新护栏 → 待处理更新」查看预览，选择放弃或仍然应用。下面是这次更新带来的节点变化。")
+                        }
+                    }
                     Section {
                         LabeledContent("时间", value: Self.format(report.updatedAtMs))
                         if let error = report.error {

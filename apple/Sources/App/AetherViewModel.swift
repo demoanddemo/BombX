@@ -93,6 +93,12 @@ final class AetherViewModel: ObservableObject {
     @Published var canRollbackAiEdit: Bool = false
     @Published var aiStatusBanner: String? = nil
     @Published var tailscaleStatus: TailscaleStatusView? = nil
+    // M4.13 update guardrails
+    @Published var protectedServices: [ProtectedService] = []
+    @Published var protectionReport: ProtectionReport? = nil
+    @Published var pendingUpdates: [PendingUpdate] = []
+    @Published var configVersions: [ConfigVersionView] = []
+    @Published var guardMessage: String? = nil
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -169,6 +175,7 @@ final class AetherViewModel: ObservableObject {
             self.configFiles = try facade.listConfigFiles()
             self.modules = try facade.listModules()
             self.probeMethod = try facade.getProbeMethod()
+            self.pendingUpdates = (try? facade.listPendingUpdates()) ?? []
             publishWidgetState()
             if self.activeProfileId == nil
                 || !self.subscriptions.contains(where: { $0.profileId == self.activeProfileId && $0.nodeCount > 0 })
@@ -597,6 +604,89 @@ final class AetherViewModel: ObservableObject {
                     self.smartStatusError = describeError(err)
                 }
             }
+        }
+    }
+
+    // MARK: - Update guardrails (M4.13): display only, the core decides.
+
+    func refreshGuardrails() {
+        guard let facade else { return }
+        do {
+            self.protectedServices = try facade.listProtectedServices()
+            self.pendingUpdates = try facade.listPendingUpdates()
+            self.configVersions = try facade.listConfigVersions()
+            self.protectionReport = self.protectedServices.isEmpty
+                ? nil : try facade.checkProtectedServices()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Returns an error message, or nil when saved.
+    func saveProtectedService(_ service: ProtectedService) -> String? {
+        guard let facade else { return "核心未初始化" }
+        do {
+            _ = try facade.saveProtectedService(service: service)
+            refreshGuardrails()
+            return nil
+        } catch {
+            return describeError(error)
+        }
+    }
+
+    func deleteProtectedService(id: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteProtectedService(id: id)
+            refreshGuardrails()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Returns an error message, or nil when applied.
+    func applyPendingUpdate(id: String, overrideBlock: Bool) -> String? {
+        guard let facade else { return "核心未初始化" }
+        do {
+            let summary = try facade.applyPendingUpdate(id: id, overrideBlock: overrideBlock)
+            self.guardMessage = "已应用，新配置第 \(summary.generation) 代已生效。"
+            refreshViews()
+            refreshGuardrails()
+            return nil
+        } catch {
+            refreshGuardrails()
+            return describeError(error)
+        }
+    }
+
+    func discardPendingUpdate(id: String) {
+        guard let facade else { return }
+        do {
+            try facade.discardPendingUpdate(id: id)
+            self.guardMessage = "已放弃这次更新，配置保持不变。"
+            refreshGuardrails()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Returns an error message, or nil when restored.
+    func restoreConfigVersion(id: String) -> String? {
+        guard let facade else { return "核心未初始化" }
+        do {
+            let result = try facade.restoreConfigVersion(id: id)
+            var msg = "已恢复，新配置第 \(result.summary.generation) 代已生效。"
+            switch result.report.overall {
+            case .block: msg += " 注意：有受保护的服务不符合要求，请查看保护清单。"
+            case .unknown: msg += " 有受保护的服务无法确认，请查看保护清单。"
+            default: break
+            }
+            self.guardMessage = msg
+            refreshViews()
+            refreshGuardrails()
+            return nil
+        } catch {
+            return describeError(error)
         }
     }
 
