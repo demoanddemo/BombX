@@ -63,6 +63,7 @@
 | 2026-12-16 | `scripts/gates/m0.sh` | 2 | `RESULT: INCOMPLETE (4 skipped) — not a pass` (14/14 `[A]` PASS on `P:\tools` MSVC toolchain; 4 `[A-mac]` SKIP on Windows) |
 
 ## Known failures / blockers
+- None new from M4.13. Working tree after the iOS / macOS build holds only untracked XcodeGen / UniFFI output (`apple/AetherProxy.xcodeproj/`, `apple/Generated/`, `apple/Info-*.plist`); not source, never commit.
 - M0/M3 `[A-mac]` steps (XCFramework + XcodeGen + `xcodebuild` SwiftUI App & PacketTunnel) need a macOS runner / owner Mac execution.
 - M0/M1/M2a–e/M3 `[H]` real-device sign-offs (signed tunnel, private corpus, 200-node iOS memory load script, Smart Router failover & Inspector one-click rule on iOS) pending owner execution on Mac / real iOS device.
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
