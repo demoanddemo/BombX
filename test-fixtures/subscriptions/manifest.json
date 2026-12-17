@@ -1022,6 +1022,51 @@
           }
         ]
       }
+    },
+    {
+      "file": "clash/smart_groups.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 3,
+        "groups": 3,
+        "rules": 1,
+        "warnings": [
+          {
+            "scope": "Group",
+            "index": 0,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Group",
+            "index": 0,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Group",
+            "index": 0,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Group",
+            "index": 0,
+            "code": "UnsupportedOption"
+          }
+        ]
+      },
+      "note": "M4.12: policy-priority entry 'Broken' unreadable; uselightgbm / collectdata / sample-rate ignored"
+    },
+    {
+      "file": "shadowrocket/smart_group.conf",
+      "detected_format": "ShadowrocketConf",
+      "expect": {
+        "result": "ok",
+        "nodes": 2,
+        "groups": 2,
+        "rules": 1,
+        "warnings": []
+      },
+      "note": "M4.12: Surge smart group"
     }
   ]
 }

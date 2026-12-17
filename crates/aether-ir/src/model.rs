@@ -233,6 +233,99 @@ pub struct IrGroup {
     pub members: Vec<GroupMember>,
     pub test_url: Option<String>,
     pub interval_secs: Option<u32>,
+    /// Smart routing settings (ADR-0017); `None` = classic group.
+    #[serde(default)]
+    pub smart: Option<IrSmartConfig>,
+}
+
+/// Preference weight for nodes whose name matches `pattern`
+/// (case-insensitive regex; plain text if it is not a valid regex).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IrWeightRule {
+    pub pattern: String,
+    /// 1000 = 1.0; higher is preferred.
+    pub weight_milli: u32,
+}
+
+/// IR form of a smart group's settings: the runtime settings plus weight
+/// rules by node name, resolved to node ids when compiling `runtime.bin`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IrSmartConfig {
+    pub config: aether_runtime::RuntimeSmartConfig,
+    #[serde(default)]
+    pub weight_rules: Vec<IrWeightRule>,
+}
+
+impl IrSmartConfig {
+    /// Runtime settings with `weight_rules` resolved against `nodes`
+    /// (`(id, name)`); the first matching rule wins, explicit node weights
+    /// in `config` come first.
+    #[must_use]
+    pub fn resolve(&self, nodes: &[(&str, &str)]) -> aether_runtime::RuntimeSmartConfig {
+        let mut out = self.config.clone();
+        let rules: Vec<(Option<regex_lite::Regex>, String, u32)> = self
+            .weight_rules
+            .iter()
+            .map(|r| {
+                let re = regex_lite::RegexBuilder::new(&r.pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .ok();
+                (re, r.pattern.to_lowercase(), r.weight_milli)
+            })
+            .collect();
+        for (id, name) in nodes {
+            if out.node_weights.iter().any(|w| w.node_id == *id) {
+                continue;
+            }
+            let lower = name.to_lowercase();
+            let hit = rules.iter().find(|(re, plain, _)| match re {
+                Some(re) => re.is_match(name),
+                None => lower.contains(plain.as_str()),
+            });
+            if let Some((_, _, w)) = hit {
+                out.node_weights.push(aether_runtime::RuntimeNodeWeight {
+                    node_id: (*id).to_string(),
+                    weight_milli: *w,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Parses a Surge / mihomo `policy-priority` value such as
+/// `"Premium:0.9;SG:1.3"` into weight rules. `inverse` = the factor scales
+/// the cost (Surge: below 1 is preferred), so the weight is `1 / factor`;
+/// otherwise the factor is the weight (mihomo: above 1 is preferred).
+/// Returns the rules and the entries that could not be read.
+#[must_use]
+pub fn parse_policy_priority(value: &str, inverse: bool) -> (Vec<IrWeightRule>, Vec<String>) {
+    let mut rules = Vec::new();
+    let mut bad = Vec::new();
+    for part in value.trim_matches('"').split(';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((pattern, factor)) = part.rsplit_once(':') else {
+            bad.push(part.to_string());
+            continue;
+        };
+        match factor.trim().parse::<f64>() {
+            Ok(f) if f.is_finite() && f > 0.0 => {
+                let w = if inverse { 1.0 / f } else { f };
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let weight_milli = (w * 1000.0).round().clamp(1.0, 1_000_000.0) as u32;
+                rules.push(IrWeightRule {
+                    pattern: pattern.trim().to_string(),
+                    weight_milli,
+                });
+            }
+            _ => bad.push(part.to_string()),
+        }
+    }
+    (rules, bad)
 }
 
 /// Parsed canonical profile IR.
@@ -398,6 +491,11 @@ pub fn to_runtime_profile(ir: &ProfileIR, generation: u64) -> Result<RuntimeProf
         })
         .collect();
 
+    let node_names: Vec<(&str, &str)> = ir
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.name.as_str()))
+        .collect();
     let groups: Vec<RuntimeGroup> = ir
         .groups
         .iter()
@@ -408,6 +506,7 @@ pub fn to_runtime_profile(ir: &ProfileIR, generation: u64) -> Result<RuntimeProf
             members: g.members.clone(),
             test_url: g.test_url.clone(),
             interval_secs: g.interval_secs,
+            smart: g.smart.as_ref().map(|s| s.resolve(&node_names)),
         })
         .collect();
 

@@ -190,6 +190,7 @@ pub fn parse_singbox(root: &Value) -> Result<ParseOutcome, IrError> {
             members,
             test_url: rg.test_url,
             interval_secs: rg.interval_secs,
+            smart: None,
         });
     }
 

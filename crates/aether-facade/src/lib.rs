@@ -32,6 +32,8 @@ mod module_audit;
 #[cfg(feature = "control-plane")]
 mod rule_debug;
 #[cfg(feature = "control-plane")]
+mod smart_config;
+#[cfg(feature = "control-plane")]
 mod smart_explain;
 #[cfg(feature = "control-plane")]
 mod sub_fetch;
@@ -105,6 +107,9 @@ pub enum GroupStrategy {
     SmartAuto,
     Fallback,
     LoadBalance,
+    /// Smart routing group (M4.12, ADR-0017): per-site memory, failover on
+    /// failure. `SmartAuto` stays the classic URL-test group.
+    Smart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -621,6 +626,17 @@ pub trait TelemetrySink: Send + Sync {
     fn on_connections(&self, events: Vec<ConnectionSummary>);
     fn on_memory_warning(&self, level: MemoryPressureLevel, footprint_bytes: u64);
     fn on_disconnected(&self, reason: String);
+}
+
+/// A site pinned to a node inside a smart group (M4.12, spec S5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartSitePin {
+    pub group: String,
+    /// Bare host / registrable domain, or a service key such as `@youtube`.
+    pub site: String,
+    pub node_name: String,
+    /// `true` = never another node for this site; `false` = preferred while healthy.
+    pub strict: bool,
 }
 
 /// Per-domain pinned node preference (PRD Phase P2).
@@ -2162,6 +2178,7 @@ mod control_plane_impl {
                 members,
                 test_url: None,
                 interval_secs: None,
+                smart: None,
             });
         }
     }
@@ -2438,6 +2455,11 @@ mod control_plane_impl {
         let Some(profile) = state.profiles.get(profile_id) else {
             return Vec::new();
         };
+        let upgraded = state
+            .storage
+            .as_ref()
+            .map(crate::smart_config::upgraded_groups)
+            .unwrap_or_default();
 
         profile
             .groups
@@ -2458,10 +2480,17 @@ mod control_plane_impl {
                     .filter(|sel| member_ids.iter().any(|m| m == *sel))
                     .cloned()
                     .or_else(|| member_ids.first().cloned());
+                let is_smart = g.smart.is_some()
+                    || (upgraded.contains(&g.name)
+                        && crate::smart_config::can_upgrade(g.strategy, false));
                 GroupView {
                     id: g.id.clone(),
                     name: g.name.clone(),
-                    strategy: map_strategy(g.strategy),
+                    strategy: if is_smart {
+                        GroupStrategy::Smart
+                    } else {
+                        map_strategy(g.strategy)
+                    },
                     active_node_id,
                     member_ids,
                     health_score: 0,
@@ -2606,6 +2635,11 @@ mod control_plane_impl {
             }
         }
 
+        // Smart group upgrades and site pins (M4.12, ADR-0017).
+        if let Some(store) = &state.storage {
+            crate::smart_config::apply(store, &mut profile);
+        }
+
         // Synthesize dedicated 1-node groups for per-domain pinned nodes (PRD Phase P2).
         let mut pin_rules: Vec<SourceRule> = Vec::new();
         if let Some(store) = &state.storage {
@@ -2624,6 +2658,7 @@ mod control_plane_impl {
                             members: vec![GroupMember::Node(node.id.clone())],
                             test_url: None,
                             interval_secs: None,
+                            smart: None,
                         });
                     }
                     pin_rules.push(SourceRule::DomainSuffix {
@@ -3958,6 +3993,7 @@ mod control_plane_impl {
                 members: Vec::new(),
                 test_url: None,
                 interval_secs: None,
+                smart: None,
             });
             state.profiles.insert(pid.clone(), profile);
             state.subscription_views.insert(
@@ -4787,6 +4823,75 @@ mod control_plane_impl {
         store
             .set_setting(FAKE_IP_RANGE_SETTING, cidr)
             .map_err(map_storage_err)
+    }
+
+    fn storage_of(state: &ControlPlaneState) -> Result<&aether_storage::Storage, AetherError> {
+        state
+            .storage
+            .as_ref()
+            .ok_or_else(|| AetherError::new(ErrorCode::InternalError, "storage unavailable", false))
+    }
+
+    fn active_profile_of(state: &ControlPlaneState) -> Result<&ProfileIR, AetherError> {
+        state
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| state.profiles.get(id))
+            .ok_or_else(|| AetherError::new(ErrorCode::InvalidArgument, "no active profile", false))
+    }
+
+    pub fn upgrade_group_to_smart(
+        state: &ControlPlaneState,
+        group: &str,
+    ) -> Result<String, AetherError> {
+        crate::smart_config::upgrade(storage_of(state)?, active_profile_of(state)?, group)
+    }
+
+    pub fn revert_smart_group(state: &ControlPlaneState, group: &str) -> Result<(), AetherError> {
+        crate::smart_config::revert(storage_of(state)?, group)
+    }
+
+    pub fn smart_upgrade_candidates(state: &ControlPlaneState) -> Vec<String> {
+        active_profile_of(state).map_or_else(
+            |_| Vec::new(),
+            |p| crate::smart_config::upgrade_candidates(state.storage.as_ref(), p),
+        )
+    }
+
+    fn map_pin(p: crate::smart_config::SmartSitePin) -> crate::SmartSitePin {
+        crate::SmartSitePin {
+            group: p.group,
+            site: p.site,
+            node_name: p.node_name,
+            strict: p.strict,
+        }
+    }
+
+    pub fn pin_smart_site(
+        state: &ControlPlaneState,
+        group: &str,
+        site: &str,
+        node_name: &str,
+        strict: bool,
+    ) -> Result<crate::SmartSitePin, AetherError> {
+        crate::smart_config::pin(storage_of(state)?, group, site, node_name, strict).map(map_pin)
+    }
+
+    pub fn unpin_smart_site(
+        state: &ControlPlaneState,
+        group: &str,
+        site: &str,
+    ) -> Result<(), AetherError> {
+        crate::smart_config::unpin(storage_of(state)?, group, site)
+    }
+
+    pub fn list_smart_pins(
+        state: &ControlPlaneState,
+    ) -> Result<Vec<crate::SmartSitePin>, AetherError> {
+        Ok(crate::smart_config::list_pins(storage_of(state)?)
+            .into_iter()
+            .map(map_pin)
+            .collect())
     }
 
     fn valid_fake_ip_range(cidr: &str) -> bool {
@@ -6423,6 +6528,88 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::set_fake_ip_range(&guard, &cidr)
+    }
+
+    /// Upgrades an imported `url-test` / `fallback` group to a smart group
+    /// (M4.12, spec S9). Takes effect at the next compile; survives
+    /// subscription updates. Returns the group name.
+    pub fn upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::upgrade_group_to_smart(&guard, &group)
+    }
+
+    /// Undoes [`Self::upgrade_group_to_smart`].
+    pub fn revert_smart_group(&self, group: String) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::revert_smart_group(&guard, &group)
+    }
+
+    /// Automatic groups of the active profile that can be upgraded to smart.
+    pub fn smart_upgrade_candidates(&self) -> Result<Vec<String>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        Ok(control_plane_impl::smart_upgrade_candidates(&guard))
+    }
+
+    /// Pins `site` to `node_name` inside smart group `group` (spec S5);
+    /// `strict` = never use another node for the site. Takes effect at the
+    /// next compile.
+    pub fn pin_smart_site(
+        &self,
+        group: String,
+        site: String,
+        node_name: String,
+        strict: bool,
+    ) -> Result<SmartSitePin, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::pin_smart_site(&guard, &group, &site, &node_name, strict)
+    }
+
+    /// Removes a smart site pin.
+    pub fn unpin_smart_site(&self, group: String, site: String) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::unpin_smart_site(&guard, &group, &site)
+    }
+
+    /// All smart site pins.
+    pub fn list_smart_pins(&self) -> Result<Vec<SmartSitePin>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::list_smart_pins(&guard)
     }
 
     /// Current takeover mode.

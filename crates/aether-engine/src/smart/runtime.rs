@@ -88,12 +88,9 @@ impl SmartRuntime {
 
     /// Smart config of a runtime group (ADR-0017 §2; `runtime.bin` v3 adds
     /// the full settings, older fields map here).
-    fn config_for(g: &aether_runtime::RuntimeGroup) -> SmartConfig {
-        let mut cfg = SmartConfig::default();
-        if let Some(u) = g.test_url.as_ref().filter(|u| !u.is_empty()) {
-            cfg.test_url.clone_from(u);
-        }
-        cfg
+    fn config_for(g: &aether_runtime::RuntimeGroup) -> Option<SmartConfig> {
+        let rc = g.smart.as_ref()?;
+        Some(smart_config_from_runtime(g.test_url.as_deref(), rc))
     }
 
     /// Installs the smart groups of `loaded` if it is a new generation.
@@ -120,6 +117,10 @@ impl SmartRuntime {
             if g.strategy != GroupStrategy::SmartAuto {
                 continue;
             }
+            // Classic url-test groups (`smart: None`) keep their behaviour.
+            let Some(cfg) = Self::config_for(g) else {
+                continue;
+            };
             let members: Vec<String> = g
                 .members
                 .iter()
@@ -131,7 +132,7 @@ impl SmartRuntime {
             if members.is_empty() {
                 continue;
             }
-            groups.push((g.id.clone(), members, Self::config_for(g)));
+            groups.push((g.id.clone(), members, cfg));
         }
         let nodes = profile
             .nodes
@@ -297,5 +298,73 @@ impl SmartRuntime {
 
     pub fn set_power(&self, low_power: bool, low_data: bool) {
         self.with_core(|c| c.set_power(low_power, low_data));
+    }
+}
+
+/// Engine settings from `runtime.bin` (ADR-0017 §2).
+#[must_use]
+pub fn smart_config_from_runtime(
+    test_url: Option<&str>,
+    rc: &aether_runtime::RuntimeSmartConfig,
+) -> SmartConfig {
+    use super::core::{PinMode, SmartPin};
+    use super::site_key::SiteScope;
+    let mut cfg = SmartConfig::default();
+    if let Some(u) = test_url.filter(|u| !u.is_empty()) {
+        cfg.test_url = u.to_string();
+    }
+    cfg.site_scope = match rc.site_scope {
+        aether_runtime::SiteScope::Etld1 => SiteScope::Etld1,
+        aether_runtime::SiteScope::Host => SiteScope::Host,
+        aether_runtime::SiteScope::None => SiteScope::None,
+    };
+    cfg.site_groups = rc
+        .site_groups
+        .iter()
+        .map(|g| (g.suffix.clone(), g.name.clone()))
+        .collect();
+    cfg.weights = rc
+        .node_weights
+        .iter()
+        .filter(|w| w.weight_milli > 0)
+        .map(|w| (w.node_id.clone(), f64::from(w.weight_milli) / 1000.0))
+        .collect();
+    cfg.switch_threshold = f64::from(rc.switch_threshold_pct.min(99)) / 100.0;
+    cfg.min_dwell_ms = u64::from(rc.min_dwell_s) * 1000;
+    cfg.failure_penalty_ms = f64::from(rc.failure_penalty_ms);
+    cfg.max_retries = rc.max_retries;
+    cfg.pins = rc
+        .pins
+        .iter()
+        .map(|p| SmartPin {
+            site: p.site.clone(),
+            node: p.node_id.clone(),
+            mode: if p.strict {
+                PinMode::Strict
+            } else {
+                PinMode::Prefer
+            },
+        })
+        .collect();
+    cfg.notify_failover = rc.notify_failover;
+    cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `RuntimeSmartConfig::default()` restates the spec defaults; they
+    /// must equal `limits::SMART_*`.
+    #[test]
+    fn runtime_defaults_match_limits() {
+        let cfg = smart_config_from_runtime(None, &aether_runtime::RuntimeSmartConfig::default());
+        let def = SmartConfig::default();
+        assert!((cfg.switch_threshold - def.switch_threshold).abs() < 1e-9);
+        assert_eq!(cfg.min_dwell_ms, def.min_dwell_ms);
+        assert!((cfg.failure_penalty_ms - def.failure_penalty_ms).abs() < 1e-9);
+        assert_eq!(cfg.max_retries, def.max_retries);
+        assert_eq!(cfg.test_url, def.test_url);
+        assert_eq!(cfg.site_scope, def.site_scope);
     }
 }

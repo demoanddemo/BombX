@@ -182,6 +182,27 @@ fn full_sample_profile(generation: u64) -> RuntimeProfile {
             ],
             test_url: Some("https://www.gstatic.com/generate_204".to_string()),
             interval_secs: Some(300),
+            smart: Some(aether_runtime::RuntimeSmartConfig {
+                site_scope: aether_runtime::SiteScope::Host,
+                site_groups: vec![aether_runtime::RuntimeSiteGroup {
+                    suffix: "ytimg.com".to_string(),
+                    name: "@video".to_string(),
+                }],
+                node_weights: vec![aether_runtime::RuntimeNodeWeight {
+                    node_id: "n-hy2".to_string(),
+                    weight_milli: 1300,
+                }],
+                switch_threshold_pct: 25,
+                min_dwell_s: 90,
+                failure_penalty_ms: 2500,
+                max_retries: 1,
+                pins: vec![aether_runtime::RuntimeSmartPin {
+                    site: "netflix.com".to_string(),
+                    node_id: "n-vless".to_string(),
+                    strict: true,
+                }],
+                notify_failover: true,
+            }),
         },
         RuntimeGroup {
             id: "g-main".to_string(),
@@ -196,6 +217,7 @@ fn full_sample_profile(generation: u64) -> RuntimeProfile {
             ],
             test_url: None,
             interval_secs: None,
+            smart: None,
         },
     ];
 

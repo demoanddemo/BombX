@@ -1,0 +1,47 @@
+# Aether fixture (M4.12 T10): mihomo (vernesong) `type: smart` groups,
+# BombX smart keys, and a classic url-test group that must stay classic.
+proxies:
+  - name: "HK Premium 01"
+    type: trojan
+    server: 203.0.113.120
+    port: 443
+    password: fixture-password-1
+  - name: "SG Standard 01"
+    type: trojan
+    server: 203.0.113.121
+    port: 443
+    password: fixture-password-2
+  - name: "JP Backup 01"
+    type: trojan
+    server: 203.0.113.122
+    port: 443
+    password: fixture-password-3
+proxy-groups:
+  - name: "Smart mihomo"
+    type: smart
+    proxies: ["HK Premium 01", "SG Standard 01", "JP Backup 01"]
+    policy-priority: "Premium:1.5;Backup:0.5;Broken"
+    uselightgbm: true
+    collectdata: false
+    sample-rate: 0.5
+  - name: "Smart BombX"
+    type: smart
+    proxies: ["HK Premium 01", "SG Standard 01"]
+    url: "http://cp.cloudflare.com/generate_204"
+    site-scope: host
+    site-groups:
+      "@video": [ytimg.com, googlevideo.com]
+    weights:
+      "SG|JP": 1.2
+    switch-threshold: 0.3
+    min-dwell: 120
+    failure-penalty: 2000
+    max-retries: 1
+    notify-failover: true
+  - name: "Auto"
+    type: url-test
+    proxies: ["HK Premium 01", "SG Standard 01"]
+    url: "https://www.gstatic.com/generate_204"
+    interval: 300
+rules:
+  - MATCH,Smart mihomo

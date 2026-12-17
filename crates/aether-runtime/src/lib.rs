@@ -18,7 +18,8 @@ pub const MAGIC: [u8; 4] = *b"ARTB";
 pub const SELECTION_MAGIC: [u8; 4] = *b"ASEL";
 
 /// Bump on any breaking change to the encoded schema.
-pub const SCHEMA_VERSION: u16 = 2;
+/// v3 (ADR-0017): `RuntimeGroup.smart`.
+pub const SCHEMA_VERSION: u16 = 3;
 
 pub use codec::{
     BinaryHeader, HEADER_LEN, RuntimeError, decode_runtime_profile, decode_selection_state,
@@ -27,5 +28,6 @@ pub use codec::{
 pub use model::{
     BuiltInTarget, GroupMember, GroupStrategy, ProtocolConfig, ProtocolKind, RealityConfig,
     RuntimeDnsConfig, RuntimeDnsPolicy, RuntimeGroup, RuntimeHostEntry, RuntimeNode,
-    RuntimeProfile, SelectionState, TlsConfig, TransportConfig,
+    RuntimeNodeWeight, RuntimeProfile, RuntimeSiteGroup, RuntimeSmartConfig, RuntimeSmartPin,
+    SelectionState, SiteScope, TlsConfig, TransportConfig,
 };

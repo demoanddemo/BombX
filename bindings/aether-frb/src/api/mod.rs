@@ -7,9 +7,9 @@ use aether_facade::{
     GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
     ModuleAuditReport, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
     RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
-    SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView,
-    TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick,
-    UnlockCheckReport,
+    SmartSitePin, SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport,
+    SubscriptionView, TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink,
+    TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -215,6 +215,36 @@ impl FrbControlPlane {
 
     pub fn get_takeover_mode(&self) -> Result<TakeoverMode, AetherError> {
         self.inner.get_takeover_mode()
+    }
+
+    pub fn upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError> {
+        self.inner.upgrade_group_to_smart(group)
+    }
+
+    pub fn revert_smart_group(&self, group: String) -> Result<(), AetherError> {
+        self.inner.revert_smart_group(group)
+    }
+
+    pub fn smart_upgrade_candidates(&self) -> Result<Vec<String>, AetherError> {
+        self.inner.smart_upgrade_candidates()
+    }
+
+    pub fn pin_smart_site(
+        &self,
+        group: String,
+        site: String,
+        node_name: String,
+        strict: bool,
+    ) -> Result<SmartSitePin, AetherError> {
+        self.inner.pin_smart_site(group, site, node_name, strict)
+    }
+
+    pub fn unpin_smart_site(&self, group: String, site: String) -> Result<(), AetherError> {
+        self.inner.unpin_smart_site(group, site)
+    }
+
+    pub fn list_smart_pins(&self) -> Result<Vec<SmartSitePin>, AetherError> {
+        self.inner.list_smart_pins()
     }
 
     pub fn get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError> {

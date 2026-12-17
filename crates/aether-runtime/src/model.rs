@@ -205,6 +205,80 @@ pub struct RuntimeGroup {
     pub members: Vec<GroupMember>,
     pub test_url: Option<String>,
     pub interval_secs: Option<u32>,
+    /// Smart routing settings (schema v3, ADR-0017). Only meaningful with
+    /// [`GroupStrategy::SmartAuto`]; `None` keeps the classic behaviour
+    /// (imported `url-test` groups stay as they were until upgraded).
+    pub smart: Option<RuntimeSmartConfig>,
+}
+
+/// Statistics key granularity of a smart group (spec "site-scope").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SiteScope {
+    /// Registrable domain (eTLD+1).
+    #[default]
+    Etld1,
+    /// Full host name.
+    Host,
+    /// One key for every site.
+    None,
+}
+
+/// User site group: hosts ending in `suffix` share the key `name`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeSiteGroup {
+    pub suffix: String,
+    pub name: String,
+}
+
+/// Preference weight of one node (1000 = 1.0; higher is preferred).
+/// The control plane resolves name patterns to node ids at compile time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeNodeWeight {
+    pub node_id: String,
+    pub weight_milli: u32,
+}
+
+/// Site pinned to a node. `strict` = never use another node for the site;
+/// otherwise the node is preferred while healthy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeSmartPin {
+    pub site: String,
+    pub node_id: String,
+    pub strict: bool,
+}
+
+/// Smart group settings (spec "smart 策略组配置项"). The test URL is the
+/// group's `test_url`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeSmartConfig {
+    pub site_scope: SiteScope,
+    pub site_groups: Vec<RuntimeSiteGroup>,
+    pub node_weights: Vec<RuntimeNodeWeight>,
+    /// Switch only when a candidate is this many percent cheaper.
+    pub switch_threshold_pct: u8,
+    pub min_dwell_s: u32,
+    pub failure_penalty_ms: u32,
+    pub max_retries: u8,
+    pub pins: Vec<RuntimeSmartPin>,
+    pub notify_failover: bool,
+}
+
+impl Default for RuntimeSmartConfig {
+    /// Spec defaults; equal to `aether_engine::limits::SMART_*` (checked by
+    /// an engine test).
+    fn default() -> Self {
+        Self {
+            site_scope: SiteScope::Etld1,
+            site_groups: Vec::new(),
+            node_weights: Vec::new(),
+            switch_threshold_pct: 20,
+            min_dwell_s: 60,
+            failure_penalty_ms: 3000,
+            max_retries: 2,
+            pins: Vec::new(),
+            notify_failover: false,
+        }
+    }
 }
 
 /// DNS settings consumed by `aether-engine` (SPEC §5.3.3).

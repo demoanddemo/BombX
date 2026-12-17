@@ -35,7 +35,9 @@
 - `pins`：站点、节点、`Strict` / `Prefer`
 - `notify_failover`
 
-只对 `GroupStrategy::SmartAuto` 生效。导入的 `url-test` / `fallback` 原样导入，`smart` 为 `None`，行为不变；一键升级时才写入默认配置。
+只对 `GroupStrategy::SmartAuto` 生效。
+
+实现说明（M4.12 T10）：测速 URL 沿用组本身的 `test_url`；`switch_threshold` 存成百分比 `switch_threshold_pct: u8`；`weights` 在控制面编译时按节点名正则（不区分大小写，非法正则按纯文本）解析成 `node_weights: Vec<{node_id, weight_milli}>`，数据面不做正则匹配。Surge 的 `policy-priority` 因子乘在分数上（小于 1 优先），导入为权重 `1/因子`；mihomo 的因子大于 1 优先，直接作为权重。导入的 `url-test` / `fallback` 原样导入，`smart` 为 `None`，行为不变；一键升级时才写入默认配置。
 
 **3. 统计持久化**
 路径为 `shared/state/smart_stats.bin`：

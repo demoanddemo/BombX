@@ -111,6 +111,7 @@ pub enum GroupStrategy {
     SmartAuto,
     Fallback,
     LoadBalance,
+    Smart,
 }
 
 impl From<aether_facade::GroupStrategy> for GroupStrategy {
@@ -120,6 +121,7 @@ impl From<aether_facade::GroupStrategy> for GroupStrategy {
             aether_facade::GroupStrategy::SmartAuto => Self::SmartAuto,
             aether_facade::GroupStrategy::Fallback => Self::Fallback,
             aether_facade::GroupStrategy::LoadBalance => Self::LoadBalance,
+            aether_facade::GroupStrategy::Smart => Self::Smart,
         }
     }
 }
@@ -1098,6 +1100,25 @@ impl From<aether_facade::ConnectionSummary> for ConnectionSummary {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct SmartSitePin {
+    pub group: String,
+    pub site: String,
+    pub node_name: String,
+    pub strict: bool,
+}
+
+impl From<aether_facade::SmartSitePin> for SmartSitePin {
+    fn from(v: aether_facade::SmartSitePin) -> Self {
+        Self {
+            group: v.group,
+            site: v.site,
+            node_name: v.node_name,
+            strict: v.strict,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct DomainPinEntry {
     pub domain: String,
     pub node_name: String,
@@ -1698,6 +1719,42 @@ impl ControlPlaneFacade {
 
     pub fn set_fake_ip_range(&self, cidr: String) -> Result<(), AetherError> {
         self.inner.set_fake_ip_range(cidr).map_err(Into::into)
+    }
+
+    pub fn upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError> {
+        self.inner.upgrade_group_to_smart(group).map_err(Into::into)
+    }
+
+    pub fn revert_smart_group(&self, group: String) -> Result<(), AetherError> {
+        self.inner.revert_smart_group(group).map_err(Into::into)
+    }
+
+    pub fn smart_upgrade_candidates(&self) -> Result<Vec<String>, AetherError> {
+        self.inner.smart_upgrade_candidates().map_err(Into::into)
+    }
+
+    pub fn pin_smart_site(
+        &self,
+        group: String,
+        site: String,
+        node_name: String,
+        strict: bool,
+    ) -> Result<SmartSitePin, AetherError> {
+        self.inner
+            .pin_smart_site(group, site, node_name, strict)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn unpin_smart_site(&self, group: String, site: String) -> Result<(), AetherError> {
+        self.inner.unpin_smart_site(group, site).map_err(Into::into)
+    }
+
+    pub fn list_smart_pins(&self) -> Result<Vec<SmartSitePin>, AetherError> {
+        self.inner
+            .list_smart_pins()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
     }
 
     pub fn get_takeover_mode(&self) -> Result<TakeoverMode, AetherError> {

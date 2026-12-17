@@ -47,6 +47,7 @@ fn write_generation(shared_dir: &Path, generation: u64, corrupt_rules: bool) {
             members: vec![GroupMember::Node("node-1".to_string())],
             test_url: None,
             interval_secs: None,
+            smart: None,
         }],
         default_group_id: Some("Proxy".to_string()),
         dns: RuntimeDnsConfig::default(),

@@ -9,8 +9,9 @@ use aether_runtime::{
 
 use crate::{
     model::{
-        DetectedFormat, IrError, IrGroup, IrNode, IrRule, ParseOutcome, ParseWarning,
-        ParseWarningCode, ProfileIR, RuleTarget, WarningScope, parse_builtin_target,
+        DetectedFormat, IrError, IrGroup, IrNode, IrRule, IrSmartConfig, ParseOutcome,
+        ParseWarning, ParseWarningCode, ProfileIR, RuleTarget, WarningScope, parse_builtin_target,
+        parse_policy_priority,
     },
     region::extract_region_tag,
     rule_parse::parse_rule_line,
@@ -130,6 +131,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
         raw_members: Vec<String>,
         test_url: Option<String>,
         interval_secs: Option<u32>,
+        smart: Option<IrSmartConfig>,
     }
 
     let mut raw_groups: Vec<RawGroup> = Vec::new();
@@ -162,7 +164,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
 
         let strategy = match gtype.to_ascii_lowercase().as_str() {
             "select" => GroupStrategy::Manual,
-            "url-test" => GroupStrategy::SmartAuto,
+            "url-test" | "smart" => GroupStrategy::SmartAuto,
             "fallback" => GroupStrategy::Fallback,
             "load-balance" => GroupStrategy::LoadBalance,
             other => {
@@ -177,6 +179,8 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
             }
         };
 
+        let is_smart = gtype.eq_ignore_ascii_case("smart");
+        let mut smart = is_smart.then(IrSmartConfig::default);
         let mut raw_members = Vec::new();
         let mut test_url = None;
         let mut interval_secs = None;
@@ -192,6 +196,21 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
                         test_url = Some(v.to_string());
                     } else if k_lower == "interval" {
                         interval_secs = v.parse::<u32>().ok();
+                    } else if k_lower == "policy-priority"
+                        && let Some(cfg) = smart.as_mut()
+                    {
+                        // Surge: the factor scales the score, below 1 is preferred.
+                        let (rules, bad) = parse_policy_priority(v, true);
+                        cfg.weight_rules.extend(rules);
+                        for b in bad {
+                            warnings.push(ParseWarning {
+                                scope: WarningScope::Group,
+                                index,
+                                raw_name: Some(name.clone()),
+                                code: ParseWarningCode::UnsupportedOption,
+                                detail: format!("smart: unreadable policy-priority entry '{b}'"),
+                            });
+                        }
                     }
                 } else {
                     raw_members.push(item.to_string());
@@ -207,6 +226,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
             raw_members,
             test_url,
             interval_secs,
+            smart,
         });
     }
 
@@ -239,6 +259,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
             members,
             test_url: rg.test_url,
             interval_secs: rg.interval_secs,
+            smart: rg.smart,
         });
     }
 

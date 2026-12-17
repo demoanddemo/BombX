@@ -13,8 +13,9 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::{
     model::{
-        DetectedFormat, IrError, IrGroup, IrNode, IrRule, ParseOutcome, ParseWarning,
-        ParseWarningCode, ProfileIR, WarningScope, parse_builtin_target, resolve_detours,
+        DetectedFormat, IrError, IrGroup, IrNode, IrRule, IrSmartConfig, IrWeightRule,
+        ParseOutcome, ParseWarning, ParseWarningCode, ProfileIR, WarningScope,
+        parse_builtin_target, parse_policy_priority, resolve_detours,
     },
     region::extract_region_tag,
     rule_parse::parse_rule_line,
@@ -79,6 +80,7 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
         raw_members: Vec<String>,
         test_url: Option<String>,
         interval_secs: Option<u32>,
+        smart: Option<IrSmartConfig>,
     }
 
     let mut raw_groups: Vec<RawGroup> = Vec::new();
@@ -123,7 +125,7 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
 
             let strategy = match gtype.to_ascii_lowercase().as_str() {
                 "select" => GroupStrategy::Manual,
-                "url-test" => GroupStrategy::SmartAuto,
+                "url-test" | "smart" => GroupStrategy::SmartAuto,
                 "fallback" => GroupStrategy::Fallback,
                 "load-balance" => GroupStrategy::LoadBalance,
                 other => {
@@ -150,6 +152,17 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
 
             let test_url = yaml_str(gmap, "url").map(str::to_string);
             let interval_secs = yaml_u64(gmap, "interval").and_then(|v| u32::try_from(v).ok());
+            let smart = gtype.eq_ignore_ascii_case("smart").then(|| {
+                parse_smart_group(gmap, |detail| {
+                    warnings.push(ParseWarning {
+                        scope: WarningScope::Group,
+                        index,
+                        raw_name: Some(name.clone()),
+                        code: ParseWarningCode::UnsupportedOption,
+                        detail,
+                    });
+                })
+            });
 
             valid_group_names.insert(name.clone());
             raw_groups.push(RawGroup {
@@ -159,6 +172,7 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
                 raw_members,
                 test_url,
                 interval_secs,
+                smart,
             });
         }
     }
@@ -190,6 +204,7 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
             members,
             test_url: rg.test_url,
             interval_secs: rg.interval_secs,
+            smart: rg.smart,
         });
     }
 
@@ -583,6 +598,107 @@ fn build_clash_tls(map: &yaml_rust2::yaml::Hash, ptype: &str) -> Option<TlsConfi
         fingerprint: yaml_str(map, "client-fingerprint").map(str::to_string),
         reality,
     })
+}
+
+/// Settings of a `type: smart` group (spec "smart 策略组配置项", ADR-0017).
+/// Reads BombX's own keys and the mihomo (vernesong) Smart keys:
+/// `policy-priority` becomes weight rules (above 1 is preferred); the
+/// LightGBM keys have no equivalent and are reported through `warn`.
+fn parse_smart_group(gmap: &yaml_rust2::yaml::Hash, mut warn: impl FnMut(String)) -> IrSmartConfig {
+    let mut out = IrSmartConfig::default();
+    let num = |key: &str| -> Option<f64> {
+        map_get(gmap, key).and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_i64().map(|i| i as f64))
+                .or_else(|| {
+                    v.as_str()
+                        .and_then(|s| s.trim().trim_end_matches(['s', 'm']).parse().ok())
+                })
+        })
+    };
+    if let Some(v) = yaml_str(gmap, "policy-priority") {
+        let (rules, bad) = parse_policy_priority(v, false);
+        out.weight_rules.extend(rules);
+        for b in bad {
+            warn(format!("smart: unreadable policy-priority entry '{b}'"));
+        }
+    }
+    if let Some(w) = map_get(gmap, "weights").and_then(Yaml::as_hash) {
+        for (k, v) in w {
+            let (Some(pattern), Some(f)) = (
+                k.as_str(),
+                v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)),
+            ) else {
+                continue;
+            };
+            if f > 0.0 {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                out.weight_rules.push(IrWeightRule {
+                    pattern: pattern.to_string(),
+                    weight_milli: (f * 1000.0).round().clamp(1.0, 1_000_000.0) as u32,
+                });
+            }
+        }
+    }
+    match yaml_str(gmap, "site-scope")
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("host") => out.config.site_scope = aether_runtime::SiteScope::Host,
+        Some("none") => out.config.site_scope = aether_runtime::SiteScope::None,
+        Some("etld1") | None => {}
+        Some(other) => warn(format!("smart: unknown site-scope '{other}', using etld1")),
+    }
+    if let Some(g) = map_get(gmap, "site-groups").and_then(Yaml::as_hash) {
+        for (name, suffixes) in g {
+            let Some(name) = name.as_str() else { continue };
+            let list: Vec<&str> = match suffixes {
+                Yaml::Array(a) => a.iter().filter_map(Yaml::as_str).collect(),
+                Yaml::String(s) => vec![s.as_str()],
+                _ => Vec::new(),
+            };
+            for suffix in list {
+                out.config
+                    .site_groups
+                    .push(aether_runtime::RuntimeSiteGroup {
+                        suffix: suffix.trim().trim_start_matches('.').to_ascii_lowercase(),
+                        name: name.to_string(),
+                    });
+            }
+        }
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        if let Some(t) = num("switch-threshold").filter(|t| (0.0..1.0).contains(t)) {
+            out.config.switch_threshold_pct = (t * 100.0).round() as u8;
+        }
+        if let Some(d) = num("min-dwell").filter(|d| *d >= 0.0) {
+            out.config.min_dwell_s = d as u32;
+        }
+        if let Some(p) = num("failure-penalty").filter(|p| *p >= 0.0) {
+            out.config.failure_penalty_ms = p as u32;
+        }
+        if let Some(r) = num("max-retries").filter(|r| *r >= 0.0) {
+            out.config.max_retries = r.min(5.0) as u8;
+        }
+    }
+    if let Some(n) = yaml_bool(gmap, "notify-failover") {
+        out.config.notify_failover = n;
+    }
+    for key in [
+        "uselightgbm",
+        "collectdata",
+        "sample-rate",
+        "strategy",
+        "prefer-asn",
+    ] {
+        if map_get(gmap, key).is_some() {
+            warn(format!(
+                "smart: '{key}' (mihomo LightGBM / sampling) has no equivalent and was ignored"
+            ));
+        }
+    }
+    out
 }
 
 fn map_get<'a>(map: &'a yaml_rust2::yaml::Hash, key: &str) -> Option<&'a Yaml> {

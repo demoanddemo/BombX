@@ -62,6 +62,12 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `set_takeover_mode(&self, mode: TakeoverMode) -> Result<(), AetherError>`
 - `get_fake_ip_range(&self) -> Result<String, AetherError>`
 - `set_fake_ip_range(&self, cidr: String) -> Result<(), AetherError>`
+- `upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError>`
+- `revert_smart_group(&self, group: String) -> Result<(), AetherError>`
+- `smart_upgrade_candidates(&self) -> Result<Vec<String>, AetherError>`
+- `pin_smart_site(&self, group: String, site: String, node_name: String, strict: bool) -> Result<SmartSitePin, AetherError>`
+- `unpin_smart_site(&self, group: String, site: String) -> Result<(), AetherError>`
+- `list_smart_pins(&self) -> Result<Vec<SmartSitePin>, AetherError>`
 - `get_takeover_mode(&self) -> Result<TakeoverMode, AetherError>`
 - `list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError>`
 - `add_rewrite_rule(&self, pattern: String, action: String, replacement: Option<String>) -> Result<String, AetherError>`
@@ -131,7 +137,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `ErrorCode` | `InvalidArgument`, `StorageError`, `ParseFailed`, `CircularDetour`, `CompileFailed`, `IpcDisconnected`, `IpcTimeout`, `IpcProtocolMismatch`, `EngineStartFailed`, `MemoryLimitExceeded`, `SyncCryptoFailed`, `InternalError` |
 | struct | `AetherError` | `code: ErrorCode`, `message: String`, `recoverable: bool` |
 | enum | `ProxyProtocol` | `Vless`, `Vmess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `Tuic`, `WireGuard`, `Socks5`, `Http`, `AnyTls` |
-| enum | `GroupStrategy` | `Manual`, `SmartAuto`, `Fallback`, `LoadBalance` |
+| enum | `GroupStrategy` | `Manual`, `SmartAuto`, `Fallback`, `LoadBalance`, `Smart` |
 | enum | `RuleMatchKind` | `DomainExact`, `DomainSuffix`, `DomainKeyword`, `IpCidr`, `ProcessName` |
 | enum | `RuleAction` | `ProxyGroup { … }`, `Direct`, `Reject`, `RejectDrop` |
 | enum | `MemoryPressureLevel` | `Normal`, `Warning`, `Critical` |
@@ -174,6 +180,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `TraceStep` | `stage: TraceStage`, `title: String`, `detail: String`, `elapsed_ms: Option<u32>` |
 | struct | `ConnectionTrace` | `connection: ConnectionSummary`, `generation: u64`, `steps: Vec<TraceStep>`, `matched_rule: String`, `matched_source: String`, `matched_index: Option<u32>`, `skipped_rules: Vec<String>`, `skipped_total: u32`, `policy_groups: Vec<String>`, `final_node: String`, `simulator_agrees: Option<bool>`, `simulator_note: String` |
 | enum | `TelemetryEvent` | `Tick { … }`, `Connections { … }`, `MemoryWarning { … }`, `Disconnected { … }` |
+| struct | `SmartSitePin` | `group: String`, `site: String`, `node_name: String`, `strict: bool` |
 | struct | `DomainPinEntry` | `domain: String`, `node_name: String`, `updated_at_ms: u64` |
 | struct | `NodeRouteCandidate` | `node_id: String`, `node_name: String`, `latency_ms: Option<u32>`, `score: u8`, `status: String`, `summary: String` |
 | struct | `DomainRouteExplanation` | `domain: String`, `recommended_node: String`, `pinned_node: Option<String>`, `reason: String`, `matched_rule_summary: String`, `latency_ms: Option<u32>`, `candidates: Vec<NodeRouteCandidate>` |
