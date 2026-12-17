@@ -4,7 +4,7 @@
 //! A cycle is only fatal when no group in it can reach a usable exit (a node
 //! or a built-in target): the data plane would then silently fall back to the
 //! first node of the profile. Cycles with a way out keep working, so they are
-//! reported, not rejected (provisional, Q23). A group naming itself (for
+//! reported, not rejected (Q23 (a)). A group naming itself (for
 //! example the Shadowrocket `PROXY` alias inside a group called `Proxy`) is
 //! skipped by the data plane and ignored here.
 
