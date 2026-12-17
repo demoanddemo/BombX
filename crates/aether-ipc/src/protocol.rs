@@ -266,7 +266,7 @@ pub struct IpcConnectionTrace {
     /// The primary outbound failed and a fallback node carried the connection.
     pub fallback_used: bool,
     /// v1.4 (ADR-0017): how a smart group chose the node (`None` = not a smart group).
-    /// Appended struct field: app and extension must match (provisional, Q18).
+    /// Appended struct field: app and extension must match (Q18, confirmed).
     pub smart: Option<IpcSmartTrace>,
 }
 

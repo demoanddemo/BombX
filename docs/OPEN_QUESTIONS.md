@@ -90,13 +90,6 @@
 
 ---
 
-### Q18 决策记录的选路字段：追加结构体字段还是新消息（M4.12 T9）
-- **阻塞**：不阻塞；已按推荐默认值实现（provisional, Q18）。
-- **背景**：ADR-0017 §6 写"`IpcConnectionTrace` 追加选路部分"，又写"只追加变体"。postcard 里给结构体末尾加字段不是追加变体：新旧两端互相解码决策记录会失败。App 与扩展在同一个安装包里同时升级，实际不会混用。
-- **选项**：(a) 在 `IpcConnectionTrace` 末尾加 `smart: Option<IpcSmartTrace>`；(b) 不改结构体，追加 `GetSmartTrace{conn_id}` 请求单独取。
-- **推荐**：(a)，界面一次请求就能拿到整条记录；`IPC_PROTOCOL.md` 已写明两端必须同版本。
-- **状态**：待维护者确认
-
 ## 已决
 
 - **Q2（2026-12-15）**：Apple Developer Team `Zemin Shao`（Team ID：`X7C6U5RBVY`，Individual，有效至 `2027-09-08`，已开通 App Groups 与 Network Extensions）。App Bundle ID：`com.X7C6U5RBVY.bombx`；PacketTunnel Bundle ID：`com.X7C6U5RBVY.bombx.packet-tunnel`；AetherKit Bundle ID：`com.X7C6U5RBVY.bombx.kit`；App Group ID：`group.com.X7C6U5RBVY.bombx.shared`。结论已写入 `apple/project.yml`、`apple/Entitlements/{App,PacketTunnel}.entitlements` 与 `apple/Sources/AetherKit/AetherSharedConstants.swift`。
@@ -106,3 +99,10 @@
 - **Q5（2026-12-16）**：维护者批准在 Rust 控制面（`aether-facade` `control-plane` 特性，纯 Rust `tokio-rustls` 轻量 HTTP/1.1 GET）拉取订阅 URL，默认 User-Agent 为 `BombX/1.0 ClashMeta/1.18`，解析 `Subscription-Userinfo` 流量/到期头（见 `docs/plans/M3.5.md`）。
 - **Q1、Q12、Q13（2026-12-17）**：维护者回复"按推荐来"。Q1 选 (a)：用户在设置里填写 GEOIP / GEOSITE / ASN 数据 URL，由控制面下载，默认留空、不内置任何数据；Q12 选 `regex-lite`，条数与长度上限进 `aether_engine::limits`；Q13 接受新增 `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`。同时接受 ADR-0012（`rules.arule` v2）与 ADR-0013（HTTP/2 共享连接池）。结论见 `docs/plans/M4.6.md`、`docs/plans/M4.7.md`。
 - **Q15–Q17（2026-12-17）**：维护者"按推荐来"。Q15 先做进程内故障注入测试台，Docker 版以后补；Q16 以 `budgets.toml` 为准，统计表 4 MiB（`smart_stats_mib_max` 待维护者加进 `budgets.toml`，之前写死在门禁参数）；Q17 采用推荐默认值。结论见 `docs/plans/M4.12.md`、ADR-0017。
+
+### Q18 决策记录的选路字段：追加结构体字段还是新消息（M4.12 T9）
+- **阻塞**：不阻塞；已按推荐默认值实现（provisional, Q18）。
+- **背景**：ADR-0017 §6 写"`IpcConnectionTrace` 追加选路部分"，又写"只追加变体"。postcard 里给结构体末尾加字段不是追加变体：新旧两端互相解码决策记录会失败。App 与扩展在同一个安装包里同时升级，实际不会混用。
+- **选项**：(a) 在 `IpcConnectionTrace` 末尾加 `smart: Option<IpcSmartTrace>`；(b) 不改结构体，追加 `GetSmartTrace{conn_id}` 请求单独取。
+- **推荐**：(a)，界面一次请求就能拿到整条记录；`IPC_PROTOCOL.md` 已写明两端必须同版本。
+- **状态**：已决（2026-12-17，维护者回复"确认"：按 (a)）

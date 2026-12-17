@@ -36,7 +36,7 @@ step "[A]" "feature isolation" \
 
 human "A5: on the iPhone, walk from Wi-Fi to 5G while browsing; pages work again within 3 s without reconnecting"
 human "A6: lock the iPhone for 8 h with the tunnel on; exported extension log shows no active probes"
-human "A7: alternate nights BombX vs Surge (same iPhone, subscription, rules, Wi-Fi), >= 3 nights each; BombX median drain <= Surge"
+# A7 (battery vs Surge) deferred by the owner 2026-12-17 ("先不要对比耗电").
 human "Scenario 7: open a request's details; it shows the node, the reason, and each candidate's handshake and full latency"
 human "Scenario 8: an intranet smart group with its own test-url probes that URL, not Google"
 finish
