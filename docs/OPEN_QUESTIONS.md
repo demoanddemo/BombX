@@ -286,4 +286,4 @@
   - 没有 Keychain 的平台（Linux、Windows、Android）：生成与导入返回新的 `ErrorCode::Unsupported`，删除是空操作。
   - 测试：`aether-facade` 新增仅供测试的 `test-memory-keystore` 特性，把私钥放进进程内存，只通过 facade 自己的 dev-dependency 打开，App 构建不启用。
 - **推荐**：按上面实现；维护者如果要把证书和私钥拆成两个 Keychain 条目，或要显式写组名，改动只在 `mitm_keystore.rs`。
-- **状态**：待决（provisional，已按推荐实现）
+- **状态**：已决（2026-12-18，维护者对“Q45 暂定”的回复“可以”：按上面的做法定下，实现见 `crates/aether-facade/src/mitm_keystore.rs`、`mitm_ca.rs`）

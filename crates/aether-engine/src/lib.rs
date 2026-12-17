@@ -11,6 +11,7 @@ pub mod generation;
 pub mod hysteria2;
 pub mod inbound;
 pub mod logfile;
+pub mod mitm;
 pub mod nethistory;
 pub mod netpolicy;
 pub mod outbound;
@@ -189,4 +190,28 @@ pub mod limits {
     /// Candidates kept in a decision record's smart part (spec S8 shows a short list).
     pub const SMART_TRACE_CANDIDATES: usize = 8;
     pub const SMART_NOTIFY_MIN_INTERVAL_MS: u64 = 10 * 60 * 1000;
+
+    // ---- HTTPS decryption (M4.15, ADR-0022) ----
+    /// Leaf certificates kept per run (LRU); emptied under memory pressure.
+    pub const MITM_LEAF_CACHE: usize = 64;
+    /// Validity of an issued leaf. Apple refuses TLS server certificates
+    /// valid for more than 825 days; a short life also limits a leaked leaf.
+    pub const MITM_LEAF_VALIDITY_DAYS: i64 = 365;
+    /// How long a host that refused our certificate is passed through (Q41).
+    pub const MITM_BYPASS_SECS: u64 = 3600;
+    /// Refusals within the window that start a bypass (Q41).
+    pub const MITM_PIN_REJECTS: u8 = 2;
+    /// Window in which refusals are counted together.
+    pub const MITM_PIN_WINDOW_SECS: u64 = 600;
+    /// A decrypted connection closed this soon after the handshake without
+    /// a single request byte counts as a refusal.
+    pub const MITM_PIN_QUICK_CLOSE_MS: u64 = 2_000;
+    /// Hosts tracked for refusals, bypasses and the h2-only note.
+    pub const MITM_MAX_TRACKED_HOSTS: usize = 256;
+    /// Time allowed for the ClientHello and each TLS handshake.
+    pub const MITM_HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
+    /// Bytes read while looking for a complete ClientHello.
+    pub const MITM_CLIENT_HELLO_MAX: usize = 64 * 1024;
+    /// Buffer of the in-memory pipe between the tunnel and a MITM session.
+    pub const MITM_PIPE_BUFFER: usize = TCP_BUFFER_DEFAULT;
 }

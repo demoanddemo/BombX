@@ -9686,6 +9686,45 @@ mod data_plane_impl {
         }
     }
 
+    /// Loads the MITM CA from the shared Keychain item when the generation
+    /// in use turns HTTPS decryption on, and drops it from memory when it is
+    /// off (ADR-0022). Without a CA every listed host is passed through.
+    pub fn sync_mitm_ca(generations: &GenerationStore) {
+        let mitm = aether_engine::mitm::MitmRuntime::global();
+        let enabled = generations
+            .current()
+            .and_then(|g| mitm.policy_for(&g))
+            .is_some();
+        if !enabled {
+            mitm.clear_ca();
+            return;
+        }
+        let note = |msg: &str| {
+            aether_engine::logfile::event(aether_engine::logfile::Level::Warn, msg);
+        };
+        match crate::mitm_keystore::platform_store().load() {
+            Ok(Some(material)) => {
+                if mitm
+                    .set_ca(&material.cert_der, &material.key_pkcs8)
+                    .is_err()
+                {
+                    mitm.clear_ca();
+                    note("HTTPS 解密：钥匙串里的 CA 无法使用，列表中的网站将直接转发");
+                }
+            }
+            Ok(None) => {
+                mitm.clear_ca();
+                note("HTTPS 解密：还没有 CA 证书，列表中的网站将直接转发");
+            }
+            Err(e) => {
+                mitm.clear_ca();
+                if e.code != crate::ErrorCode::Unsupported {
+                    note("HTTPS 解密：读取 CA 失败，列表中的网站将直接转发");
+                }
+            }
+        }
+    }
+
     pub fn emit_pressure_warning(hub: &TelemetryHub, level: MemoryPressureLevel) {
         if hub.subscriber_count() == 0 {
             return;
@@ -9828,6 +9867,8 @@ impl DataPlaneFacade {
             }
         };
 
+        data_plane_impl::sync_mitm_ca(&generations);
+
         Ok(Self {
             shared_dir,
             ipc_endpoint,
@@ -9863,6 +9904,7 @@ impl DataPlaneFacade {
                 .selections
                 .restore_from_shared_dir(shared_path, &loaded.profile);
         }
+        data_plane_impl::sync_mitm_ca(&self.inner.generations);
         Ok(gen_id)
     }
 
@@ -9966,6 +10008,9 @@ impl DataPlaneFacade {
         if let Ok(mut stack) = self.inner.tcp_stack.lock() {
             stack.set_memory_pressure(data_plane_impl::map_pressure(level));
         }
+        // Warning / Critical empty the leaf cache; Critical stops decrypting.
+        aether_engine::mitm::MitmRuntime::global()
+            .set_pressure(data_plane_impl::map_pressure(level));
         data_plane_impl::emit_pressure_warning(&self.inner.telemetry_hub, level);
     }
 
@@ -9981,6 +10026,8 @@ impl DataPlaneFacade {
         if let Ok(mut pump) = self.inner.pump_handle.lock() {
             pump.stop();
         }
+        // Keep the CA private key in memory only while the tunnel runs.
+        aether_engine::mitm::MitmRuntime::global().clear_ca();
         if let Ok(mut guard) = self.inner.shutdown_tx.lock()
             && let Some(tx) = guard.take()
         {

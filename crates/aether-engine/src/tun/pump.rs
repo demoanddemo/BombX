@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::dns::{DnsEngine, DnsHandleOutcome, is_fake_ip};
 use crate::generation::{GenerationStore, LoadedGeneration, SelectionStore};
+use crate::mitm::MitmRuntime;
 use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
 use crate::route::{
     ConnMeta, HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver,
@@ -745,6 +746,19 @@ pub async fn run_tun_pump_with_tailscale(
                                 mut chain,
                                 mut rule_priority,
                             } => {
+                                // HTTPS decryption sits after routing (ADR-0022):
+                                // the chosen node still carries the connection.
+                                let mitm = MitmRuntime::global();
+                                let port = flow.dst.port();
+                                let outbound = mitm.wrap_current(
+                                    &generations,
+                                    outbound,
+                                    domain.as_deref(),
+                                    port,
+                                );
+                                let fallback = fallback.map(|(ob, label)| {
+                                    (mitm.wrap_current(&generations, ob, domain.as_deref(), port), label)
+                                });
                                 let (to_remote_tx, mut to_remote_rx) =
                                     mpsc::channel::<Vec<u8>>(FLOW_CHANNEL_CAP);
                                 let (from_remote_tx, from_remote_rx) =
@@ -946,6 +960,8 @@ pub async fn run_tun_pump_with_tailscale(
                 // 3. Bounded non-DNS IPv4 UDP forwarding (skip UDP/443 QUIC so browsers
                 // fall back to TCP/TLS without spawning per-packet UDP socket storms that
                 // trigger iOS 50 MiB Jetsam OOM kills).
+                // Dropping UDP/443 also keeps hosts listed for HTTPS decryption on TCP,
+                // where they can be decrypted; no per-host QUIC check is needed (ADR-0022).
                 if meta.proto == IP_PROTO_UDP
                     && let Some((src_sa, dst_sa, payload)) = parse_udp_datagram(&pkt)
                     && dst_sa.port() != 443

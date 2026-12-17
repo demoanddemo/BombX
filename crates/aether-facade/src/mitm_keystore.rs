@@ -10,8 +10,8 @@
 //! export, a sync snapshot or a log line; error messages here never carry it.
 //! Non-Apple platforms have no store and answer `Unsupported`.
 
-// The tunnel role (`load` from the data-plane facade) is wired with the MITM
-// engine in M4.15 T4; until then a data-plane-only build uses none of this.
+// The tunnel only calls `load` (data-plane facade, M4.15 T4); writing,
+// deleting and the blob encoder belong to the control plane.
 #![cfg_attr(not(feature = "control-plane"), allow(dead_code))]
 
 use zeroize::Zeroizing;

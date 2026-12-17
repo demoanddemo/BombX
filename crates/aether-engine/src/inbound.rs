@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 
 use crate::EngineError;
 use crate::generation::{GenerationStore, LoadedGeneration, SelectionStore};
+use crate::mitm::MitmRuntime;
 use crate::outbound::{DirectOutbound, Outbound, OutboundRegistry, TargetAddr};
 use crate::rewrite::{
     RewriteAction, RewriteRule, build_synthetic_http_response, match_rewrite_rule,
@@ -215,6 +216,7 @@ async fn handle_socks5(
             .await;
         return Ok(());
     };
+    let outbound = mitm_wrap(&generations, outbound, &target);
 
     let mut upstream = match outbound.dial_tcp(&target, None).await {
         Ok(s) => s,
@@ -272,6 +274,7 @@ async fn handle_http(
             let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
             return Ok(());
         };
+        let outbound = mitm_wrap(&generations, outbound, &target);
         let mut upstream = match outbound.dial_tcp(&target, None).await {
             Ok(s) => s,
             Err(_) => {
@@ -395,6 +398,20 @@ fn parse_host_port(raw: &str, default_port: u16) -> Option<TargetAddr> {
 
 /// Every local-inbound connection is TCP; `user_agent` is only known for a
 /// plaintext HTTP proxy request (not for `CONNECT` / SOCKS5).
+/// Lets HTTPS decryption take the tunnelled bytes when the target is listed
+/// (ADR-0022); otherwise returns the routed outbound unchanged.
+fn mitm_wrap(
+    generations: &GenerationStore,
+    outbound: Arc<dyn Outbound>,
+    target: &TargetAddr,
+) -> Arc<dyn Outbound> {
+    let host = match target {
+        TargetAddr::Domain(d, _) => Some(d.as_str()),
+        TargetAddr::Ip(_) => None,
+    };
+    MitmRuntime::global().wrap_current(generations, outbound, host, target.port())
+}
+
 fn pick_outbound(
     generations: &GenerationStore,
     selections: &Arc<SelectionStore>,

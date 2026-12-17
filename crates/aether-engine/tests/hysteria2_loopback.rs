@@ -28,7 +28,7 @@ async fn hysteria2_quic_tcp_and_udp_loopback_with_salamander() {
     // Self-signed cert for localhost QUIC server.
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let cert_der = CertificateDer::from(cert.cert.der().to_vec());
-    let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+    let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
 
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());

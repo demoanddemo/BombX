@@ -58,7 +58,7 @@ async fn trojan_and_vless_interop_against_sing_box() {
     let key_path = dir.join("key.pem");
     let cfg_path = dir.join("config.json");
     std::fs::write(&cert_path, cert.cert.pem()).unwrap();
-    std::fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+    std::fs::write(&key_path, cert.signing_key.serialize_pem()).unwrap();
 
     let trojan_port: u16 = 18443;
     let vless_port: u16 = 18444;

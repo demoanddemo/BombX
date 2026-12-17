@@ -154,7 +154,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn write_cert(dir: &Path) {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(dir.join("cert.pem"), cert.cert.pem()).unwrap();
-    std::fs::write(dir.join("key.pem"), cert.key_pair.serialize_pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), cert.signing_key.serialize_pem()).unwrap();
 }
 
 /// TCP + UDP echo on the host; returns their ports.

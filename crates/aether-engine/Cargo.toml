@@ -34,6 +34,10 @@ hmac.workspace = true
 http.workspace = true
 quinn.workspace = true
 quinn-proto.workspace = true
+# MITM leaf certificates (ADR-0022, M4.15 T4); `x509-parser` lets rcgen read the CA certificate.
+rcgen.workspace = true
+time.workspace = true
+x509-parser.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -47,5 +51,6 @@ x25519-dalek.workspace = true
 
 [dev-dependencies]
 aether-rules = { workspace = true, features = ["compiler", "mmap-reader"] }
-rcgen = "0.13"
 tokio = { workspace = true, features = ["test-util"] }
+# Test fixtures write PEM files for the interop peers.
+rcgen = { workspace = true, features = ["pem"] }

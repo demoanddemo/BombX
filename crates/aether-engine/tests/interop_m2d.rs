@@ -52,7 +52,7 @@ async fn hysteria2_interop_against_official_server() {
     let dir = std::env::temp_dir().join(format!("aether-interop-m2d-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("cert.pem"), cert.cert.pem()).unwrap();
-    std::fs::write(dir.join("key.pem"), cert.key_pair.serialize_pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), cert.signing_key.serialize_pem()).unwrap();
 
     let hy2_port: u16 = 20443;
     let password = "aether-hy2-interop-pass";
