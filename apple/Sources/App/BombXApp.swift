@@ -19,6 +19,33 @@ struct BombXApp: App {
         }
     }
 
+    private func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "bombx" else { return }
+        let host = (url.host ?? "").lowercased()
+        switch host {
+        case "connect":
+            if !vm.isConnected { vm.toggleTunnel() }
+        case "disconnect":
+            if vm.isConnected { vm.toggleTunnel() }
+        case "toggle":
+            vm.toggleTunnel()
+        case "smart-select":
+            vm.smartSelectFastestNode()
+        case "route":
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let mode = comps.queryItems?.first(where: { $0.name == "mode" })?.value?.lowercased()
+            {
+                switch mode {
+                case "global", "proxy": vm.setRoutingMode(.global)
+                case "direct": vm.setRoutingMode(.direct)
+                default: vm.setRoutingMode(.rule)
+                }
+            }
+        default:
+            break
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             TabView {
@@ -52,31 +79,9 @@ struct BombXApp: App {
                 if newPhase == .background { Self.scheduleSubscriptionRefresh() }
                 #endif
             }
-            .onOpenURL { url in
-                guard url.scheme?.lowercased() == "bombx" else { return }
-                let host = (url.host ?? "").lowercased()
-                switch host {
-                case "connect":
-                    if !vm.isConnected { vm.toggleTunnel() }
-                case "disconnect":
-                    if vm.isConnected { vm.toggleTunnel() }
-                case "toggle":
-                    vm.toggleTunnel()
-                case "smart-select":
-                    vm.smartSelectFastestNode()
-                case "route":
-                    if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                       let mode = comps.queryItems?.first(where: { $0.name == "mode" })?.value?.lowercased()
-                    {
-                        switch mode {
-                        case "global", "proxy": vm.setRoutingMode(.global)
-                        case "direct": vm.setRoutingMode(.direct)
-                        default: vm.setRoutingMode(.rule)
-                        }
-                    }
-                default:
-                    break
-                }
+            .onOpenURL { url in handleDeepLink(url) }
+            .onReceive(NotificationCenter.default.publisher(for: .bombxDeepLink)) { note in
+                if let url = note.object as? URL { handleDeepLink(url) }
             }
         }
         #if os(iOS)

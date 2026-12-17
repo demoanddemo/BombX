@@ -2,6 +2,12 @@ import Foundation
 import NetworkExtension
 import SwiftUI
 import AetherKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+#if canImport(ActivityKit) && os(iOS)
+import ActivityKit
+#endif
 
 private func describeError(_ error: Error) -> String {
     if let aetherErr = error as? AetherError {
@@ -23,6 +29,8 @@ final class AetherViewModel: ObservableObject {
     @Published var routingMode: RoutingMode = .rule
     @Published var subscriptions: [SubscriptionView] = []
     @Published var groups: [GroupView] = []
+    /// Live Activity / Dynamic Island while connected (off by default).
+    @Published var liveActivityEnabled: Bool = UserDefaults.standard.bool(forKey: "live_activity_enabled")
     // Smart routing (M4.12)
     @Published var smartGroups: [SmartGroupStatus] = []
     @Published var smartPins: [SmartSitePin] = []
@@ -157,6 +165,7 @@ final class AetherViewModel: ObservableObject {
             self.configFiles = try facade.listConfigFiles()
             self.modules = try facade.listModules()
             self.probeMethod = try facade.getProbeMethod()
+            publishWidgetState()
             if self.activeProfileId == nil
                 || !self.subscriptions.contains(where: { $0.profileId == self.activeProfileId && $0.nodeCount > 0 })
             {
@@ -263,6 +272,7 @@ final class AetherViewModel: ObservableObject {
             try facade.setRoutingMode(mode: mode)
             self.routingMode = mode
             self.lastError = nil
+            publishWidgetState()
         } catch {
             self.lastError = describeError(error)
         }
@@ -1428,7 +1438,84 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Widgets, Control Center and Live Activity
+
+    private var lastWidgetConnected: Bool? = nil
+
+    private var modeLabel: String {
+        switch routingMode {
+        case .global: return "全局代理"
+        case .direct: return "全部直连"
+        default: return "规则"
+        }
+    }
+
+    private var activeNodeDisplayName: String {
+        guard let id = activeNodeId else { return "未选择节点" }
+        return nodes.first(where: { $0.id == id })?.name ?? "未选择节点"
+    }
+
+    /// Writes what the widgets show into the App Group and reloads them when
+    /// it changed; starts, updates or ends the Live Activity.
+    func publishWidgetState() {
+        let today = dailyTraffic.max(by: { $0.dayKey < $1.dayKey })
+        let snap = WidgetSnapshot(
+            nodeName: activeNodeDisplayName,
+            modeLabel: modeLabel,
+            todayUploadBytes: today?.uploadBytes ?? 0,
+            todayDownloadBytes: today?.downloadBytes ?? 0,
+            updatedAt: Date()
+        )
+        let changed = snap.save() || lastWidgetConnected != isConnected
+        lastWidgetConnected = isConnected
+        #if canImport(WidgetKit)
+        if changed {
+            WidgetCenter.shared.reloadAllTimelines()
+            #if os(iOS)
+            if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
+            #endif
+        }
+        #endif
+        updateLiveActivity()
+    }
+
+    func setLiveActivityEnabled(_ on: Bool) {
+        liveActivityEnabled = on
+        UserDefaults.standard.set(on, forKey: "live_activity_enabled")
+        updateLiveActivity()
+    }
+
+    private func updateLiveActivity() {
+        #if canImport(ActivityKit) && os(iOS)
+        guard #available(iOS 16.2, *) else { return }
+        let running = Activity<BombXLiveActivityAttributes>.activities
+        guard liveActivityEnabled, isConnected, statusText == "Connected" else {
+            for a in running {
+                Task { await a.end(nil, dismissalPolicy: .immediate) }
+            }
+            return
+        }
+        let state = BombXLiveActivityAttributes.ContentState(
+            isConnected: true,
+            nodeName: activeNodeDisplayName,
+            modeLabel: modeLabel,
+            connectedSince: connectedSince ?? Date()
+        )
+        if let a = running.first {
+            if a.content.state != state {
+                Task { await a.update(ActivityContent(state: state, staleDate: nil)) }
+            }
+        } else if ActivityAuthorizationInfo().areActivitiesEnabled {
+            _ = try? Activity.request(
+                attributes: BombXLiveActivityAttributes(profileName: AetherSharedConstants.appName),
+                content: ActivityContent(state: state, staleDate: nil)
+            )
+        }
+        #endif
+    }
+
     private func syncTunnelStatus() {
+        defer { publishWidgetState() }
         guard let mgr = tunnelManager else { return }
         switch mgr.connection.status {
         case .connected:

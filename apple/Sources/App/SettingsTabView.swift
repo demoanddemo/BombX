@@ -199,6 +199,14 @@ struct SettingsTabView: View {
                     Toggle(isOn: $hapticsEnabled) {
                         Label("触感反馈", systemImage: "hand.tap")
                     }
+                    #if os(iOS)
+                    Toggle(isOn: Binding(
+                        get: { vm.liveActivityEnabled },
+                        set: { vm.setLiveActivityEnabled($0) }
+                    )) {
+                        Label("灵动岛与锁屏实时活动", systemImage: "capsule.portrait")
+                    }
+                    #endif
                 }
 
                 // 7. Reset

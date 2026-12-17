@@ -35,6 +35,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources/App
+      - path: Sources/Shared
       - path: Generated/AetherCoreApp
         optional: true
         excludes:
@@ -58,6 +59,7 @@ targets:
           - com.X7C6U5RBVY.bombx.subscription-refresh
         UIBackgroundModes:
           - fetch
+        NSSupportsLiveActivities: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -72,6 +74,8 @@ targets:
       - target: AetherKit_iOS
         embed: false
       - target: PacketTunnel-iOS
+        embed: true
+      - target: BombXWidgets-iOS
         embed: true
       - framework: Frameworks/AetherCoreApp.xcframework
         embed: false
@@ -115,11 +119,32 @@ targets:
         SWIFT_INCLUDE_PATHS: "$(inherited) $(PROJECT_DIR)/Generated/AetherCoreTunnel"
         OTHER_SWIFT_FLAGS: "$(inherited) -Xcc -fmodule-map-file=$(PROJECT_DIR)/Generated/AetherCoreTunnel/AetherCoreTunnelFFI.modulemap"
 
+  BombXWidgets-iOS:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: Sources/Widgets
+      - path: Sources/Shared
+    info:
+      path: Info-Widgets-iOS.plist
+      properties:
+        CFBundleDisplayName: BombX
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.X7C6U5RBVY.bombx.widgets
+        CODE_SIGN_ENTITLEMENTS: Entitlements/Widgets.entitlements
+
   AetherProxy-macOS:
     type: application
     platform: macOS
     sources:
       - path: Sources/App
+      - path: Sources/Shared
       - path: Generated/AetherCoreApp
         optional: true
         excludes:
