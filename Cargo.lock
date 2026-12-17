@@ -108,6 +108,7 @@ dependencies = [
  "base64 0.22.1",
  "p12-keystore",
  "rcgen",
+ "regex-lite",
  "rustls",
  "security-framework",
  "serde",

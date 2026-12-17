@@ -83,6 +83,13 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `mitm_status(&self) -> Result<MitmStatus, AetherError>`
 - `clear_mitm_bypass(&self, host: Option<String>) -> Result<(), AetherError>`
 - `http_records(&self, limit: u16) -> Result<Vec<HttpRecordView>, AetherError>`
+- `get_mitm_settings(&self) -> Result<MitmSettings, AetherError>`
+- `set_mitm_settings(&self, settings: MitmSettings) -> Result<MitmSettings, AetherError>`
+- `list_http_rules(&self) -> Result<Vec<HttpRuleView>, AetherError>`
+- `save_http_rule(&self, rule: HttpRuleView) -> Result<String, AetherError>`
+- `delete_http_rule(&self, rule_id: String) -> Result<(), AetherError>`
+- `move_http_rule(&self, rule_id: String, to_index: u32) -> Result<(), AetherError>`
+- `test_http_rules(&self, input: HttpTestInput) -> Result<HttpTestResult, AetherError>`
 - `delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError>`
 - `test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError>`
 - `list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError>`
@@ -193,6 +200,17 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `LocalProxyConfig` | `enabled: bool`, `port: u16`, `allow_lan: bool` |
 | struct | `RewriteRuleView` | `id: String`, `pattern: String`, `action: String`, `replacement: Option<String>`, `enabled: bool` |
 | struct | `RewriteTestResult` | `matched: bool`, `rule_id: Option<String>`, `action: String`, `output: String` |
+| struct | `MitmSettings` | `enabled: bool`, `hostnames: Vec<String>`, `skip_server_cert_verify: bool` |
+| enum | `HttpRuleKind` | `Reject`, `Redirect`, `UrlRewrite`, `Header`, `Body`, `MapLocal` |
+| enum | `HttpRulePhase` | `Request`, `Response` |
+| enum | `HttpRejectVariant` | `Reject`, `Reject200`, `RejectImg`, `RejectDict`, `RejectArray`, `RejectVideo`, `RejectDrop` |
+| enum | `HttpHeaderOpKind` | `Add`, `Delete`, `Replace`, `ReplaceRegex`, `Set` |
+| struct | `HttpRuleView` | `id: String`, `kind: HttpRuleKind`, `pattern: String`, `enabled: bool`, `reject: HttpRejectVariant`, `status: u16`, `phase: HttpRulePhase`, `header_op: HttpHeaderOpKind`, `header_name: String`, `regex: String`, `value: String`, `content_type: String`, `note: String`, `origin: String` |
+| struct | `HttpHeaderField` | `name: String`, `value: String` |
+| struct | `HttpTestInput` | `url: String`, `method: String`, `headers: Vec<HttpHeaderField>`, `body: Option<String>`, `response_headers: Vec<HttpHeaderField>`, `response_body: Option<String>` |
+| struct | `HttpTestStep` | `rule_id: String`, `origin: String`, `kind: HttpRuleKind`, `phase: HttpRulePhase`, `effect: String` |
+| struct | `HttpTestLocalResponse` | `status: u16`, `headers: Vec<HttpHeaderField>`, `body: String`, `closed: bool` |
+| struct | `HttpTestResult` | `steps: Vec<HttpTestStep>`, `local_response: Option<HttpTestLocalResponse>`, `final_url: String`, `request_headers: Vec<HttpHeaderField>`, `request_body: Option<String>`, `response_headers: Vec<HttpHeaderField>`, `response_body: Option<String>`, `skipped: Vec<String>` |
 | enum | `MitmCaSource` | `Generated`, `Imported` |
 | struct | `MitmCaInfo` | `common_name: String`, `fingerprint_sha256: String`, `not_before_ms: u64`, `not_after_ms: u64`, `source: MitmCaSource`, `key_algorithm: String`, `private_key_available: bool`, `certificate_der: Vec<u8>` |
 | struct | `MitmTrustTest` | `hostname: String`, `leaf_der: Vec<u8>`, `ca_der: Vec<u8>` |

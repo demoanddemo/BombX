@@ -72,6 +72,21 @@ pub struct StoredRewriteRule {
     pub enabled: bool,
 }
 
+/// User-written HTTP rule (M4.15, ADR-0022). The rule itself is a JSON
+/// document the control plane owns (`spec_json`); storage only keeps the
+/// order. `legacy_json` holds the M4.5 rewrite rule it was migrated from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredHttpRule {
+    pub id: String,
+    /// 0-based place in the list.
+    pub position: i64,
+    pub enabled: bool,
+    pub spec_json: String,
+    #[serde(default)]
+    pub legacy_json: Option<String>,
+    pub created_at_ms: i64,
+}
+
 /// Persisted Shadowrocket/Surge-compatible configuration module (`#!name=`, `#!desc=`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredModule {
@@ -165,6 +180,15 @@ impl Storage {
                 action TEXT NOT NULL,
                 replacement TEXT,
                 enabled INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS http_rules (
+                id TEXT PRIMARY KEY,
+                position INTEGER NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                spec_json TEXT NOT NULL,
+                legacy_json TEXT,
+                created_at_ms INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS modules (
@@ -638,6 +662,120 @@ impl Storage {
             .conn
             .execute("DELETE FROM rewrite_rules WHERE id = ?1", params![id])?;
         Ok(n > 0)
+    }
+
+    /// Inserts or updates an HTTP rule (position included).
+    pub fn upsert_http_rule(&self, rule: &StoredHttpRule) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO http_rules (id, position, enabled, spec_json, legacy_json, created_at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(id) DO UPDATE SET
+                position = excluded.position,
+                enabled = excluded.enabled,
+                spec_json = excluded.spec_json,
+                legacy_json = excluded.legacy_json
+            "#,
+            params![
+                rule.id,
+                rule.position,
+                i64::from(rule.enabled),
+                rule.spec_json,
+                rule.legacy_json,
+                rule.created_at_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// HTTP rules in list order.
+    pub fn list_http_rules(&self) -> Result<Vec<StoredHttpRule>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, position, enabled, spec_json, legacy_json, created_at_ms \
+             FROM http_rules ORDER BY position ASC, created_at_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let en: i64 = r.get(2)?;
+            Ok(StoredHttpRule {
+                id: r.get(0)?,
+                position: r.get(1)?,
+                enabled: en != 0,
+                spec_json: r.get(3)?,
+                legacy_json: r.get(4)?,
+                created_at_ms: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Deletes an HTTP rule; `false` when there was none with that id.
+    pub fn delete_http_rule(&self, id: &str) -> Result<bool, StorageError> {
+        let n = self
+            .conn
+            .execute("DELETE FROM http_rules WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    /// Rewrites every position so the list follows `ids` (0, 1, 2, …), in
+    /// one transaction. Ids not in the table are ignored.
+    pub fn reorder_http_rules(&mut self, ids: &[String]) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE http_rules SET position = ?1 WHERE id = ?2",
+                params![i as i64, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Moves every M4.5 rewrite rule into `http_rules` in one transaction:
+    /// `convert` turns a rule into `(spec_json, legacy_json)`; rules it
+    /// returns `None` for stay in `rewrite_rules`. Ids already present in
+    /// `http_rules` are dropped from `rewrite_rules` without a copy. Returns
+    /// how many rules were moved.
+    pub fn migrate_rewrite_rules(
+        &mut self,
+        convert: &dyn Fn(&StoredRewriteRule) -> Option<(String, String)>,
+        now_ms: i64,
+    ) -> Result<usize, StorageError> {
+        let legacy = self.list_rewrite_rules()?;
+        if legacy.is_empty() {
+            return Ok(0);
+        }
+        let existing: std::collections::HashSet<String> =
+            self.list_http_rules()?.into_iter().map(|r| r.id).collect();
+        let mut next: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM http_rules",
+            [],
+            |r| r.get(0),
+        )?;
+        let tx = self.conn.transaction()?;
+        let mut moved = 0usize;
+        for r in &legacy {
+            if existing.contains(&r.id) {
+                tx.execute("DELETE FROM rewrite_rules WHERE id = ?1", params![r.id])?;
+                continue;
+            }
+            let Some((spec, legacy_json)) = convert(r) else {
+                continue;
+            };
+            tx.execute(
+                "INSERT INTO http_rules (id, position, enabled, spec_json, legacy_json, created_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![r.id, next, i64::from(r.enabled), spec, legacy_json, now_ms],
+            )?;
+            tx.execute("DELETE FROM rewrite_rules WHERE id = ?1", params![r.id])?;
+            next += 1;
+            moved += 1;
+        }
+        tx.commit()?;
+        Ok(moved)
     }
 
     /// Inserts or updates a configuration module.

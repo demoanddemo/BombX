@@ -28,6 +28,9 @@ pub fn is_config_setting(key: &str) -> bool {
             | "smart_upgraded_groups"
             | "smart_site_pins"
             | "domain_pins"
+            | "mitm_enabled"
+            | "mitm_hostnames"
+            | "mitm_skip_verify"
     ) || key.starts_with("sub_opts:")
         || key.starts_with("ruleset:")
         || key.starts_with("module_hash_lock:")

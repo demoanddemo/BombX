@@ -4,8 +4,9 @@ use aether_facade::{
     AetherError, AiApplyResult, AiConfigView, AiDiagnosisReport, AiRuleProposal, CompileSummary,
     ConfigFileView, ConfigVersionView, ConnectionSummary, ConnectionTrace, ControlPlaneFacade,
     DailyTrafficView, DnsLookupResult, DomainPinEntry, DomainRouteExplanation, ExportFormat,
-    ExportResult, GeoDataSources, GeoDataStatus, GroupView, HostMappingView, ImportReport,
-    LocalProxyConfig, LogDay, LogKind, LogPage, LogSettings, MemoryPressureLevel,
+    ExportResult, GeoDataSources, GeoDataStatus, GroupView, HostMappingView, HttpRecordView,
+    HttpRuleView, HttpTestInput, HttpTestResult, ImportReport, LocalProxyConfig, LogDay, LogKind,
+    LogPage, LogSettings, MemoryPressureLevel, MitmCaInfo, MitmSettings, MitmStatus, MitmTrustTest,
     ModuleAuditReport, ModuleView, NetworkHistoryView, NetworkPolicy, NodeView, PendingUpdate,
     ProtectedService, ProtectionReport, RestoreResult, RewriteRuleView, RewriteTestResult,
     RoutingMode, RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult,
@@ -343,6 +344,80 @@ impl FrbControlPlane {
 
     pub fn test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError> {
         self.inner.test_rewrite_url(url)
+    }
+
+    // MITM CA (M4.15 T3)
+
+    pub fn generate_mitm_ca(&self) -> Result<MitmCaInfo, AetherError> {
+        self.inner.generate_mitm_ca()
+    }
+
+    pub fn import_mitm_ca_p12(
+        &self,
+        p12: Vec<u8>,
+        passphrase: String,
+    ) -> Result<MitmCaInfo, AetherError> {
+        self.inner.import_mitm_ca_p12(p12, passphrase)
+    }
+
+    pub fn mitm_ca_info(&self) -> Result<Option<MitmCaInfo>, AetherError> {
+        self.inner.mitm_ca_info()
+    }
+
+    pub fn mitm_ca_profile(&self) -> Result<Vec<u8>, AetherError> {
+        self.inner.mitm_ca_profile()
+    }
+
+    pub fn mitm_trust_test_certificate(&self) -> Result<MitmTrustTest, AetherError> {
+        self.inner.mitm_trust_test_certificate()
+    }
+
+    pub fn delete_mitm_ca(&self) -> Result<(), AetherError> {
+        self.inner.delete_mitm_ca()
+    }
+
+    // MITM status and HTTP records (M4.15 T6)
+
+    pub fn mitm_status(&self) -> Result<MitmStatus, AetherError> {
+        self.inner.mitm_status()
+    }
+
+    pub fn clear_mitm_bypass(&self, host: Option<String>) -> Result<(), AetherError> {
+        self.inner.clear_mitm_bypass(host)
+    }
+
+    pub fn http_records(&self, limit: u16) -> Result<Vec<HttpRecordView>, AetherError> {
+        self.inner.http_records(limit)
+    }
+
+    // MITM settings and HTTP rules (M4.15 T7)
+
+    pub fn get_mitm_settings(&self) -> Result<MitmSettings, AetherError> {
+        self.inner.get_mitm_settings()
+    }
+
+    pub fn set_mitm_settings(&self, settings: MitmSettings) -> Result<MitmSettings, AetherError> {
+        self.inner.set_mitm_settings(settings)
+    }
+
+    pub fn list_http_rules(&self) -> Result<Vec<HttpRuleView>, AetherError> {
+        self.inner.list_http_rules()
+    }
+
+    pub fn save_http_rule(&self, rule: HttpRuleView) -> Result<String, AetherError> {
+        self.inner.save_http_rule(rule)
+    }
+
+    pub fn delete_http_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        self.inner.delete_http_rule(rule_id)
+    }
+
+    pub fn move_http_rule(&self, rule_id: String, to_index: u32) -> Result<(), AetherError> {
+        self.inner.move_http_rule(rule_id, to_index)
+    }
+
+    pub fn test_http_rules(&self, input: HttpTestInput) -> Result<HttpTestResult, AetherError> {
+        self.inner.test_http_rules(input)
     }
 
     pub fn list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError> {

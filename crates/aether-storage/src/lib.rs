@@ -10,8 +10,8 @@ pub mod sync;
 pub mod versions;
 
 pub use db::{
-    DailyTraffic, Storage, StorageError, StoredModule, StoredRewriteRule, StoredSubscription,
-    UserOverrideRule,
+    DailyTraffic, Storage, StorageError, StoredHttpRule, StoredModule, StoredRewriteRule,
+    StoredSubscription, UserOverrideRule,
 };
 pub use redactor::{LogRedactor, REDACTED_PLACEHOLDER};
 pub use sync::{SyncSnapshot, SyncSubscription, decrypt_snapshot, encrypt_snapshot};

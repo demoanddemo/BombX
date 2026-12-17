@@ -3,7 +3,8 @@
 //!
 //! A [`ConfigSnapshot`] holds every *input* the control plane compiles from:
 //! subscriptions and config files (raw text), user rules, selections,
-//! detours, hosts, rewrite rules, modules, and the routing-relevant settings
+//! detours, hosts, rewrite rules, HTTP rules (v2), modules, and the
+//! routing-relevant settings
 //! chosen by the caller's key filter. App preferences, AI credentials and
 //! GEO database bookkeeping are left to the caller to exclude.
 
@@ -11,11 +12,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
-    Storage, StorageError, StoredModule, StoredRewriteRule, StoredSubscription, UserOverrideRule,
+    Storage, StorageError, StoredHttpRule, StoredModule, StoredRewriteRule, StoredSubscription,
+    UserOverrideRule,
 };
 
 /// Bump when [`ConfigSnapshot`] gains or changes fields.
-pub const CONFIG_SNAPSHOT_VERSION: u32 = 1;
+/// 2 (M4.15): `http_rules`; a version-1 snapshot reads with none.
+pub const CONFIG_SNAPSHOT_VERSION: u32 = 2;
 
 /// Every compile input, as stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +32,8 @@ pub struct ConfigSnapshot {
     pub hosts: Vec<(String, String)>,
     pub rewrite_rules: Vec<StoredRewriteRule>,
     pub modules: Vec<StoredModule>,
+    #[serde(default)]
+    pub http_rules: Vec<StoredHttpRule>,
 }
 
 /// One row of `config_versions` without its payload.
@@ -97,6 +102,7 @@ impl Storage {
         rewrite_rules.sort_by(|a, b| a.id.cmp(&b.id));
         let mut modules = self.list_modules()?;
         modules.sort_by(|a, b| a.id.cmp(&b.id));
+        let http_rules = self.list_http_rules()?;
 
         let mut stmt = self
             .conn
@@ -122,6 +128,7 @@ impl Storage {
             hosts,
             rewrite_rules,
             modules,
+            http_rules,
         })
     }
 
@@ -156,7 +163,7 @@ impl Storage {
         tx.execute_batch(
             "DELETE FROM subscriptions; DELETE FROM user_override_rules; \
              DELETE FROM selections; DELETE FROM detours; DELETE FROM hosts; \
-             DELETE FROM rewrite_rules; DELETE FROM modules;",
+             DELETE FROM rewrite_rules; DELETE FROM modules; DELETE FROM http_rules;",
         )?;
         for k in &old_keys {
             tx.execute("DELETE FROM settings WHERE key = ?1", params![k])?;
@@ -240,6 +247,20 @@ impl Storage {
                     m.raw_content,
                     i64::from(m.enabled),
                     m.updated_at_ms
+                ],
+            )?;
+        }
+        for r in &snap.http_rules {
+            tx.execute(
+                "INSERT INTO http_rules (id, position, enabled, spec_json, legacy_json, created_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    r.id,
+                    r.position,
+                    i64::from(r.enabled),
+                    r.spec_json,
+                    r.legacy_json,
+                    r.created_at_ms
                 ],
             )?;
         }

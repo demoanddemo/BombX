@@ -2117,6 +2117,499 @@ impl aether_facade::TelemetrySink for SinkAdapter {
 // Entrypoints
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// MITM CA, MITM settings, HTTP rules and records (M4.15 T3 / T6 / T7)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MitmCaSource {
+    Generated,
+    Imported,
+}
+
+impl From<aether_facade::MitmCaSource> for MitmCaSource {
+    fn from(v: aether_facade::MitmCaSource) -> Self {
+        match v {
+            aether_facade::MitmCaSource::Generated => Self::Generated,
+            aether_facade::MitmCaSource::Imported => Self::Imported,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HttpRuleKind {
+    Reject,
+    Redirect,
+    UrlRewrite,
+    Header,
+    Body,
+    MapLocal,
+}
+
+impl From<aether_facade::HttpRuleKind> for HttpRuleKind {
+    fn from(v: aether_facade::HttpRuleKind) -> Self {
+        match v {
+            aether_facade::HttpRuleKind::Reject => Self::Reject,
+            aether_facade::HttpRuleKind::Redirect => Self::Redirect,
+            aether_facade::HttpRuleKind::UrlRewrite => Self::UrlRewrite,
+            aether_facade::HttpRuleKind::Header => Self::Header,
+            aether_facade::HttpRuleKind::Body => Self::Body,
+            aether_facade::HttpRuleKind::MapLocal => Self::MapLocal,
+        }
+    }
+}
+
+impl From<HttpRuleKind> for aether_facade::HttpRuleKind {
+    fn from(v: HttpRuleKind) -> Self {
+        match v {
+            HttpRuleKind::Reject => Self::Reject,
+            HttpRuleKind::Redirect => Self::Redirect,
+            HttpRuleKind::UrlRewrite => Self::UrlRewrite,
+            HttpRuleKind::Header => Self::Header,
+            HttpRuleKind::Body => Self::Body,
+            HttpRuleKind::MapLocal => Self::MapLocal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HttpRulePhase {
+    Request,
+    Response,
+}
+
+impl From<aether_facade::HttpRulePhase> for HttpRulePhase {
+    fn from(v: aether_facade::HttpRulePhase) -> Self {
+        match v {
+            aether_facade::HttpRulePhase::Request => Self::Request,
+            aether_facade::HttpRulePhase::Response => Self::Response,
+        }
+    }
+}
+
+impl From<HttpRulePhase> for aether_facade::HttpRulePhase {
+    fn from(v: HttpRulePhase) -> Self {
+        match v {
+            HttpRulePhase::Request => Self::Request,
+            HttpRulePhase::Response => Self::Response,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HttpRejectVariant {
+    Reject,
+    Reject200,
+    RejectImg,
+    RejectDict,
+    RejectArray,
+    RejectVideo,
+    RejectDrop,
+}
+
+impl From<aether_facade::HttpRejectVariant> for HttpRejectVariant {
+    fn from(v: aether_facade::HttpRejectVariant) -> Self {
+        match v {
+            aether_facade::HttpRejectVariant::Reject => Self::Reject,
+            aether_facade::HttpRejectVariant::Reject200 => Self::Reject200,
+            aether_facade::HttpRejectVariant::RejectImg => Self::RejectImg,
+            aether_facade::HttpRejectVariant::RejectDict => Self::RejectDict,
+            aether_facade::HttpRejectVariant::RejectArray => Self::RejectArray,
+            aether_facade::HttpRejectVariant::RejectVideo => Self::RejectVideo,
+            aether_facade::HttpRejectVariant::RejectDrop => Self::RejectDrop,
+        }
+    }
+}
+
+impl From<HttpRejectVariant> for aether_facade::HttpRejectVariant {
+    fn from(v: HttpRejectVariant) -> Self {
+        match v {
+            HttpRejectVariant::Reject => Self::Reject,
+            HttpRejectVariant::Reject200 => Self::Reject200,
+            HttpRejectVariant::RejectImg => Self::RejectImg,
+            HttpRejectVariant::RejectDict => Self::RejectDict,
+            HttpRejectVariant::RejectArray => Self::RejectArray,
+            HttpRejectVariant::RejectVideo => Self::RejectVideo,
+            HttpRejectVariant::RejectDrop => Self::RejectDrop,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HttpHeaderOpKind {
+    Add,
+    Delete,
+    Replace,
+    ReplaceRegex,
+    Set,
+}
+
+impl From<aether_facade::HttpHeaderOpKind> for HttpHeaderOpKind {
+    fn from(v: aether_facade::HttpHeaderOpKind) -> Self {
+        match v {
+            aether_facade::HttpHeaderOpKind::Add => Self::Add,
+            aether_facade::HttpHeaderOpKind::Delete => Self::Delete,
+            aether_facade::HttpHeaderOpKind::Replace => Self::Replace,
+            aether_facade::HttpHeaderOpKind::ReplaceRegex => Self::ReplaceRegex,
+            aether_facade::HttpHeaderOpKind::Set => Self::Set,
+        }
+    }
+}
+
+impl From<HttpHeaderOpKind> for aether_facade::HttpHeaderOpKind {
+    fn from(v: HttpHeaderOpKind) -> Self {
+        match v {
+            HttpHeaderOpKind::Add => Self::Add,
+            HttpHeaderOpKind::Delete => Self::Delete,
+            HttpHeaderOpKind::Replace => Self::Replace,
+            HttpHeaderOpKind::ReplaceRegex => Self::ReplaceRegex,
+            HttpHeaderOpKind::Set => Self::Set,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MitmCaInfo {
+    pub common_name: String,
+    pub fingerprint_sha256: String,
+    pub not_before_ms: u64,
+    pub not_after_ms: u64,
+    pub source: MitmCaSource,
+    pub key_algorithm: String,
+    pub private_key_available: bool,
+    pub certificate_der: Vec<u8>,
+}
+
+impl From<aether_facade::MitmCaInfo> for MitmCaInfo {
+    fn from(v: aether_facade::MitmCaInfo) -> Self {
+        Self {
+            common_name: v.common_name,
+            fingerprint_sha256: v.fingerprint_sha256,
+            not_before_ms: v.not_before_ms,
+            not_after_ms: v.not_after_ms,
+            source: v.source.into(),
+            key_algorithm: v.key_algorithm,
+            private_key_available: v.private_key_available,
+            certificate_der: v.certificate_der,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MitmTrustTest {
+    pub hostname: String,
+    pub leaf_der: Vec<u8>,
+    pub ca_der: Vec<u8>,
+}
+
+impl From<aether_facade::MitmTrustTest> for MitmTrustTest {
+    fn from(v: aether_facade::MitmTrustTest) -> Self {
+        Self {
+            hostname: v.hostname,
+            leaf_der: v.leaf_der,
+            ca_der: v.ca_der,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MitmBypassEntry {
+    pub host: String,
+    pub until_ms: u64,
+    pub reason: String,
+}
+
+impl From<aether_facade::MitmBypassEntry> for MitmBypassEntry {
+    fn from(v: aether_facade::MitmBypassEntry) -> Self {
+        Self {
+            host: v.host,
+            until_ms: v.until_ms,
+            reason: v.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MitmStatus {
+    pub ca_loaded: bool,
+    pub active_hosts: u32,
+    pub bypass: Vec<MitmBypassEntry>,
+    pub leaf_cache_len: u32,
+}
+
+impl From<aether_facade::MitmStatus> for MitmStatus {
+    fn from(v: aether_facade::MitmStatus) -> Self {
+        Self {
+            ca_loaded: v.ca_loaded,
+            active_hosts: v.active_hosts,
+            bypass: v.bypass.into_iter().map(Into::into).collect(),
+            leaf_cache_len: v.leaf_cache_len,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpScriptRunView {
+    pub script_name: String,
+    pub phase: String,
+    pub elapsed_ms: u32,
+    pub outcome: String,
+    pub error: Option<String>,
+}
+
+impl From<aether_facade::HttpScriptRunView> for HttpScriptRunView {
+    fn from(v: aether_facade::HttpScriptRunView) -> Self {
+        Self {
+            script_name: v.script_name,
+            phase: v.phase,
+            elapsed_ms: v.elapsed_ms,
+            outcome: v.outcome,
+            error: v.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpRecordView {
+    pub conn_id: u64,
+    pub started_at_ms: u64,
+    pub method: String,
+    pub url: String,
+    pub status: Option<u16>,
+    pub rewrites: Vec<String>,
+    pub scripts: Vec<HttpScriptRunView>,
+    pub decrypted: bool,
+}
+
+impl From<aether_facade::HttpRecordView> for HttpRecordView {
+    fn from(v: aether_facade::HttpRecordView) -> Self {
+        Self {
+            conn_id: v.conn_id,
+            started_at_ms: v.started_at_ms,
+            method: v.method,
+            url: v.url,
+            status: v.status,
+            rewrites: v.rewrites,
+            scripts: v.scripts.into_iter().map(Into::into).collect(),
+            decrypted: v.decrypted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MitmSettings {
+    pub enabled: bool,
+    pub hostnames: Vec<String>,
+    pub skip_server_cert_verify: bool,
+}
+
+impl From<aether_facade::MitmSettings> for MitmSettings {
+    fn from(v: aether_facade::MitmSettings) -> Self {
+        Self {
+            enabled: v.enabled,
+            hostnames: v.hostnames,
+            skip_server_cert_verify: v.skip_server_cert_verify,
+        }
+    }
+}
+
+impl From<MitmSettings> for aether_facade::MitmSettings {
+    fn from(v: MitmSettings) -> Self {
+        Self {
+            enabled: v.enabled,
+            hostnames: v.hostnames,
+            skip_server_cert_verify: v.skip_server_cert_verify,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpRuleView {
+    pub id: String,
+    pub kind: HttpRuleKind,
+    pub pattern: String,
+    pub enabled: bool,
+    pub reject: HttpRejectVariant,
+    pub status: u16,
+    pub phase: HttpRulePhase,
+    pub header_op: HttpHeaderOpKind,
+    pub header_name: String,
+    pub regex: String,
+    pub value: String,
+    pub content_type: String,
+    pub note: String,
+    pub origin: String,
+}
+
+impl From<aether_facade::HttpRuleView> for HttpRuleView {
+    fn from(v: aether_facade::HttpRuleView) -> Self {
+        Self {
+            id: v.id,
+            kind: v.kind.into(),
+            pattern: v.pattern,
+            enabled: v.enabled,
+            reject: v.reject.into(),
+            status: v.status,
+            phase: v.phase.into(),
+            header_op: v.header_op.into(),
+            header_name: v.header_name,
+            regex: v.regex,
+            value: v.value,
+            content_type: v.content_type,
+            note: v.note,
+            origin: v.origin,
+        }
+    }
+}
+
+impl From<HttpRuleView> for aether_facade::HttpRuleView {
+    fn from(v: HttpRuleView) -> Self {
+        Self {
+            id: v.id,
+            kind: v.kind.into(),
+            pattern: v.pattern,
+            enabled: v.enabled,
+            reject: v.reject.into(),
+            status: v.status,
+            phase: v.phase.into(),
+            header_op: v.header_op.into(),
+            header_name: v.header_name,
+            regex: v.regex,
+            value: v.value,
+            content_type: v.content_type,
+            note: v.note,
+            origin: v.origin,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpHeaderField {
+    pub name: String,
+    pub value: String,
+}
+
+impl From<aether_facade::HttpHeaderField> for HttpHeaderField {
+    fn from(v: aether_facade::HttpHeaderField) -> Self {
+        Self {
+            name: v.name,
+            value: v.value,
+        }
+    }
+}
+
+impl From<HttpHeaderField> for aether_facade::HttpHeaderField {
+    fn from(v: HttpHeaderField) -> Self {
+        Self {
+            name: v.name,
+            value: v.value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpTestInput {
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<HttpHeaderField>,
+    pub body: Option<String>,
+    pub response_headers: Vec<HttpHeaderField>,
+    pub response_body: Option<String>,
+}
+
+impl From<aether_facade::HttpTestInput> for HttpTestInput {
+    fn from(v: aether_facade::HttpTestInput) -> Self {
+        Self {
+            url: v.url,
+            method: v.method,
+            headers: v.headers.into_iter().map(Into::into).collect(),
+            body: v.body,
+            response_headers: v.response_headers.into_iter().map(Into::into).collect(),
+            response_body: v.response_body,
+        }
+    }
+}
+
+impl From<HttpTestInput> for aether_facade::HttpTestInput {
+    fn from(v: HttpTestInput) -> Self {
+        Self {
+            url: v.url,
+            method: v.method,
+            headers: v.headers.into_iter().map(Into::into).collect(),
+            body: v.body,
+            response_headers: v.response_headers.into_iter().map(Into::into).collect(),
+            response_body: v.response_body,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpTestStep {
+    pub rule_id: String,
+    pub origin: String,
+    pub kind: HttpRuleKind,
+    pub phase: HttpRulePhase,
+    pub effect: String,
+}
+
+impl From<aether_facade::HttpTestStep> for HttpTestStep {
+    fn from(v: aether_facade::HttpTestStep) -> Self {
+        Self {
+            rule_id: v.rule_id,
+            origin: v.origin,
+            kind: v.kind.into(),
+            phase: v.phase.into(),
+            effect: v.effect,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpTestLocalResponse {
+    pub status: u16,
+    pub headers: Vec<HttpHeaderField>,
+    pub body: String,
+    pub closed: bool,
+}
+
+impl From<aether_facade::HttpTestLocalResponse> for HttpTestLocalResponse {
+    fn from(v: aether_facade::HttpTestLocalResponse) -> Self {
+        Self {
+            status: v.status,
+            headers: v.headers.into_iter().map(Into::into).collect(),
+            body: v.body,
+            closed: v.closed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HttpTestResult {
+    pub steps: Vec<HttpTestStep>,
+    pub local_response: Option<HttpTestLocalResponse>,
+    pub final_url: String,
+    pub request_headers: Vec<HttpHeaderField>,
+    pub request_body: Option<String>,
+    pub response_headers: Vec<HttpHeaderField>,
+    pub response_body: Option<String>,
+    pub skipped: Vec<String>,
+}
+
+impl From<aether_facade::HttpTestResult> for HttpTestResult {
+    fn from(v: aether_facade::HttpTestResult) -> Self {
+        Self {
+            steps: v.steps.into_iter().map(Into::into).collect(),
+            local_response: v.local_response.map(Into::into),
+            final_url: v.final_url,
+            request_headers: v.request_headers.into_iter().map(Into::into).collect(),
+            request_body: v.request_body,
+            response_headers: v.response_headers.into_iter().map(Into::into).collect(),
+            response_body: v.response_body,
+            skipped: v.skipped,
+        }
+    }
+}
+
 #[uniffi::export]
 pub fn hello_facade() -> String {
     aether_facade::hello_facade()
@@ -2549,6 +3042,109 @@ impl ControlPlaneFacade {
     pub fn test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError> {
         self.inner
             .test_rewrite_url(url)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    // MITM CA (M4.15 T3)
+
+    pub fn generate_mitm_ca(&self) -> Result<MitmCaInfo, AetherError> {
+        self.inner
+            .generate_mitm_ca()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn import_mitm_ca_p12(
+        &self,
+        p12: Vec<u8>,
+        passphrase: String,
+    ) -> Result<MitmCaInfo, AetherError> {
+        self.inner
+            .import_mitm_ca_p12(p12, passphrase)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn mitm_ca_info(&self) -> Result<Option<MitmCaInfo>, AetherError> {
+        self.inner
+            .mitm_ca_info()
+            .map(|v| v.map(Into::into))
+            .map_err(Into::into)
+    }
+
+    pub fn mitm_ca_profile(&self) -> Result<Vec<u8>, AetherError> {
+        self.inner.mitm_ca_profile().map_err(Into::into)
+    }
+
+    pub fn mitm_trust_test_certificate(&self) -> Result<MitmTrustTest, AetherError> {
+        self.inner
+            .mitm_trust_test_certificate()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn delete_mitm_ca(&self) -> Result<(), AetherError> {
+        self.inner.delete_mitm_ca().map_err(Into::into)
+    }
+
+    // MITM status and HTTP records (M4.15 T6)
+
+    pub fn mitm_status(&self) -> Result<MitmStatus, AetherError> {
+        self.inner.mitm_status().map(Into::into).map_err(Into::into)
+    }
+
+    pub fn clear_mitm_bypass(&self, host: Option<String>) -> Result<(), AetherError> {
+        self.inner.clear_mitm_bypass(host).map_err(Into::into)
+    }
+
+    pub fn http_records(&self, limit: u16) -> Result<Vec<HttpRecordView>, AetherError> {
+        self.inner
+            .http_records(limit)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    // MITM settings and HTTP rules (M4.15 T7)
+
+    pub fn get_mitm_settings(&self) -> Result<MitmSettings, AetherError> {
+        self.inner
+            .get_mitm_settings()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_mitm_settings(&self, settings: MitmSettings) -> Result<MitmSettings, AetherError> {
+        self.inner
+            .set_mitm_settings(settings.into())
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_http_rules(&self) -> Result<Vec<HttpRuleView>, AetherError> {
+        self.inner
+            .list_http_rules()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn save_http_rule(&self, rule: HttpRuleView) -> Result<String, AetherError> {
+        self.inner.save_http_rule(rule.into()).map_err(Into::into)
+    }
+
+    pub fn delete_http_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        self.inner.delete_http_rule(rule_id).map_err(Into::into)
+    }
+
+    pub fn move_http_rule(&self, rule_id: String, to_index: u32) -> Result<(), AetherError> {
+        self.inner
+            .move_http_rule(rule_id, to_index)
+            .map_err(Into::into)
+    }
+
+    pub fn test_http_rules(&self, input: HttpTestInput) -> Result<HttpTestResult, AetherError> {
+        self.inner
+            .test_http_rules(input.into())
             .map(Into::into)
             .map_err(Into::into)
     }

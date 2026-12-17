@@ -32,6 +32,8 @@ mod geo_data;
 #[cfg(feature = "control-plane")]
 mod guard;
 #[cfg(feature = "control-plane")]
+mod http_rules;
+#[cfg(feature = "control-plane")]
 mod logs;
 #[cfg(feature = "control-plane")]
 mod mitm_ca;
@@ -319,6 +321,170 @@ pub struct RewriteTestResult {
     pub rule_id: Option<String>,
     pub action: String,
     pub output: String,
+}
+
+/// MITM settings the user edits (M4.15, ADR-0022). Hosts from modules and
+/// the configuration file are added on top at compile time (batch C).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MitmSettings {
+    /// Master switch. Nothing is decrypted while it is off.
+    pub enabled: bool,
+    /// Host patterns: `example.com`, `*.example.com`, `api?.example.com`,
+    /// `example.com:8443`; a leading `-` excludes a host.
+    pub hostnames: Vec<String>,
+    /// Accept any certificate from the real server (Surge
+    /// `skip-server-cert-verify`). Off by default.
+    pub skip_server_cert_verify: bool,
+}
+
+/// What an HTTP rule does (M4.15 §2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HttpRuleKind {
+    /// Answer locally with a reject response.
+    #[default]
+    Reject,
+    /// 302 / 307 to `value` (`$1` groups allowed).
+    Redirect,
+    /// Send the request to `value` instead, without a redirect.
+    UrlRewrite,
+    /// Edit a request or response header.
+    Header,
+    /// Regex replacement in the request or response body.
+    Body,
+    /// Answer locally with `value` as the body.
+    MapLocal,
+}
+
+/// Request or response side of a Header / Body rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HttpRulePhase {
+    #[default]
+    Request,
+    Response,
+}
+
+/// Reject response of a [`HttpRuleKind::Reject`] rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HttpRejectVariant {
+    /// 404, empty body.
+    #[default]
+    Reject,
+    /// 200, empty body.
+    Reject200,
+    /// 200, 1×1 transparent GIF.
+    RejectImg,
+    /// 200, `{}`.
+    RejectDict,
+    /// 200, `[]`.
+    RejectArray,
+    /// 200, empty `video/mp4`.
+    RejectVideo,
+    /// Close the connection without an answer.
+    RejectDrop,
+}
+
+/// Header edit of a [`HttpRuleKind::Header`] rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HttpHeaderOpKind {
+    /// Append `header_name: value`.
+    #[default]
+    Add,
+    /// Remove every `header_name`.
+    Delete,
+    /// Change `header_name` to `value`, only when it is present.
+    Replace,
+    /// Regex `regex` → `value` inside each `header_name` value.
+    ReplaceRegex,
+    /// Change or add `header_name` (the M4.5 `header-replace`).
+    Set,
+}
+
+/// One user-written HTTP rule as the UI edits it. Fields a kind does not
+/// use are ignored. `pattern` is a regex over the whole URL.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HttpRuleView {
+    /// Empty when saving a new rule.
+    pub id: String,
+    pub kind: HttpRuleKind,
+    pub pattern: String,
+    pub enabled: bool,
+    pub reject: HttpRejectVariant,
+    /// 302 or 307 for Redirect; the status code for Map Local (default 200).
+    pub status: u16,
+    pub phase: HttpRulePhase,
+    pub header_op: HttpHeaderOpKind,
+    pub header_name: String,
+    /// Header ReplaceRegex and Body: the regex to replace.
+    pub regex: String,
+    /// Redirect target, new URL, header value, replacement, or the Map Local
+    /// body text.
+    pub value: String,
+    /// Map Local `Content-Type` (empty: none).
+    pub content_type: String,
+    pub note: String,
+    /// Read-only: `用户规则`, or `旧改写规则` for a migrated M4.5 rule.
+    pub origin: String,
+}
+
+/// A header name and value.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HttpHeaderField {
+    pub name: String,
+    pub value: String,
+}
+
+/// A sample request (and optionally a sample response) for the rule tester.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HttpTestInput {
+    pub url: String,
+    /// Empty means `GET`.
+    pub method: String,
+    pub headers: Vec<HttpHeaderField>,
+    pub body: Option<String>,
+    /// Sample response headers; response rules run on them when given.
+    pub response_headers: Vec<HttpHeaderField>,
+    pub response_body: Option<String>,
+}
+
+/// One rule that took effect in a test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpTestStep {
+    pub rule_id: String,
+    /// `用户规则` / `旧改写规则` (modules and the configuration file later).
+    pub origin: String,
+    pub kind: HttpRuleKind,
+    pub phase: HttpRulePhase,
+    /// What it did, in words for the UI.
+    pub effect: String,
+}
+
+/// A response the rules answered with locally (no server contact).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpTestLocalResponse {
+    pub status: u16,
+    pub headers: Vec<HttpHeaderField>,
+    /// UTF-8 text, or a note such as `(1×1 GIF)` for binary bodies.
+    pub body: String,
+    /// `reject-drop`: the connection is closed with no answer at all.
+    pub closed: bool,
+}
+
+/// Result of [`ControlPlaneFacade::test_http_rules`]. Mirrors what the
+/// tunnel does with the same rules, without any network traffic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpTestResult {
+    /// Every rule that took effect, in order.
+    pub steps: Vec<HttpTestStep>,
+    pub local_response: Option<HttpTestLocalResponse>,
+    /// URL after a URL rewrite (same as the input otherwise).
+    pub final_url: String,
+    pub request_headers: Vec<HttpHeaderField>,
+    pub request_body: Option<String>,
+    pub response_headers: Vec<HttpHeaderField>,
+    pub response_body: Option<String>,
+    /// Enabled rules that could not run (bad regex and the like), with why.
+    pub skipped: Vec<String>,
 }
 
 /// Where the MITM CA came from (ADR-0022).
@@ -1350,10 +1516,11 @@ mod control_plane_impl {
     use super::{
         AetherError, CompileSummary, CompileWarning, CompileWarningCode, ConfigFileView,
         ConnectionSummary, DailyTrafficView, ErrorCode, ExportFormat, ExportResult, GroupStrategy,
-        GroupView, HostMappingView, ImportReport, LocalProxyConfig, ModuleView, NodeView,
-        ParseWarning, ParseWarningCode, ProxyProtocol, RewriteRuleView, RewriteTestResult,
-        RoutingMode, RuleAction, RuleMatchKind, RuleTestResult, RuleView, SkippedSectionView,
-        SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView, WarningScope,
+        GroupView, HostMappingView, HttpRuleView, HttpTestInput, HttpTestResult, ImportReport,
+        LocalProxyConfig, MitmSettings, ModuleView, NodeView, ParseWarning, ParseWarningCode,
+        ProxyProtocol, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind,
+        RuleTestResult, RuleView, SkippedSectionView, SubscriptionImportOptions,
+        SubscriptionUpdateReport, SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -3968,6 +4135,8 @@ mod control_plane_impl {
             .version_reason
             .take()
             .unwrap_or(crate::guard::VersionReason::Other);
+        // M4.15 T7: rows a restore put back into the M4.5 table move first.
+        migrate_legacy_rewrite(state)?;
         let (profile, pin_rules, orig_has_nodes) = build_effective_profile(state, profile_id)?;
 
         let start = Instant::now();
@@ -3980,6 +4149,11 @@ mod control_plane_impl {
             // ADR-0019: per-network overrides travel with the generation.
             runtime_profile.network_policies =
                 crate::network_policy::compile(&profile, &crate::network_policy::load(store));
+            // M4.15 T7: user HTTP rules and MITM settings go first.
+            runtime_profile.http = crate::http_rules::merge_config(
+                crate::http_rules::build_config(store)?,
+                runtime_profile.http.take(),
+            );
         }
         let runtime_bytes = aether_runtime::encode_runtime_profile(&runtime_profile)
             .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
@@ -3990,8 +4164,8 @@ mod control_plane_impl {
         let (compiled_rules, rule_count) =
             compile_tagged_rules(state, &tagged_rules, groups, generation)?;
 
-        // Schema 5: nothing feeds the HTTP section yet (rewrite rules, scripts
-        // and modules arrive in later M4.15 tasks), so no extra files.
+        // Schema 5: user rules keep Map Local bodies inline, so no extra
+        // files yet (scripts and module data arrive in later M4.15 tasks).
         publish_generation(
             shared_dir,
             generation,
@@ -4136,7 +4310,10 @@ mod control_plane_impl {
         id: &str,
     ) -> Result<crate::RestoreResult, AetherError> {
         crate::guard::write_back_version(state, id)?;
+        // An older version may hold M4.5 rows; move them before anything reads.
+        migrate_legacy_rewrite(state)?;
         reload_from_storage(state, shared_dir)?;
+        write_inbound_conf(state, shared_dir)?;
         write_selection_state(state, shared_dir)?;
         let Some(pid) = state
             .active_profile_id
@@ -6593,15 +6770,16 @@ mod control_plane_impl {
         let Some(store) = &state.storage else {
             return Ok(Vec::new());
         };
-        let rows = store.list_rewrite_rules().map_err(map_storage_err)?;
-        Ok(rows
+        // M4.15 T7: the M4.5 rules now live in `http_rules`; these are the
+        // ones migrated from (or added through) the old interface.
+        Ok(crate::http_rules::legacy_rows(store)?
             .into_iter()
-            .map(|r| RewriteRuleView {
-                id: r.id,
-                pattern: r.pattern,
-                action: r.action,
-                replacement: r.replacement,
-                enabled: r.enabled,
+            .map(|(row, legacy)| RewriteRuleView {
+                id: row.id,
+                pattern: legacy.pattern,
+                action: legacy.action,
+                replacement: legacy.replacement,
+                enabled: row.enabled,
             })
             .collect())
     }
@@ -6609,6 +6787,7 @@ mod control_plane_impl {
     pub fn add_rewrite_rule(
         state: &mut ControlPlaneState,
         shared_dir: &str,
+        ipc_endpoint: &str,
         pattern: String,
         action: String,
         replacement: Option<String>,
@@ -6641,7 +6820,7 @@ mod control_plane_impl {
         }
         state.next_rule_seq = state.next_rule_seq.saturating_add(1);
         let id = format!("rw-{}-{}", now_ms(), state.next_rule_seq);
-        let stored = StoredRewriteRule {
+        let legacy = StoredRewriteRule {
             id: id.clone(),
             pattern: pat,
             action: act,
@@ -6651,24 +6830,38 @@ mod control_plane_impl {
             enabled: true,
         };
         if let Some(store) = &state.storage {
+            crate::http_rules::ensure_room(store)?;
+            let (spec_json, legacy_json) =
+                crate::http_rules::legacy_convert(&legacy).ok_or_else(|| {
+                    AetherError::new(ErrorCode::InternalError, "rewrite rule conversion", false)
+                })?;
             store
-                .insert_rewrite_rule(&stored)
+                .upsert_http_rule(&aether_storage::StoredHttpRule {
+                    id: id.clone(),
+                    position: crate::http_rules::next_position(store)?,
+                    enabled: true,
+                    spec_json,
+                    legacy_json: Some(legacy_json),
+                    created_at_ms: now_ms(),
+                })
                 .map_err(map_storage_err)?;
         }
         write_inbound_conf(state, shared_dir)?;
+        recompile_for(state, shared_dir, ipc_endpoint)?;
         Ok(id)
     }
 
     pub fn delete_rewrite_rule(
-        state: &ControlPlaneState,
+        state: &mut ControlPlaneState,
         shared_dir: &str,
+        ipc_endpoint: &str,
         rule_id: &str,
     ) -> Result<(), AetherError> {
         if let Some(store) = &state.storage {
-            let deleted = store
-                .delete_rewrite_rule(rule_id)
-                .map_err(map_storage_err)?;
-            if !deleted {
+            let is_legacy = crate::http_rules::legacy_rows(store)?
+                .iter()
+                .any(|(row, _)| row.id == rule_id);
+            if !is_legacy || !store.delete_http_rule(rule_id).map_err(map_storage_err)? {
                 return Err(AetherError::new(
                     ErrorCode::InvalidArgument,
                     format!("rewrite rule '{rule_id}' not found"),
@@ -6677,6 +6870,7 @@ mod control_plane_impl {
             }
         }
         write_inbound_conf(state, shared_dir)?;
+        recompile_for(state, shared_dir, ipc_endpoint)?;
         Ok(())
     }
 
@@ -6725,6 +6919,185 @@ mod control_plane_impl {
             action: "PASSTHROUGH".to_string(),
             output: "No rewrite rule matched".to_string(),
         })
+    }
+
+    // -----------------------------------------------------------------------
+    // HTTP rules and MITM settings (M4.15 T7)
+    // -----------------------------------------------------------------------
+
+    /// Recompiles the active profile after an HTTP rule / MITM change.
+    fn recompile_for(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+    ) -> Result<(), AetherError> {
+        if let Some(pid) = state
+            .active_profile_id
+            .clone()
+            .or_else(|| state.active_config_id.clone())
+        {
+            state.version_reason = Some(crate::guard::VersionReason::Rules);
+            let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        }
+        Ok(())
+    }
+
+    /// Moves rows left in the M4.5 table into `http_rules` (idempotent).
+    pub fn migrate_legacy_rewrite(state: &mut ControlPlaneState) -> Result<usize, AetherError> {
+        match state.storage.as_mut() {
+            Some(store) => crate::http_rules::migrate_legacy(store, now_ms()),
+            None => Ok(0),
+        }
+    }
+
+    fn require_store(state: &ControlPlaneState) -> Result<&aether_storage::Storage, AetherError> {
+        state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::InternalError, "storage not available", false)
+        })
+    }
+
+    pub fn get_mitm_settings(state: &ControlPlaneState) -> Result<MitmSettings, AetherError> {
+        match &state.storage {
+            Some(store) => crate::http_rules::load_mitm_settings(store),
+            None => Ok(MitmSettings::default()),
+        }
+    }
+
+    pub fn set_mitm_settings(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        settings: MitmSettings,
+    ) -> Result<MitmSettings, AetherError> {
+        let clean = crate::http_rules::normalize_mitm(settings)?;
+        crate::http_rules::store_mitm_settings(require_store(state)?, &clean)?;
+        recompile_for(state, shared_dir, ipc_endpoint)?;
+        Ok(clean)
+    }
+
+    pub fn list_http_rules(state: &ControlPlaneState) -> Result<Vec<HttpRuleView>, AetherError> {
+        match &state.storage {
+            Some(store) => crate::http_rules::load_rules(store),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn save_http_rule(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        rule: HttpRuleView,
+    ) -> Result<String, AetherError> {
+        let clean = crate::http_rules::validate(rule)?;
+        let spec_json = crate::http_rules::spec_json(&clean)?;
+        let id = if clean.id.is_empty() {
+            state.next_rule_seq = state.next_rule_seq.saturating_add(1);
+            format!("hr-{}-{}", now_ms(), state.next_rule_seq)
+        } else {
+            clean.id.clone()
+        };
+        let store = require_store(state)?;
+        let rows = store.list_http_rules().map_err(map_storage_err)?;
+        let row = match rows.into_iter().find(|r| r.id == id) {
+            Some(old) => {
+                // Editing a migrated rule makes it a user rule; switching it
+                // on or off does not.
+                let legacy_json = if old.spec_json == spec_json {
+                    old.legacy_json
+                } else {
+                    None
+                };
+                aether_storage::StoredHttpRule {
+                    enabled: clean.enabled,
+                    spec_json,
+                    legacy_json,
+                    ..old
+                }
+            }
+            None if clean.id.is_empty() => {
+                crate::http_rules::ensure_room(store)?;
+                aether_storage::StoredHttpRule {
+                    id: id.clone(),
+                    position: crate::http_rules::next_position(store)?,
+                    enabled: clean.enabled,
+                    spec_json,
+                    legacy_json: None,
+                    created_at_ms: now_ms(),
+                }
+            }
+            None => {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("HTTP rule '{id}' not found"),
+                    false,
+                ));
+            }
+        };
+        store.upsert_http_rule(&row).map_err(map_storage_err)?;
+        write_inbound_conf(state, shared_dir)?;
+        recompile_for(state, shared_dir, ipc_endpoint)?;
+        Ok(id)
+    }
+
+    pub fn delete_http_rule(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        rule_id: &str,
+    ) -> Result<(), AetherError> {
+        if !require_store(state)?
+            .delete_http_rule(rule_id.trim())
+            .map_err(map_storage_err)?
+        {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("HTTP rule '{rule_id}' not found"),
+                false,
+            ));
+        }
+        write_inbound_conf(state, shared_dir)?;
+        recompile_for(state, shared_dir, ipc_endpoint)
+    }
+
+    pub fn move_http_rule(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        rule_id: &str,
+        to_index: u32,
+    ) -> Result<(), AetherError> {
+        let store = state.storage.as_mut().ok_or_else(|| {
+            AetherError::new(ErrorCode::InternalError, "storage not available", false)
+        })?;
+        let mut ids: Vec<String> = store
+            .list_http_rules()
+            .map_err(map_storage_err)?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let from = ids.iter().position(|i| i == rule_id).ok_or_else(|| {
+            AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("HTTP rule '{rule_id}' not found"),
+                false,
+            )
+        })?;
+        let id = ids.remove(from);
+        let to = usize::try_from(to_index)
+            .unwrap_or(usize::MAX)
+            .min(ids.len());
+        ids.insert(to, id);
+        store.reorder_http_rules(&ids).map_err(map_storage_err)?;
+        write_inbound_conf(state, shared_dir)?;
+        recompile_for(state, shared_dir, ipc_endpoint)
+    }
+
+    pub fn test_http_rules(
+        state: &ControlPlaneState,
+        input: &HttpTestInput,
+    ) -> Result<HttpTestResult, AetherError> {
+        let rules = list_http_rules(state)?;
+        crate::http_rules::test(&rules, input)
     }
 
     fn parse_module_metadata(raw: &str) -> (Option<String>, String) {
@@ -7569,6 +7942,8 @@ impl ControlPlaneFacade {
             ..Default::default()
         };
         control_plane_impl::hydrate_from_storage(&mut state, &shared_dir)?;
+        // M4.15 T7: M4.5 rewrite rules become HTTP rules (once; idempotent).
+        control_plane_impl::migrate_legacy_rewrite(&mut state)?;
         Ok(Self {
             data_dir,
             shared_dir,
@@ -8417,6 +8792,7 @@ impl ControlPlaneFacade {
         control_plane_impl::add_rewrite_rule(
             &mut guard,
             &self.shared_dir,
+            &self.ipc_endpoint,
             pattern,
             action,
             replacement,
@@ -8508,16 +8884,84 @@ impl ControlPlaneFacade {
         control_plane_impl::http_records(&self.ipc_endpoint, limit)
     }
 
+    // -----------------------------------------------------------------------
+    // MITM settings and HTTP rules (M4.15 T7, plan §2.7)
+    // -----------------------------------------------------------------------
+
+    /// The MITM switch, the user's host list and upstream skip-verify.
+    pub fn get_mitm_settings(&self) -> Result<MitmSettings, AetherError> {
+        let guard = self.lock_state()?;
+        control_plane_impl::get_mitm_settings(&guard)
+    }
+
+    /// Saves the MITM settings and recompiles. Host entries are cleaned
+    /// (lowercase, split on commas, duplicates dropped); a malformed one is
+    /// `InvalidArgument`. Returns what was saved.
+    pub fn set_mitm_settings(&self, settings: MitmSettings) -> Result<MitmSettings, AetherError> {
+        let mut guard = self.lock_state()?;
+        control_plane_impl::set_mitm_settings(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            settings,
+        )
+    }
+
+    /// The user's HTTP rules in the order they run, migrated M4.5 rewrite
+    /// rules included (`origin` = `旧改写规则`).
+    pub fn list_http_rules(&self) -> Result<Vec<HttpRuleView>, AetherError> {
+        let guard = self.lock_state()?;
+        control_plane_impl::list_http_rules(&guard)
+    }
+
+    /// Adds (empty `id`, appended at the end) or updates an HTTP rule, then
+    /// recompiles. Regexes that `regex-lite` cannot run (look-around,
+    /// back-references) are `InvalidArgument`. Returns the rule id.
+    pub fn save_http_rule(&self, rule: HttpRuleView) -> Result<String, AetherError> {
+        let mut guard = self.lock_state()?;
+        control_plane_impl::save_http_rule(&mut guard, &self.shared_dir, &self.ipc_endpoint, rule)
+    }
+
+    /// Deletes an HTTP rule and recompiles.
+    pub fn delete_http_rule(&self, rule_id: String) -> Result<(), AetherError> {
+        let mut guard = self.lock_state()?;
+        control_plane_impl::delete_http_rule(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &rule_id,
+        )
+    }
+
+    /// Moves an HTTP rule to `to_index` (0-based; past the end means last)
+    /// and recompiles. URL-class rules are first-match, so order matters.
+    pub fn move_http_rule(&self, rule_id: String, to_index: u32) -> Result<(), AetherError> {
+        let mut guard = self.lock_state()?;
+        control_plane_impl::move_http_rule(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &rule_id,
+            to_index,
+        )
+    }
+
+    /// Runs the HTTP rules on a sample request (and optional sample
+    /// response) the way the tunnel would, without any network traffic.
+    pub fn test_http_rules(&self, input: HttpTestInput) -> Result<HttpTestResult, AetherError> {
+        let guard = self.lock_state()?;
+        control_plane_impl::test_http_rules(&guard, &input)
+    }
+
     /// Deletes a URL / Header rewrite rule by ID.
     pub fn delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError> {
-        let guard = self.state.lock().map_err(|_| {
-            AetherError::new(
-                ErrorCode::InternalError,
-                "control-plane state lock poisoned",
-                false,
-            )
-        })?;
-        control_plane_impl::delete_rewrite_rule(&guard, &self.shared_dir, &rule_id)
+        let mut guard = self.lock_state()?;
+        control_plane_impl::delete_rewrite_rule(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &rule_id,
+        )
     }
 
     /// Tests a URL against configured rewrite rules without sending network traffic.
