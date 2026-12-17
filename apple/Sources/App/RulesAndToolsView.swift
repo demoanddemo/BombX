@@ -34,14 +34,14 @@ struct RulesAndToolsView: View {
         NavigationStack {
             List {
                 // 1. Live Domain Rule-Match Tester
-                Section("Rule Match Tester") {
+                Section("规则匹配测试") {
                     HStack {
-                        TextField("e.g. x.com or baidu.com", text: $testDomain)
+                        TextField("例如 x.com 或 baidu.com", text: $testDomain)
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
                             #endif
                             .autocorrectionDisabled()
-                        Button("Test") {
+                        Button("测试") {
                             vm.testDomainRule(domain: testDomain)
                         }
                         .buttonStyle(.borderedProminent)
@@ -73,7 +73,7 @@ struct RulesAndToolsView: View {
                 // 2. Rules List (User overrides + Subscription rules)
                 Section {
                     if vm.rules.isEmpty {
-                        Text("No explicit rules. Traffic follows current Routing Mode.")
+                        Text("没有自定义规则，流量按当前路由模式处理。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -88,7 +88,7 @@ struct RulesAndToolsView: View {
                                             .background(rule.isUserOverride ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12))
                                             .clipShape(Capsule())
                                         if rule.isUserOverride {
-                                            Text("USER")
+                                            Text("自定义")
                                                 .font(.caption2.bold())
                                                 .foregroundStyle(Color.accentColor)
                                         }
@@ -107,7 +107,7 @@ struct RulesAndToolsView: View {
                                     Button(role: .destructive) {
                                         vm.deleteUserRule(ruleId: rule.id)
                                     } label: {
-                                        Label("Delete", systemImage: "trash")
+                                        Label("删除", systemImage: "trash")
                                     }
                                 }
                             }
@@ -119,27 +119,27 @@ struct RulesAndToolsView: View {
                         Spacer()
                         Button("RULE-SET") { showRulesetSheet = true }
                             .font(.caption)
-                        Button("+ Rule") { showAddRuleSheet = true }
+                        Button("+ 规则") { showAddRuleSheet = true }
                             .font(.caption)
                     }
                 }
 
                 // 3. DNS Diagnostic Toolbox
-                Section("DNS Toolbox") {
+                Section("DNS 工具") {
                     HStack {
-                        TextField("Domain", text: $dnsDomain)
+                        TextField("域名", text: $dnsDomain)
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
                             #endif
                             .autocorrectionDisabled()
-                        Button("Lookup") {
+                        Button("查询") {
                             vm.runDnsLookup(domain: dnsDomain, server: dnsServer)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(vm.isBusy || dnsDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    Picker("DNS Server", selection: $dnsServer) {
+                    Picker("DNS 服务器", selection: $dnsServer) {
                         Text("AliDNS (223.5.5.5)").tag("223.5.5.5:53")
                         Text("Cloudflare (1.1.1.1)").tag("1.1.1.1:53")
                         Text("Google (8.8.8.8)").tag("8.8.8.8:53")
@@ -164,7 +164,7 @@ struct RulesAndToolsView: View {
                 // 4. Custom [Host] Mappings
                 Section {
                     if vm.hostMappings.isEmpty {
-                        Text("No custom [Host] mappings.")
+                        Text("没有自定义 [Host] 映射。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -178,14 +178,14 @@ struct RulesAndToolsView: View {
                                 Button(role: .destructive) {
                                     vm.deleteHostMapping(domain: item.domain)
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label("删除", systemImage: "trash")
                                 }
                             }
                         }
                     }
                 } header: {
                     HStack {
-                        Text("Custom [Host]")
+                        Text("自定义 [Host]")
                         Spacer()
                         Button("+ Host") { showAddHostSheet = true }
                             .font(.caption)
@@ -218,12 +218,12 @@ struct RulesAndToolsView: View {
                 // 5. Opt-In URL & Header Rewrite (ADR-0010)
                 Section {
                     HStack {
-                        TextField("Test URL (e.g. http://ads.example.com/ad)", text: $testRewriteUrl)
+                        TextField("测试网址（例如 http://ads.example.com/ad）", text: $testRewriteUrl)
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
                             #endif
                             .autocorrectionDisabled()
-                        Button("Test") {
+                        Button("测试") {
                             vm.testRewriteUrl(url: testRewriteUrl)
                         }
                         .buttonStyle(.bordered)
@@ -242,7 +242,7 @@ struct RulesAndToolsView: View {
                         }
                     }
                     if vm.rewriteRules.isEmpty {
-                        Text("No URL rewrite rules configured (default OFF).")
+                        Text("没有配置网址重写规则（默认关闭）。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -271,24 +271,24 @@ struct RulesAndToolsView: View {
                                 Button(role: .destructive) {
                                     vm.deleteRewriteRule(ruleId: rw.id)
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label("删除", systemImage: "trash")
                                 }
                             }
                         }
                     }
                 } header: {
                     HStack {
-                        Text("URL & Header Rewrite")
+                        Text("网址与请求头重写")
                         Spacer()
-                        Button("+ Rewrite") { showAddRewriteSheet = true }
+                        Button("+ 重写") { showAddRewriteSheet = true }
                             .font(.caption)
                     }
                 }
 
                 // 6. 7-Day Traffic History Bar Chart
-                Section("7-Day Traffic") {
+                Section("近 7 天流量") {
                     if vm.dailyTraffic.isEmpty {
-                        Text("Traffic statistics will populate as you use the tunnel.")
+                        Text("使用隧道后这里会显示流量统计。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -298,7 +298,7 @@ struct RulesAndToolsView: View {
                     }
                 }
             }
-            .navigationTitle("Rules & Tools")
+            .navigationTitle("规则与工具")
             .sheet(isPresented: $showAddRuleSheet) { addRuleSheet }
             .sheet(isPresented: $showRulesetSheet) { rulesetSheet }
             .sheet(isPresented: $showAddHostSheet) { addHostSheet }
@@ -309,34 +309,34 @@ struct RulesAndToolsView: View {
     private var addRewriteSheet: some View {
         NavigationStack {
             Form {
-                TextField("Wildcard URL Pattern (e.g. http://ads.example.com/*)", text: $newRewritePattern)
+                TextField("通配网址（例如 http://ads.example.com/*）", text: $newRewritePattern)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     .autocorrectionDisabled()
-                Picker("Action", selection: $newRewriteAction) {
+                Picker("动作", selection: $newRewriteAction) {
                     Text("reject-dict ({})").tag("reject-dict")
                     Text("reject-array ([])").tag("reject-array")
                     Text("reject-200").tag("reject-200")
                     Text("reject-img (1×1 gif)").tag("reject-img")
-                    Text("302 Redirect").tag("302")
-                    Text("307 Redirect").tag("307")
+                    Text("302 重定向").tag("302")
+                    Text("307 重定向").tag("307")
                     Text("header-replace").tag("header-replace")
                     Text("header-delete").tag("header-delete")
                 }
-                TextField("Target URL or Header (optional)", text: $newRewriteReplacement)
+                TextField("目标网址或请求头（可选）", text: $newRewriteReplacement)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     .autocorrectionDisabled()
             }
-            .navigationTitle("Add Rewrite Rule")
+            .navigationTitle("添加重写规则")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showAddRewriteSheet = false }
+                    Button("取消") { showAddRewriteSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button("保存") {
                         vm.addRewriteRule(
                             pattern: newRewritePattern,
                             action: newRewriteAction,
@@ -355,30 +355,30 @@ struct RulesAndToolsView: View {
     private var addRuleSheet: some View {
         NavigationStack {
             Form {
-                Picker("Match Type", selection: $newRuleKind) {
+                Picker("匹配类型", selection: $newRuleKind) {
                     Text("DOMAIN-SUFFIX").tag(RuleMatchKind.domainSuffix)
                     Text("DOMAIN").tag(RuleMatchKind.domainExact)
                     Text("DOMAIN-KEYWORD").tag(RuleMatchKind.domainKeyword)
                     Text("IP-CIDR").tag(RuleMatchKind.ipCidr)
                 }
-                TextField("Pattern (e.g. google.com)", text: $newRulePattern)
+                TextField("匹配内容（例如 google.com）", text: $newRulePattern)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     .autocorrectionDisabled()
-                Picker("Action", selection: $newRuleActionIdx) {
+                Picker("动作", selection: $newRuleActionIdx) {
                     Text("Proxy (\(vm.defaultGroupId))").tag(0)
                     Text("DIRECT").tag(1)
                     Text("REJECT").tag(2)
                 }
             }
-            .navigationTitle("Add User Rule")
+            .navigationTitle("添加自定义规则")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showAddRuleSheet = false }
+                    Button("取消") { showAddRuleSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button("保存") {
                         let action: RuleAction = switch newRuleActionIdx {
                         case 1: .direct
                         case 2: .reject
@@ -397,7 +397,7 @@ struct RulesAndToolsView: View {
     private var rulesetSheet: some View {
         NavigationStack {
             Form {
-                TextField("Rule-Set Name (e.g. Social)", text: $rulesetName)
+                TextField("规则集名称（例如 Social）", text: $rulesetName)
                 TextField("https://example.com/ruleset.yaml", text: $rulesetUrl)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -405,13 +405,13 @@ struct RulesAndToolsView: View {
                     #endif
                     .autocorrectionDisabled()
             }
-            .navigationTitle("Fetch Remote RULE-SET")
+            .navigationTitle("下载远程 RULE-SET")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showRulesetSheet = false }
+                    Button("取消") { showRulesetSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Fetch") {
+                    Button("下载") {
                         vm.fetchRemoteRuleset(url: rulesetUrl, name: rulesetName)
                         rulesetName = ""
                         rulesetUrl = ""
@@ -429,24 +429,24 @@ struct RulesAndToolsView: View {
     private var addHostSheet: some View {
         NavigationStack {
             Form {
-                TextField("Domain (e.g. nas.local)", text: $newHostDomain)
+                TextField("域名（例如 nas.local）", text: $newHostDomain)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     .autocorrectionDisabled()
-                TextField("IP Address (e.g. 192.168.1.10)", text: $newHostIp)
+                TextField("IP 地址（例如 192.168.1.10）", text: $newHostIp)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     .autocorrectionDisabled()
             }
-            .navigationTitle("Add [Host] Mapping")
+            .navigationTitle("添加 [Host] 映射")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showAddHostSheet = false }
+                    Button("取消") { showAddHostSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button("保存") {
                         vm.setHostMapping(domain: newHostDomain, ip: newHostIp)
                         newHostDomain = ""
                         newHostIp = ""

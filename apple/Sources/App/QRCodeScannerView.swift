@@ -43,11 +43,11 @@ struct QRCodeScannerView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .navigationTitle("Scan QR Code")
+            .navigationTitle("扫描二维码")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("取消") { dismiss() }
                 }
             }
         }
@@ -154,9 +154,9 @@ struct QRCodeScannerView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Text("QR scanning is available on iOS devices.")
+            Text("扫码只能在 iPhone / iPad 上使用。")
                 .foregroundStyle(.secondary)
-            Button("Close") { dismiss() }
+            Button("关闭") { dismiss() }
         }
         .padding()
     }

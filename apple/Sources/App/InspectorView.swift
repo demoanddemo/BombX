@@ -44,7 +44,7 @@ struct InspectorView: View {
                 .buttonStyle(.plain)
             }
             .searchable(text: $searchText, prompt: "Filter host or rule")
-            .navigationTitle("Inspector")
+            .navigationTitle("连接检查")
             .refreshable { vm.refreshConnectionsFromDecisionLog() }
             .onAppear { vm.refreshConnectionsFromDecisionLog() }
             .sheet(item: $selectedConnection) { conn in
@@ -75,7 +75,7 @@ private struct ConnectionRuleSheet: View {
             Form {
                 ConnectionTraceSections(vm: vm, connId: conn.connId)
 
-                Section("Connection Timing Breakdown") {
+                Section("连接耗时分解") {
                     LabeledContent("Host", value: conn.host)
                     LabeledContent("Destination IP", value: conn.dstIp ?? "—")
                     LabeledContent("DNS Latency", value: "\(conn.dnsMs) ms")
@@ -84,15 +84,15 @@ private struct ConnectionRuleSheet: View {
                     LabeledContent("Chain", value: conn.outboundChain.joined(separator: " → "))
                 }
 
-                Section("One-Click Override Rule") {
-                    Picker("Match", selection: $matchKind) {
-                        Text("Domain Exact").tag(RuleMatchKind.domainExact)
-                        Text("Domain Suffix").tag(RuleMatchKind.domainSuffix)
-                        Text("Domain Keyword").tag(RuleMatchKind.domainKeyword)
+                Section("一键添加覆盖规则") {
+                    Picker("匹配方式", selection: $matchKind) {
+                        Text("完整域名").tag(RuleMatchKind.domainExact)
+                        Text("域名后缀").tag(RuleMatchKind.domainSuffix)
+                        Text("域名关键词").tag(RuleMatchKind.domainKeyword)
                         Text("IP CIDR").tag(RuleMatchKind.ipCidr)
                     }
 
-                    Picker("Action", selection: $actionChoice) {
+                    Picker("动作", selection: $actionChoice) {
                         Text("DIRECT").tag("DIRECT")
                         Text("REJECT").tag("REJECT")
                         Text("REJECT-DROP").tag("REJECT-DROP")
@@ -101,7 +101,7 @@ private struct ConnectionRuleSheet: View {
                         }
                     }
 
-                    Button("Apply Rule & Hot Reload") {
+                    Button("应用规则并立即生效") {
                         let action: RuleAction
                         if actionChoice == "DIRECT" {
                             action = .direct

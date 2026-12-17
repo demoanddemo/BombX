@@ -12,9 +12,9 @@ struct DetourAndDiagnosticsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Chained Proxy (Detour)") {
+                Section("链式代理（前置节点）") {
                     if vm.nodes.isEmpty {
-                        Text("Import a configuration first to configure detour chains.")
+                        Text("先导入配置，才能设置链式代理。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -28,7 +28,7 @@ struct DetourAndDiagnosticsView: View {
                                 }
                                 Spacer()
                                 Menu(node.detourNodeId ?? "Direct") {
-                                    Button("None (Direct)") {
+                                    Button("无（直连）") {
                                         vm.setDetour(nodeId: node.id, detourNodeId: nil)
                                     }
                                     ForEach(vm.nodes.filter { $0.id != node.id }, id: \.id) { upstream in
@@ -61,7 +61,7 @@ struct DetourAndDiagnosticsView: View {
                         : "所有 IP 流量进入隧道，按规则分流。下次连接生效。")
                 }
 
-                Section("Local HTTP / SOCKS5 Proxy (LAN Share)") {
+                Section("本地 HTTP / SOCKS5 代理（局域网共享）") {
                     Toggle(
                         "Enable Mixed Proxy (HTTP + SOCKS5)",
                         isOn: Binding(
@@ -90,22 +90,22 @@ struct DetourAndDiagnosticsView: View {
                             )
                         )
                         HStack {
-                            Text("Listen Port")
+                            Text("监听端口")
                             Spacer()
                             Text("\(vm.localProxyConfig.allowLan ? "0.0.0.0" : "127.0.0.1"):\(vm.localProxyConfig.port)")
                                 .font(.footnote.monospaced())
                                 .foregroundStyle(.secondary)
                         }
-                        Text("Takes effect next time you connect the VPN tunnel.")
+                        Text("下次连接 VPN 时生效。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                Section("E2EE Encrypted Backup & Sync") {
+                Section("端到端加密备份与同步") {
                     SecureField("Sync Passphrase (min 4 chars)", text: $syncPassphrase)
                     HStack(spacing: 12) {
-                        Button("Export & Copy") {
+                        Button("导出并复制") {
                             if let blob = vm.exportEncryptedBackup(passphrase: syncPassphrase) {
                                 syncPayload = blob
                                 #if os(iOS)
@@ -117,14 +117,14 @@ struct DetourAndDiagnosticsView: View {
                         .controlSize(.small)
                         .disabled(syncPassphrase.count < 4)
 
-                        Button("Restore") {
+                        Button("恢复") {
                             vm.importEncryptedBackup(passphrase: syncPassphrase, payload: syncPayload)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(syncPassphrase.count < 4 || syncPayload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    TextField("Encrypted backup payload (paste here to restore)", text: $syncPayload)
+                    TextField("加密备份内容（粘贴到这里以恢复）", text: $syncPayload)
                         .font(.system(.caption2, design: .monospaced))
                     if let msg = vm.backupMessage {
                         Text(msg)
@@ -133,8 +133,8 @@ struct DetourAndDiagnosticsView: View {
                     }
                 }
 
-                Section("Redacted Diagnostics") {
-                    Button("Generate Redacted Diagnostics") {
+                Section("脱敏诊断信息") {
+                    Button("生成脱敏诊断信息") {
                         vm.exportDiagnostics()
                     }
                     if let diag = vm.diagnosticsText {
@@ -144,7 +144,7 @@ struct DetourAndDiagnosticsView: View {
                     }
                 }
             }
-            .navigationTitle("Routing & Diagnostics")
+            .navigationTitle("路由与诊断")
         }
     }
 }
