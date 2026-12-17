@@ -20,7 +20,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
-| 2026-12-18 | M4.15 T4 Apple builds (local Mac mini, at `e23db5c`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS. Not installed on the iPhone (owner: install after all tasks) |
+| 2026-12-18 | M4.15 T4 Apple builds (local Mac mini, at `e23db5c`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS. Owner then said to install: signed Debug build installed on the iPhone 13 Pro Max via `devicectl` and launched (BombX process running); VPN connect not tried from the Mac (needs a tap on the phone) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `e23db5c`) | 0 | `RESULT: PASS` after pulling M4.15 T4 |
 | 2026-12-18 | M4.15 T4 acceptance (local Mac mini, at `e23db5c`): `cargo test -p aether-engine --test mitm_loopback`; `--lib mitm`; `cargo test -p aether-engine`; `cargo test -p aether-facade` | 0 / 0 / 0 / 0 | `mitm_loopback` 6/6; lib `mitm` 10/10; engine all 162 passed, 8 ignored (interop, as before); facade all 121 passed |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T4; also `cargo test -p aether-engine --test mitm_loopback` 6/6, `--lib mitm` 10/10, facade clippy for default / data-plane only / both roles, `check_feature_isolation.sh` |
@@ -129,6 +129,7 @@ Owner verification list (nothing below can be done by the agent):
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-18 — Local Mac mini: M4.15 T4 (`e23db5c`) checked — `mitm_loopback` 6/6, lib `mitm` 10/10, engine / facade tests, baseline PASS, XCFrameworks, signed iOS + macOS builds; owner said to install: Debug build installed on the iPhone 13 Pro Max and launched. M4.15 `[H]` items wait until all tasks are done.
 - 2026-12-18 — Cloud task: M4.15 T4 (data-plane MITM: host list, ClientHello reader, leaf issuer + cache, `MitmOutbound` session in TUN and local inbound, pinning bypass, memory pressure, Keychain CA load in the data-plane facade; `mitm_loopback` 6/6). No new facade API. `baseline.sh` PASS.
 - 2026-12-18 — Cloud task: M4.15 T3 (MITM CA generate / p12 import / profile / trust test, Keychain store, `ErrorCode::Unsupported`, keychain access group entitlements). Facade additions: `generate_mitm_ca`, `import_mitm_ca_p12`, `mitm_ca_info`, `mitm_ca_profile`, `mitm_trust_test_certificate`, `delete_mitm_ca`, types `MitmCaInfo` / `MitmCaSource` / `MitmTrustTest`, `ErrorCode::Unsupported`. `baseline.sh` PASS.
 - 2026-12-18 — Cloud task: M4.15 T2 (`runtime.bin` schema 5 + v3 / v4 compat, IR → runtime HTTP section, generation publish with `scripts/` / `http/`, data-plane hash check). `baseline.sh` PASS.
