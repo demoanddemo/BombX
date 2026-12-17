@@ -17,6 +17,7 @@ struct HomeDashboardView: View {
     @AppStorage("haptic_feedback_enabled")
     private var hapticEnabled: Bool = true
 
+    @State private var showOnboarding = false
     @State private var showQRScanner = false
     @State private var showAddNode = false
     @State private var sortNodesByRtt = false
@@ -270,13 +271,20 @@ struct HomeDashboardView: View {
                             Text("点击右上角 + 添加订阅链接或手动节点，或扫描二维码快速导入（支持 URI 列表、Clash YAML、sing-box JSON、SIP008、Shadowrocket .conf）。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                            Button {
+                                showOnboarding = true
+                            } label: {
+                                Label("三步上手", systemImage: "sparkles")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
                             HStack(spacing: 10) {
                                 Button {
                                     showAddNode = true
                                 } label: {
                                     Label("添加节点 / 订阅", systemImage: "plus.circle.fill")
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.bordered)
 
                                 #if os(iOS)
                                 Button {
@@ -483,7 +491,15 @@ struct HomeDashboardView: View {
                     vm.handleScannedPayload(payload)
                 }
             }
+            .sheet(isPresented: $showOnboarding) {
+                OnboardingView(vm: vm)
+            }
             .onAppear {
+                if vm.nodes.isEmpty && vm.subscriptions.isEmpty
+                    && !UserDefaults.standard.bool(forKey: "onboarding_done")
+                {
+                    showOnboarding = true
+                }
                 if expandedSubIds.isEmpty, let activeId = vm.activeProfileId {
                     expandedSubIds.insert(activeId)
                 }
