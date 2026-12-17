@@ -25,3 +25,8 @@ flutter_app/pubspec.lock
 .env.*
 *.p12
 *.mobileprovision
+
+# XcodeGen / UniFFI output (generated, never commit)
+apple/AetherProxy.xcodeproj/
+apple/Generated/
+apple/Info-*.plist
