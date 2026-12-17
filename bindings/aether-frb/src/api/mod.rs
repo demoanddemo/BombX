@@ -8,7 +8,7 @@ use aether_facade::{
     ModuleAuditReport, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
     RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
     SpeedtestResult, SubscriptionImportOptions, SubscriptionView, TailscaleStatusView,
-    TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
+    TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -198,6 +198,14 @@ impl FrbControlPlane {
 
     pub fn get_geo_data_status(&self) -> Result<GeoDataStatus, AetherError> {
         self.inner.get_geo_data_status()
+    }
+
+    pub fn set_takeover_mode(&self, mode: TakeoverMode) -> Result<(), AetherError> {
+        self.inner.set_takeover_mode(mode)
+    }
+
+    pub fn get_takeover_mode(&self) -> Result<TakeoverMode, AetherError> {
+        self.inner.get_takeover_mode()
     }
 
     pub fn get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError> {

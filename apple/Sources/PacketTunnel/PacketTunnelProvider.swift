@@ -31,6 +31,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let isCellular = defaultPath?.isExpensive ?? false
         let mtu: NSNumber = customMtu >= 1280 ? NSNumber(value: customMtu) : (isCellular ? 1400 : 1500)
 
+        // Takeover mode published by the app (M4.9): TUN takes the default
+        // route; system proxy only publishes an HTTP / HTTPS proxy to the local
+        // inbound, which the OS removes again when the tunnel stops.
+        let takeover: TakeoverConfig = {
+            guard let container = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: AetherSharedConstants.appGroupIdentifier
+            ) else { return TakeoverConfig(mode: .tun, proxyPort: 7890) }
+            return readTakeoverConfig(sharedDir: container.appendingPathComponent("shared", isDirectory: true).path)
+        }()
+        let systemProxyMode = takeover.mode == .systemProxy
+        logger.info("BombX takeover mode: \(systemProxyMode ? "system proxy" : "tun", privacy: .public)")
+
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "172.19.0.2")
         settings.mtu = mtu
         let ipv4 = NEIPv4Settings(addresses: ["172.19.0.1"], subnetMasks: ["255.255.255.252"])
@@ -66,15 +78,36 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if !excludedRoutes.isEmpty {
             ipv4.excludedRoutes = excludedRoutes
         }
-        settings.ipv4Settings = ipv4
-        if sharedDefaults?.bool(forKey: "tunnel_ipv6_enabled") == true {
-            let ipv6 = NEIPv6Settings(addresses: ["fd00::1"], networkPrefixLengths: [120])
-            ipv6.includedRoutes = [NEIPv6Route.default()]
-            settings.ipv6Settings = ipv6
+        if systemProxyMode {
+            // No routes: IP traffic stays on the physical interface; only apps
+            // that honour the system proxy go through BombX.
+            ipv4.includedRoutes = []
+            ipv4.excludedRoutes = []
+            settings.ipv4Settings = ipv4
+            let proxy = NEProxySettings()
+            let server = NEProxyServer(address: "127.0.0.1", port: Int(takeover.proxyPort))
+            proxy.httpEnabled = true
+            proxy.httpServer = server
+            proxy.httpsEnabled = true
+            proxy.httpsServer = server
+            proxy.excludeSimpleHostnames = true
+            proxy.exceptionList = [
+                "localhost", "*.local", "127.0.0.1", "::1",
+                "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+            ]
+            proxy.matchDomains = [""]
+            settings.proxySettings = proxy
+        } else {
+            settings.ipv4Settings = ipv4
+            if sharedDefaults?.bool(forKey: "tunnel_ipv6_enabled") == true {
+                let ipv6 = NEIPv6Settings(addresses: ["fd00::1"], networkPrefixLengths: [120])
+                ipv6.includedRoutes = [NEIPv6Route.default()]
+                settings.ipv6Settings = ipv6
+            }
+            let dns = NEDNSSettings(servers: ["172.19.0.2"])
+            dns.matchDomains = [""]
+            settings.dnsSettings = dns
         }
-        let dns = NEDNSSettings(servers: ["172.19.0.2"])
-        dns.matchDomains = [""]
-        settings.dnsSettings = dns
 
         setTunnelNetworkSettings(settings) { [weak self] error in
             guard let self else { return }
@@ -117,7 +150,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     tunFd: self.rustFd,
                     sharedDir: sharedDir,
                     ipcEndpoint: ipcEndpoint,
-                    isMobileConstrained: true
+                    isMobileConstrained: Self.isMobileConstrained
                 )
                 self.facade = dp
 
@@ -149,6 +182,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
     }
+
+    #if os(macOS)
+    private static let isMobileConstrained = false
+    #else
+    private static let isMobileConstrained = true
+    #endif
 
     private func startPacketFlowBridge() {
         // 1. iOS NEPacketTunnelFlow -> socketpair -> Rust

@@ -723,6 +723,63 @@ pub fn hello_facade() -> String {
     format!("aether-facade v{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// How the tunnel takes over traffic (M4.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TakeoverMode {
+    /// Packet tunnel with the default route (all IP traffic enters the TUN).
+    Tun,
+    /// No default route; the tunnel publishes a system HTTP / HTTPS proxy
+    /// pointing at the local mixed inbound on 127.0.0.1 (removed by the OS
+    /// when the tunnel stops).
+    SystemProxy,
+}
+
+/// What the tunnel needs before it applies its network settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeoverConfig {
+    pub mode: TakeoverMode,
+    /// Port of the local mixed inbound (meaningful in `SystemProxy` mode).
+    pub proxy_port: u16,
+}
+
+/// File in `shared/state/` holding the takeover mode for the tunnel.
+pub const TAKEOVER_CONF_FILE: &str = "takeover.conf";
+
+/// Reads `shared/state/takeover.conf`; a missing or unreadable file means
+/// `Tun` (the behaviour before M4.9). Safe to call from the tunnel before the
+/// data plane starts.
+pub fn read_takeover_config(shared_dir: String) -> TakeoverConfig {
+    let raw = std::fs::read_to_string(
+        std::path::Path::new(&shared_dir)
+            .join("state")
+            .join(TAKEOVER_CONF_FILE),
+    )
+    .unwrap_or_default();
+    parse_takeover_conf(&raw)
+}
+
+fn parse_takeover_conf(raw: &str) -> TakeoverConfig {
+    let mut cfg = TakeoverConfig {
+        mode: TakeoverMode::Tun,
+        proxy_port: 7890,
+    };
+    for line in raw.lines() {
+        match line.trim().split_once('=') {
+            Some(("mode", "system_proxy")) => cfg.mode = TakeoverMode::SystemProxy,
+            Some(("mode", _)) => cfg.mode = TakeoverMode::Tun,
+            Some(("proxy_port", v)) => {
+                if let Ok(p) = v.trim().parse::<u16>()
+                    && p >= 1024
+                {
+                    cfg.proxy_port = p;
+                }
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
 // ---------------------------------------------------------------------------
 // Control Plane Facade (Main App: SwiftUI / Flutter)
 // ---------------------------------------------------------------------------
@@ -4260,7 +4317,73 @@ mod control_plane_impl {
             let _ = std::fs::remove_file(&dst);
         }
         std::fs::rename(&tmp, &dst).map_err(map_io_err)?;
+        write_takeover_conf(state, shared_dir)
+    }
+
+    pub fn get_takeover_mode(
+        state: &ControlPlaneState,
+    ) -> Result<crate::TakeoverMode, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(crate::TakeoverMode::Tun);
+        };
+        Ok(
+            match store
+                .get_setting("takeover_mode")
+                .map_err(map_storage_err)?
+                .as_deref()
+            {
+                Some("system_proxy") => crate::TakeoverMode::SystemProxy,
+                _ => crate::TakeoverMode::Tun,
+            },
+        )
+    }
+
+    /// Publishes `shared/state/takeover.conf` (write-temp + rename).
+    fn write_takeover_conf(state: &ControlPlaneState, shared_dir: &str) -> Result<(), AetherError> {
+        let mode = get_takeover_mode(state)?;
+        let port = get_local_proxy_config(state)?.port;
+        let conf = format!(
+            "mode={}\nproxy_port={port}\n",
+            match mode {
+                crate::TakeoverMode::Tun => "tun",
+                crate::TakeoverMode::SystemProxy => "system_proxy",
+            }
+        );
+        let state_dir = Path::new(shared_dir).join("state");
+        std::fs::create_dir_all(&state_dir).map_err(map_io_err)?;
+        let tmp = state_dir.join("takeover.conf.tmp");
+        let dst = state_dir.join(crate::TAKEOVER_CONF_FILE);
+        write_and_sync(&tmp, conf.as_bytes())?;
+        std::fs::rename(&tmp, &dst).map_err(map_io_err)?;
         Ok(())
+    }
+
+    /// Switches between TUN and system-proxy takeover. System proxy turns the
+    /// local inbound on (keeping its port and LAN setting); it takes effect
+    /// the next time the tunnel connects.
+    pub fn set_takeover_mode(
+        state: &ControlPlaneState,
+        shared_dir: &str,
+        mode: crate::TakeoverMode,
+    ) -> Result<(), AetherError> {
+        if let Some(store) = &state.storage {
+            store
+                .set_setting(
+                    "takeover_mode",
+                    match mode {
+                        crate::TakeoverMode::Tun => "tun",
+                        crate::TakeoverMode::SystemProxy => "system_proxy",
+                    },
+                )
+                .map_err(map_storage_err)?;
+        }
+        let mut proxy = get_local_proxy_config(state)?;
+        if mode == crate::TakeoverMode::SystemProxy && !proxy.enabled {
+            proxy.enabled = true;
+            set_local_proxy_config(state, shared_dir, &proxy)?;
+        }
+        // Also refreshes takeover.conf.
+        write_inbound_conf(state, shared_dir)
     }
 
     pub fn set_local_proxy_config(
@@ -4268,6 +4391,13 @@ mod control_plane_impl {
         shared_dir: &str,
         config: &LocalProxyConfig,
     ) -> Result<(), AetherError> {
+        if !config.enabled && get_takeover_mode(state)? == crate::TakeoverMode::SystemProxy {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "system proxy mode uses the local proxy; switch the takeover mode to TUN before turning it off",
+                false,
+            ));
+        }
         if config.port < 1024 {
             return Err(AetherError::new(
                 ErrorCode::InvalidArgument,
@@ -5803,6 +5933,31 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::set_local_proxy_config(&guard, &self.shared_dir, &config)
+    }
+
+    /// Chooses how the tunnel takes over traffic: TUN (default route) or a
+    /// system HTTP / HTTPS proxy to the local inbound. Applies on next connect.
+    pub fn set_takeover_mode(&self, mode: TakeoverMode) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_takeover_mode(&guard, &self.shared_dir, mode)
+    }
+
+    /// Current takeover mode.
+    pub fn get_takeover_mode(&self) -> Result<TakeoverMode, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_takeover_mode(&guard)
     }
 
     /// Lists all persisted URL / Header rewrite rules.

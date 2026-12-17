@@ -42,6 +42,25 @@ struct DetourAndDiagnosticsView: View {
                     }
                 }
 
+                Section {
+                    Picker(
+                        "接管方式",
+                        selection: Binding(
+                            get: { vm.takeoverMode },
+                            set: { vm.setTakeoverMode($0) }
+                        )
+                    ) {
+                        Text("TUN（接管全部流量）").tag(TakeoverMode.tun)
+                        Text("系统代理（HTTP / HTTPS）").tag(TakeoverMode.systemProxy)
+                    }
+                } header: {
+                    Text("接管方式")
+                } footer: {
+                    Text(vm.takeoverMode == .systemProxy
+                        ? "连接后系统 HTTP / HTTPS 代理指向 127.0.0.1:\(vm.localProxyConfig.port)，不接管其他流量；断开后系统自动撤销。下次连接生效。"
+                        : "所有 IP 流量进入隧道，按规则分流。下次连接生效。")
+                }
+
                 Section("Local HTTP / SOCKS5 Proxy (LAN Share)") {
                     Toggle(
                         "Enable Mixed Proxy (HTTP + SOCKS5)",

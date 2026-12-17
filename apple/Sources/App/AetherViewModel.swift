@@ -32,6 +32,7 @@ final class AetherViewModel: ObservableObject {
     @Published var dnsLookupResult: DnsLookupResult? = nil
     @Published var dailyTraffic: [DailyTrafficView] = []
     @Published var localProxyConfig: LocalProxyConfig = LocalProxyConfig(enabled: false, port: 7890, allowLan: false)
+    @Published var takeoverMode: TakeoverMode = .tun
     @Published var geoDataStatus: GeoDataStatus? = nil
     @Published var isRefreshingGeoData: Bool = false
     @Published var rewriteRules: [RewriteRuleView] = []
@@ -134,6 +135,7 @@ final class AetherViewModel: ObservableObject {
             self.hostMappings = try facade.listHostMappings()
             self.dailyTraffic = try facade.getDailyTraffic(days: 7)
             self.localProxyConfig = try facade.getLocalProxyConfig()
+            self.takeoverMode = try facade.getTakeoverMode()
             self.rewriteRules = try facade.listRewriteRules()
             self.configFiles = try facade.listConfigFiles()
             self.modules = try facade.listModules()
@@ -599,6 +601,20 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
+    /// TUN or system proxy (M4.9). Takes effect on the next connect; the
+    /// facade turns the local inbound on for system proxy.
+    func setTakeoverMode(_ mode: TakeoverMode) {
+        guard let facade else { return }
+        do {
+            try facade.setTakeoverMode(mode: mode)
+            self.takeoverMode = mode
+            self.localProxyConfig = try facade.getLocalProxyConfig()
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
     func updateLocalProxyConfig(enabled: Bool, port: UInt16, allowLan: Bool) {
         guard let facade else { return }
         let cfg = LocalProxyConfig(enabled: enabled, port: port, allowLan: allowLan)
@@ -895,11 +911,13 @@ final class AetherViewModel: ObservableObject {
                     r.interfaceTypeMatch = .wiFi
                     rules.append(r)
                 }
+                #if os(iOS)
                 if cellular {
                     let r = NEOnDemandRuleConnect()
                     r.interfaceTypeMatch = .cellular
                     rules.append(r)
                 }
+                #endif
             }
             mgr.onDemandRules = rules
             mgr.isOnDemandEnabled = enabled && !rules.isEmpty

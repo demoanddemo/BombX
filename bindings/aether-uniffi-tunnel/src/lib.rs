@@ -84,6 +84,46 @@ impl From<MemoryPressureLevel> for aether_facade::MemoryPressureLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TakeoverMode {
+    Tun,
+    SystemProxy,
+}
+
+impl From<aether_facade::TakeoverMode> for TakeoverMode {
+    fn from(v: aether_facade::TakeoverMode) -> Self {
+        match v {
+            aether_facade::TakeoverMode::Tun => Self::Tun,
+            aether_facade::TakeoverMode::SystemProxy => Self::SystemProxy,
+        }
+    }
+}
+
+impl From<TakeoverMode> for aether_facade::TakeoverMode {
+    fn from(v: TakeoverMode) -> Self {
+        match v {
+            TakeoverMode::Tun => Self::Tun,
+            TakeoverMode::SystemProxy => Self::SystemProxy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TakeoverConfig {
+    pub mode: TakeoverMode,
+    pub proxy_port: u16,
+}
+
+/// Takeover mode and local proxy port the app published for this tunnel (M4.9).
+#[uniffi::export]
+pub fn read_takeover_config(shared_dir: String) -> TakeoverConfig {
+    let c = aether_facade::read_takeover_config(shared_dir);
+    TakeoverConfig {
+        mode: c.mode.into(),
+        proxy_port: c.proxy_port,
+    }
+}
+
 #[uniffi::export]
 pub fn hello_facade() -> String {
     aether_facade::hello_facade()

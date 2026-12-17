@@ -6,6 +6,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 ## Free functions
 
 - `hello_facade() -> String`
+- `read_takeover_config(shared_dir: String) -> TakeoverConfig`
 
 ## `AetherError`
 
@@ -58,6 +59,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_geo_data_status(&self) -> Result<GeoDataStatus, AetherError>`
 - `get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError>`
 - `set_local_proxy_config(&self, config: LocalProxyConfig) -> Result<(), AetherError>`
+- `set_takeover_mode(&self, mode: TakeoverMode) -> Result<(), AetherError>`
+- `get_takeover_mode(&self) -> Result<TakeoverMode, AetherError>`
 - `list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError>`
 - `add_rewrite_rule(&self, pattern: String, action: String, replacement: Option<String>) -> Result<String, AetherError>`
 - `delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError>`
@@ -172,5 +175,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `AiDiagnosisReport` | `used_llm: bool`, `summary: String`, `root_cause: String`, `suggested_steps: Vec<String>`, `suggested_rule: Option<String>`, `redacted_context_preview: String` |
 | struct | `TailscalePeerView` | `name: String`, `tailscale_ip: String`, `subnets: Vec<String>`, `is_exit_node: bool`, `home_derp: u16` |
 | struct | `TailscaleStatusView` | `connected: bool`, `state: String`, `self_ip: String`, `self_name: String`, `derp_region: u16`, `peers: Vec<TailscalePeerView>`, `advertised_subnets: Vec<String>`, `last_error: Option<String>`, `updated_at_ms: u64` |
+| enum | `TakeoverMode` | `Tun`, `SystemProxy` |
+| struct | `TakeoverConfig` | `mode: TakeoverMode`, `proxy_port: u16` |
 | struct | `ControlPlaneFacade` |  |
 | struct | `DataPlaneFacade` |  |

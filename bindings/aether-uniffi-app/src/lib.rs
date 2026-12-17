@@ -197,6 +197,30 @@ impl From<aether_facade::TransportKind> for TransportKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TakeoverMode {
+    Tun,
+    SystemProxy,
+}
+
+impl From<aether_facade::TakeoverMode> for TakeoverMode {
+    fn from(v: aether_facade::TakeoverMode) -> Self {
+        match v {
+            aether_facade::TakeoverMode::Tun => Self::Tun,
+            aether_facade::TakeoverMode::SystemProxy => Self::SystemProxy,
+        }
+    }
+}
+
+impl From<TakeoverMode> for aether_facade::TakeoverMode {
+    fn from(v: TakeoverMode) -> Self {
+        match v {
+            TakeoverMode::Tun => Self::Tun,
+            TakeoverMode::SystemProxy => Self::SystemProxy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum TraceStage {
     HostSource,
     Dns,
@@ -1581,6 +1605,19 @@ impl ControlPlaneFacade {
     pub fn get_geo_data_status(&self) -> Result<GeoDataStatus, AetherError> {
         self.inner
             .get_geo_data_status()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_takeover_mode(&self, mode: TakeoverMode) -> Result<(), AetherError> {
+        self.inner
+            .set_takeover_mode(mode.into())
+            .map_err(Into::into)
+    }
+
+    pub fn get_takeover_mode(&self) -> Result<TakeoverMode, AetherError> {
+        self.inner
+            .get_takeover_mode()
             .map(Into::into)
             .map_err(Into::into)
     }

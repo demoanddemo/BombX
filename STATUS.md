@@ -78,6 +78,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — M4.9 paused at owner's "先完成ios端": macOS app + `PacketTunnel-macOS` build unsigned (Mac not registered in the developer account, signed run is `[H]`); facade `TakeoverMode` (TUN / system proxy via `NEProxySettings`, also on iPhone) with `m49_takeover_mode` 3/3; `baseline.sh` PASS (exit 0). Next: iOS-side MVP gaps.
 - 2026-12-17 — Owner: "自行按推荐的来，最终我检验". Planned and built M4.8 (decision chain, ADR-0015 Proposed); fixed simulator/compiler rule-list mismatch; gate proposal self-test PASS (exit 0); iOS app builds and was installed on the iPhone.
 - 2026-12-17 — Owner copied the M4.6 / M4.7 gates into `scripts/gates/`; fixed a µs-clock temp-dir collision in four facade tests; `m4_7.sh` PASS (exit 0), `m4_6.sh` INCOMPLETE (exit 2, skips only).
 - 2026-12-17 — Owner said "同意": ADR-0014 Accepted. M4.7 gate proposal now also runs `interop_m47` with local `AETHER_INTEROP_*_BIN` binaries. Copying the gate proposals into protected `scripts/gates/` was refused by the session's permission check; waiting for the owner's explicit go or their own copy.
