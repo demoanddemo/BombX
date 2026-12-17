@@ -293,6 +293,8 @@ pub enum IpcSmartReason {
     Failover,
     OnlyAvailable,
     AllDeadFallback,
+    /// Appended: a node the site has not used yet, tried once.
+    Explore,
 }
 
 /// One ranked candidate. Costs and latencies are whole milliseconds.

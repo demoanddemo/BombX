@@ -661,18 +661,30 @@ private struct TrafficStatsSubView: View {
             if let tick = vm.latestTick {
                 Section("隧道引擎健康（BombX 实时监控）") {
                     let memMb = Double(tick.memoryFootprintBytes) / (1024.0 * 1024.0)
-                    let ratio = min(memMb / 50.0, 1.0)
+                    let peakMb = Double(vm.peakTunnelMemoryBytes) / (1024.0 * 1024.0)
+                    // budgets.toml: ios_tunnel_steady_mib_target = 18, ios_tunnel_steady_mib_fail = 25,
+                    // ios_tunnel_peak_mib_fail = 34; iOS kills the extension near 50 MB.
+                    let color: Color = memMb > 25 ? .red : (memMb > 18 ? .orange : .green)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("扩展内存水位")
+                            Text("扩展内存")
                                 .font(.subheadline)
                             Spacer()
-                            Text(String(format: "%.1f MB / 50 MB", memMb))
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(memMb > 34 ? .red : (memMb > 25 ? .orange : .green))
+                            if tick.memoryFootprintBytes == 0 {
+                                Text("等待扩展上报…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(String(format: "%.1f MB", memMb))
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(color)
+                            }
                         }
-                        ProgressView(value: ratio)
-                            .tint(memMb > 34 ? .red : (memMb > 25 ? .orange : .green))
+                        ProgressView(value: min(memMb / 34.0, 1.0))
+                            .tint(color)
+                        Text(String(format: "目标 ≤ 18 MB，超过 25 MB 算超标；本次最高 %.1f MB。系统在约 50 MB 时会强制结束扩展。", peakMb))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 2)
                 }

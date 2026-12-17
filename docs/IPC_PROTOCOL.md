@@ -169,7 +169,7 @@ pub struct IpcResolveTrace {
 }
 ```
 
-v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL_VERSION` 仍为 1。v1.3（ADR-0016）在 `IpcRouteKind` 末尾追加 `UpstreamFakeIp`：目标落在 Fake-IP 网段但不是本隧道分配的地址（上游设备如软路由的 Fake-IP），直连。旧数据面收到新请求时解码失败，回 `Error { code: BadRequest }`。v1.4（ADR-0017）在 `IpcConnectionTrace` 末尾追加 `smart` 字段：这是结构体字段而不是枚举变体，新旧两端互相解码决策记录会失败，所以 App 与扩展必须同版本发布（同一个安装包里，本来就是）。`GetSmartStatus` / `GetNodeStats` / `ProbeNode` 与对应应答只追加在枚举末尾。ADR-0017 列出的 `SetPin` / `ClearPin` 没有做成 IPC：站点固定由控制面写进设置并编译进 `runtime.bin`，重新加载即生效；`NodeHealthChanged` / `Failover` / `ProbeResult` 事件也暂不推送，界面按需拉取 `GetSmartStatus`。
+v1.2 的变体只追加在枚举末尾，已有消息的编码不变，`PROTOCOL_VERSION` 仍为 1。v1.3（ADR-0016）在 `IpcRouteKind` 末尾追加 `UpstreamFakeIp`：目标落在 Fake-IP 网段但不是本隧道分配的地址（上游设备如软路由的 Fake-IP），直连。旧数据面收到新请求时解码失败，回 `Error { code: BadRequest }`。v1.4（ADR-0017）在 `IpcConnectionTrace` 末尾追加 `smart` 字段：这是结构体字段而不是枚举变体，新旧两端互相解码决策记录会失败，所以 App 与扩展必须同版本发布（同一个安装包里，本来就是）。`GetSmartStatus` / `GetNodeStats` / `ProbeNode` 与对应应答只追加在枚举末尾。`IpcSmartReason` 末尾追加 `Explore`（探索，ADR-0017）。ADR-0017 列出的 `SetPin` / `ClearPin` 没有做成 IPC：站点固定由控制面写进设置并编译进 `runtime.bin`，重新加载即生效；`NodeHealthChanged` / `Failover` / `ProbeResult` 事件也暂不推送，界面按需拉取 `GetSmartStatus`。
 
 **每条连接最多一个遥测订阅**。facade 的 `subscribe_telemetry` 返回的 token 对应一条 IPC 连接；`unsubscribe_telemetry(token)` 发送 `UnsubscribeTelemetry` 并关闭这条连接。
 

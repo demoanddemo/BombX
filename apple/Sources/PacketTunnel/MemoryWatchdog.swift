@@ -10,18 +10,21 @@ final class MemoryWatchdog {
     private let queue = DispatchQueue(label: "com.X7C6U5RBVY.bombx.watchdog", qos: .utility)
     private var timer: DispatchSourceTimer?
     private let onLevel: (MemoryPressureLevel) -> Void
+    private let onFootprint: (UInt64) -> Void
 
-    init(onLevel: @escaping (MemoryPressureLevel) -> Void) {
+    init(onFootprint: @escaping (UInt64) -> Void = { _ in }, onLevel: @escaping (MemoryPressureLevel) -> Void) {
+        self.onFootprint = onFootprint
         self.onLevel = onLevel
     }
 
     func start() {
         stop()
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + .seconds(3), repeating: .seconds(3))
+        t.schedule(deadline: .now(), repeating: .seconds(3))
         t.setEventHandler { [weak self] in
             guard let self else { return }
             let footprint = Self.currentPhysFootprintBytes()
+            self.onFootprint(footprint)
             if footprint >= Self.criticalBytes {
                 self.onLevel(.critical)
             } else if footprint >= Self.warningBytes {

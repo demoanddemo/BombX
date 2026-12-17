@@ -1039,7 +1039,7 @@ pub async fn run_tun_pump_with_tailscale(
                         total_upload_bytes: cur_up,
                         total_download_bytes: cur_down,
                         active_connections: relays.len() as u32,
-                        memory_footprint_bytes: 0,
+                        memory_footprint_bytes: crate::trace::memory_footprint(),
                         active_group_score: 100,
                     });
                 }

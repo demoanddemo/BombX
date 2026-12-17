@@ -130,6 +130,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `notify_power_state(&self, is_screen_on: bool, is_low_power_mode: bool)`
 - `sleep(&self)`
 - `wake(&self)`
+- `report_memory_footprint(&self, bytes: u64)`
 - `notify_memory_pressure(&self, level: MemoryPressureLevel)`
 - `stop(&self) -> Result<(), AetherError>`
 

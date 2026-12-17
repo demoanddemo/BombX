@@ -106,6 +106,15 @@ pub mod limits {
     pub const SMART_FAILURE_PENALTY_MS: f64 = 3000.0;
     /// A candidate must be this much cheaper than the current node to replace it.
     pub const SMART_SWITCH_THRESHOLD: f64 = 0.2;
+    /// One in this many ordinary selections tries a healthy node that has
+    /// no samples for the site yet (exploration; owner approved
+    /// 2026-12-17). The site's remembered choice does not change because of it.
+    pub const SMART_EXPLORE_EVERY: u64 = 20;
+    /// Explorations awaiting their result, kept so a success does not
+    /// become the site's choice.
+    pub const SMART_EXPLORE_PENDING_MAX: usize = 16;
+    /// A node is explored for a site until it has this many samples there.
+    pub const SMART_EXPLORE_SAMPLES: u32 = 10;
     /// Minimum stay on a node for one site after a switch (unless it fails).
     pub const SMART_MIN_DWELL_MS: u64 = 60_000;
     /// Retries on other nodes for one connection.

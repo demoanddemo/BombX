@@ -180,6 +180,10 @@ impl DataPlaneFacade {
         self.inner.wake();
     }
 
+    pub fn report_memory_footprint(&self, bytes: u64) {
+        self.inner.report_memory_footprint(bytes);
+    }
+
     pub fn notify_memory_pressure(&self, level: MemoryPressureLevel) {
         self.inner.notify_memory_pressure(level.into());
     }

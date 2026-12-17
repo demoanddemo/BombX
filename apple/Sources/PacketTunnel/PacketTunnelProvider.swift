@@ -183,9 +183,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 dp.notifyPowerState(isScreenOn: true, isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
 
-                let wd = MemoryWatchdog { [weak self] level in
-                    self?.facade?.notifyMemoryPressure(level: level)
-                }
+                let wd = MemoryWatchdog(
+                    onFootprint: { [weak self] bytes in self?.facade?.reportMemoryFootprint(bytes: bytes) },
+                    onLevel: { [weak self] level in self?.facade?.notifyMemoryPressure(level: level) }
+                )
                 self.watchdog = wd
                 wd.start()
 

@@ -77,6 +77,8 @@ pub enum SelectReason {
     Failover,
     OnlyAvailable,
     AllDeadFallback,
+    /// A node the site has not used yet, tried once (exploration).
+    Explore,
 }
 
 impl SelectReason {
@@ -88,6 +90,7 @@ impl SelectReason {
             Self::Failover => "failover",
             Self::OnlyAvailable => "only_available",
             Self::AllDeadFallback => "all_dead_fallback",
+            Self::Explore => "explore",
         }
     }
 }
@@ -222,6 +225,10 @@ pub struct SmartCore {
     last_flush_ms: u64,
     /// Probes run so far, by kind (test and diagnostics counter).
     pub probes_sent: u64,
+    /// Ordinary selections counted for exploration.
+    explore_tick: u64,
+    /// (group, site, node) explorations whose result is pending.
+    exploring: VecDeque<(String, String, String)>,
 }
 
 impl SmartCore {
@@ -431,10 +438,51 @@ impl SmartCore {
             }
         };
 
+        // Exploration: now and then try a healthy node this site has never
+        // used, keeping the usual choice as the first retry. This answers the
+        // spec formula's blind spot: a node with no samples scores p = 0.5
+        // and would otherwise never win a site.
+        let mut explore: Option<String> = None;
+        if reason == SelectReason::Best && pin.is_none() && !self.conditions.low_data {
+            self.explore_tick = self.explore_tick.wrapping_add(1);
+            if self.explore_tick % limits::SMART_EXPLORE_EVERY == 0 {
+                // Only nodes known to work (a success on another site or a
+                // probe), so a never-tried dead node is not handed traffic.
+                explore = ranked
+                    .iter()
+                    .filter(|c| {
+                        c.samples < limits::SMART_EXPLORE_SAMPLES
+                            && c.health == Health::Healthy
+                            && c.node != chosen
+                            && self
+                                .health
+                                .get(&c.node)
+                                .is_some_and(|h| h.last_success_ms > 0)
+                    })
+                    .min_by_key(|c| c.samples)
+                    .map(|c| c.node.clone());
+            }
+        }
+        let remembered = chosen.clone();
+        let (chosen, reason) = match explore {
+            Some(node) => (node, SelectReason::Explore),
+            None => (chosen, reason),
+        };
+        if reason == SelectReason::Explore {
+            if self.exploring.len() >= limits::SMART_EXPLORE_PENDING_MAX {
+                self.exploring.pop_front();
+            }
+            self.exploring
+                .push_back((group.to_string(), site.clone(), chosen.clone()));
+        }
+
         let strict = pin
             .as_ref()
             .is_some_and(|p| p.mode == PinMode::Strict && p.node == chosen);
         let mut order = vec![chosen.clone()];
+        if reason == SelectReason::Explore {
+            order.push(remembered.clone());
+        }
         if !strict {
             for c in &ranked {
                 if order.len() >= max_len {
@@ -451,12 +499,12 @@ impl SmartCore {
         let notify_ok;
         {
             let g = self.groups.get_mut(group)?;
-            let switched = prev.as_ref().is_none_or(|p| p.node != chosen);
+            let switched = prev.as_ref().is_none_or(|p| p.node != remembered);
             if switched {
                 g.choices.insert(
                     site.clone(),
                     SiteChoice {
-                        node: chosen.clone(),
+                        node: remembered.clone(),
                         last_switch_ms: now_ms,
                         failed: false,
                     },
@@ -529,6 +577,16 @@ impl SmartCore {
             .or_default()
             .on_success(now_ms);
         self.note_transition(node, t);
+        let explored = group.and_then(|gid| {
+            self.exploring
+                .iter()
+                .position(|(g, s, n)| g == gid && s == site && n == node)
+        });
+        if let Some(i) = explored {
+            self.exploring.remove(i);
+            self.dirty = true;
+            return;
+        }
         if let Some(g) = group.and_then(|g| self.groups.get_mut(g)) {
             let prev = g.choices.get(site).map(|c| c.node.clone());
             if prev.as_deref() != Some(node) {

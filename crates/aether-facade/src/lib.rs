@@ -977,6 +977,9 @@ mod control_plane_impl {
             IpcSmartReason::Failover => "原节点不可用，已换到下一个",
             IpcSmartReason::OnlyAvailable => "只有这一个可用节点",
             IpcSmartReason::AllDeadFallback => "所有节点都不健康，选了最近一次可用的",
+            IpcSmartReason::Explore => {
+                "试用这个站点还没用过的节点（每 20 次连接一次），失败会立刻换回常用节点"
+            }
         };
         let site = if t.site_key == "*" {
             "所有站点"
@@ -8244,6 +8247,12 @@ impl DataPlaneFacade {
     pub fn wake(&self) {
         let _guard = self.inner._runtime.enter();
         aether_engine::smart::runtime::SmartRuntime::global().wake();
+    }
+
+    /// The shell's latest measurement of the extension's physical memory
+    /// footprint; shown in the app's statistics page via `TrafficTick`.
+    pub fn report_memory_footprint(&self, bytes: u64) {
+        aether_engine::trace::set_memory_footprint(bytes);
     }
 
     pub fn notify_memory_pressure(&self, level: MemoryPressureLevel) {

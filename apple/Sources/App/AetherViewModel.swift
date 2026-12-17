@@ -55,6 +55,8 @@ final class AetherViewModel: ObservableObject {
     @Published var connectionTrace: ConnectionTrace?
     @Published var connectionTraceError: String?
     @Published var latestTick: TrafficTick? = nil
+    /// Highest extension footprint seen since the app opened (bytes).
+    @Published var peakTunnelMemoryBytes: UInt64 = 0
     @Published var downloadHistory: [UInt64] = []
     @Published var memoryWarning: String? = nil
     @Published var lastError: String? = nil
@@ -1488,6 +1490,9 @@ final class AetherViewModel: ObservableObject {
 
     fileprivate func receiveTick(_ tick: TrafficTick) {
         self.latestTick = tick
+        if tick.memoryFootprintBytes > self.peakTunnelMemoryBytes {
+            self.peakTunnelMemoryBytes = tick.memoryFootprintBytes
+        }
         self.downloadHistory.append(tick.downloadBps)
         if self.downloadHistory.count > 30 {
             self.downloadHistory.removeFirst(self.downloadHistory.count - 30)

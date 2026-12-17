@@ -168,6 +168,12 @@ fn a4_close_nodes_do_not_flap() {
     let mut first = true;
     while b.now() - start < 10 * 60 * 1000 {
         let r = b.request("g", "news.example.com");
+        // A one-off exploration (one connection on a node the site has not
+        // used, then straight back) is not a switch of the site's choice.
+        if r.reason == aether_engine::smart::core::SelectReason::Explore {
+            b.advance(2000);
+            continue;
+        }
         if !first && r.node != last {
             switches += 1;
         }
@@ -375,4 +381,66 @@ fn scenario8_group_uses_its_own_test_url() {
             .iter()
             .all(|(_, t)| t.test_url == "http://10.0.0.1/health")
     );
+}
+
+#[test]
+fn exploration_samples_a_known_good_node_without_switching_the_site() {
+    let mut b = SmartBench::new(
+        "g",
+        &["a", "b"],
+        SmartConfig::default(),
+        Box::new(|node, site, _now| match (node, site) {
+            ("a", _) => ok(40, 40),
+            // b works and is slower everywhere; it has been used on another site.
+            _ => ok(150, 150),
+        }),
+    );
+    // b gets a success on another site (as after a failover there).
+    let now = b.now();
+    b.core.record_success(
+        Some("g"),
+        "other.com",
+        "b",
+        aether_engine::smart::stats::Sample {
+            connect_ms: Some(150),
+            ttfb_ms: Some(150),
+            ok: true,
+            ..Default::default()
+        },
+        now,
+    );
+    let mut explored = 0;
+    for _ in 0..(limits::SMART_EXPLORE_EVERY * 15) {
+        let r = b.request("g", "news.example.com");
+        assert!(r.ok);
+        if r.reason == aether_engine::smart::core::SelectReason::Explore {
+            explored += 1;
+        }
+        b.advance(2000);
+    }
+    // The site starts on b (the only node with a record). a is known good
+    // from probes, so it is explored, one connection in SMART_EXPLORE_EVERY,
+    // until it has SMART_EXPLORE_SAMPLES samples for the site; exploration
+    // itself never moves the site's choice.
+    assert_eq!(explored, limits::SMART_EXPLORE_SAMPLES as usize);
+    let r = b.request("g", "news.example.com");
+    assert_eq!(r.reason, aether_engine::smart::core::SelectReason::Best);
+}
+
+#[test]
+fn exploration_never_hands_traffic_to_an_untried_node() {
+    let mut b = SmartBench::new(
+        "g",
+        &["a", "b"],
+        SmartConfig::default(),
+        Box::new(|node, _site, _now| match node {
+            "a" => ok(40, 40),
+            _ => refused(),
+        }),
+    );
+    for _ in 0..(limits::SMART_EXPLORE_EVERY * 3) {
+        let r = b.request("g", "news.example.com");
+        assert_eq!(r.first_choice, "a");
+        b.advance(2000);
+    }
 }

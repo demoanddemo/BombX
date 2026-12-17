@@ -490,6 +490,7 @@ impl SmartTrace {
             SelectReason::Failover => IpcSmartReason::Failover,
             SelectReason::OnlyAvailable => IpcSmartReason::OnlyAvailable,
             SelectReason::AllDeadFallback => IpcSmartReason::AllDeadFallback,
+            SelectReason::Explore => IpcSmartReason::Explore,
         };
         let phase = |p: FailPhase| match p {
             FailPhase::Connect => IpcFailPhase::Connect,

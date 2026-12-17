@@ -137,3 +137,18 @@ impl DecisionLog {
         self.len() == 0
     }
 }
+
+/// Latest physical memory footprint of the host process (the iOS tunnel
+/// extension), as measured by the shell's watchdog. Reported in
+/// `TrafficTick`; 0 until the first measurement.
+static MEMORY_FOOTPRINT_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Records the host's latest memory footprint.
+pub fn set_memory_footprint(bytes: u64) {
+    MEMORY_FOOTPRINT_BYTES.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The host's latest memory footprint (0 = not measured yet).
+pub fn memory_footprint() -> u64 {
+    MEMORY_FOOTPRINT_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
