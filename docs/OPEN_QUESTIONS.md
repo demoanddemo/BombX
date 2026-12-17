@@ -70,6 +70,24 @@
 - **推荐**：维护者新增 `arule_bench_complex_rule_count = 500`，并继续用 `arule_lookup_p99_ns_max` 作为延迟上限。未新增前，bench 里把 500 写死在门禁参数中。
 - **状态**：待决
 
+### Q15 智能选路测试台：进程内还是 Docker（M4.12）
+- **阻塞**：M4.12 T1。
+- **背景**：规格 S11 要求 Docker Compose 起 sing-box / Xray，中间放 Toxiproxy 与 tc netem，并用网络命名空间模拟网络切换。这台 Mac 没装 Docker，netem / netns 只有 Linux 才有。
+- **选项**：(a) 进程内测试台：可注入故障的假出站 + 确定性时钟，8 个场景写成 `cargo test`，本机和 CI 都能跑；(b) 按规格做 Docker 版，需要先在 Mac 装 Docker Desktop 或准备 Linux 机器；(c) 两者都做。
+- **推荐**：先 (a)，Docker 版留到有 Linux 环境时补。
+- **状态**：待决
+
+### Q16 智能选路的内存目标（M4.12）
+- **阻塞**：M4.12 T2 的 A8 基准阈值。
+- **背景**：规格 A8 写"统计表 < 4 MB，扩展总内存满足 30 MB"；`budgets.toml` 现有 `ios_tunnel_steady_mib_target = 18`、`ios_tunnel_steady_mib_fail = 25`，比规格更严。`budgets.toml` 受保护。
+- **推荐**：以 `budgets.toml` 为准；维护者新增 `smart_stats_mib_max = 4`。新增前，A8 基准在门禁参数里写死 4 MiB。
+- **状态**：待决
+
+### Q17 智能选路规格的待定默认值（M4.12）
+- **阻塞**：不阻塞；按推荐值先实现，标 provisional。
+- **推荐**：倍率不进打分，只用 `weights` 表达；内置站点组先覆盖约 20 个常见服务（Google、YouTube、GitHub、Apple、Microsoft、Netflix、Telegram、OpenAI、Claude 等）；统计不跨设备同步；默认测速 URL 不可达时回退 `http://cp.cloudflare.com/generate_204`；故障转移通知默认关闭。
+- **状态**：待决
+
 ---
 
 ## 已决

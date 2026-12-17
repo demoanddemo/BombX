@@ -69,6 +69,8 @@ Owner verification list (nothing below can be done by the agent):
 - `[H]` M4.9: on the Mac, connect once (allow the VPN configuration), then try 系统代理 mode; also 系统代理 on the iPhone.
 - Provisional defaults to confirm: auto update every 24 h; Fake-IP range override in Settings; `UpstreamFakeIp` → DIRECT.
 - Q14 (bench budget key) still open.
+- Review `docs/plans/M4.12.md` (smart routing) + ADR-0017; answer Q15 (test bench), Q16 (memory target), Q17 (defaults).
+- Owner 2026-12-17: "先停下其他平台的开发" — M5 (Android / Windows / Linux) paused until the owner says otherwise.
 
 ## Provisional decisions in effect
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
@@ -83,6 +85,8 @@ Owner verification list (nothing below can be done by the agent):
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Owner: "我们先打磨ios端" and sent the smart-routing PRD addendum (saved as `docs/prd/smart-routing.md`). Wrote gap analysis + plan `docs/plans/M4.12.md`, ADR-0017 (Proposed), gate proposal `docs/plans/M4.12/gate_proposal.sh`, Q15–Q17. Docs only; stopped for owner review (AGENTS.md §4.2).
+- 2026-12-17 — Signed Mac app tested by the agent (no nodes, so all DIRECT): TUN mode connects (utun9 default route, Fake-IP DNS, baidu / apple / google / github 200); system-proxy mode connects with no TUN capture, `scutil --proxy` shows HTTP/HTTPS 127.0.0.1:7890, requests through it 200; disconnect clears the proxy. Left in TUN mode, mixed proxy off. Owner then ran iPhone system-proxy mode: Google and Baidu load in Safari; device log shows Safari's connections leaving through `PacketTunnel-iOS` (41 TCP flows) while WeChat bypasses the tunnel, as expected without TUN routes. Owner to sign the M4.9 `[H]` rows.
 - 2026-12-17 — Owner: "加进去吧". `xcodebuild -allowProvisioningDeviceRegistration` registered the Mac mini; signed macOS build SUCCEEDED and the app launches; M4.9 gate proposal written, self-test PASS (exit 0).
 - 2026-12-17 — M4.11 subscriptions (report, rename, URL dedupe, unique names, auto update + background refresh); gate proposal self-test PASS (exit 0); iOS + macOS (unsigned) build; app installed on the iPhone. M4.10 committed `102ba49`.
 - 2026-12-17 — M4.10 DNS gaps code complete (ADR-0016 Proposed, provisional): `runtime.bin` schema v2 (hosts / nameserver_policy / fake_ip_range / fake_ip_filter); engine DoQ (RFC 9250), hosts + fake-ip-filter, per-domain upstream, configurable Fake-IP range, direct resolver uses profile DNS, upstream-device Fake-IPs → DIRECT (IPC v1.3 `IpcRouteKind::UpstreamFakeIp`); parsers for Clash `hosts`/`dns`, Shadowrocket/Surge `[Host]`, sing-box `dns`; facade compiles Settings hosts into the runtime (they were never reaching the data plane) + `get_fake_ip_range` / `set_fake_ip_range` (+ UniFFI / FRB), Settings UI. Gate proposal `docs/plans/M4.10/gate_proposal.sh` self-test PASS (exit 0), `baseline.sh` PASS (exit 0); iOS app built and installed on the iPhone.
