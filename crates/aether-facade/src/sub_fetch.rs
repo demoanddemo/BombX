@@ -540,3 +540,22 @@ pub fn fetch_url_bytes(url: &str) -> Result<Vec<u8>, AetherError> {
         .join()
         .map_err(|_| AetherError::new(ErrorCode::InternalError, "fetch thread panicked", true))?
 }
+
+/// Most remote node lists fetched for one document (M4.14 T3).
+const MAX_REMOTE_LISTS: usize = 20;
+
+/// Fetches the remote node lists a Quantumult X / Loon document refers to
+/// (`[server_remote]`, `[Remote Proxy]`). Lists that fail are left out; the
+/// document still imports and the report counts what was fetched.
+#[must_use]
+pub fn fetch_remote_lists(raw: &str) -> Vec<(String, String)> {
+    aether_ir::remote_proxy_urls(raw)
+        .into_iter()
+        .take(MAX_REMOTE_LISTS)
+        .filter_map(|r| {
+            fetch_subscription_url(&r.url, None)
+                .ok()
+                .map(|f| (r.url, f.body))
+        })
+        .collect()
+}

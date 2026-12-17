@@ -485,6 +485,20 @@ pub struct ImportReport {
     pub imported_groups: u32,
     pub imported_rules: u32,
     pub warnings: Vec<ParseWarning>,
+    /// Sections not imported on purpose (QX / Loon rewrite, MITM, scripts,
+    /// plugins; M4.14, Q24).
+    pub skipped_sections: Vec<SkippedSectionView>,
+    /// Remote node lists the document refers to, and how many of them could
+    /// be fetched (M4.14).
+    pub remote_lists_total: u32,
+    pub remote_lists_fetched: u32,
+}
+
+/// A section skipped during import and its number of lines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedSectionView {
+    pub name: String,
+    pub lines: u32,
 }
 
 /// Machine-readable reason a rule was skipped or altered at compile time.
@@ -1058,8 +1072,8 @@ mod control_plane_impl {
         ConnectionSummary, DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView,
         ImportReport, LocalProxyConfig, ModuleView, NodeView, ParseWarning, ParseWarningCode,
         ProxyProtocol, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind,
-        RuleTestResult, RuleView, SubscriptionImportOptions, SubscriptionUpdateReport,
-        SubscriptionView, WarningScope,
+        RuleTestResult, RuleView, SkippedSectionView, SubscriptionImportOptions,
+        SubscriptionUpdateReport, SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -1073,6 +1087,9 @@ mod control_plane_impl {
         pub routing_mode: RoutingMode,
         pub node_rtts: HashMap<String, u32>,
         pub rule_sets: HashMap<String, Vec<SourceRule>>,
+        /// Fetched bodies of QX `[server_remote]` / Loon `[Remote Proxy]`
+        /// lists by URL (M4.14 T3); persisted as `remote_proxy:<url>` settings.
+        pub remote_proxy_bodies: HashMap<String, String>,
         pub wifi_upload: Option<crate::wifi_upload::WifiUploadServer>,
         pub next_profile_seq: u64,
         pub next_generation: u64,
@@ -2476,7 +2493,7 @@ mod control_plane_impl {
             }
             let mut node_count = 0u32;
             if !sub.raw_content.trim().is_empty()
-                && let Ok(mut outcome) = parse_subscription(&sub.raw_content)
+                && let Ok(mut outcome) = parse_source(state, &sub.raw_content)
             {
                 outcome.profile.profile_id = sub.profile_id.clone();
                 ensure_default_group(&mut outcome.profile);
@@ -2557,12 +2574,77 @@ mod control_plane_impl {
             .unwrap_or(0)
     }
 
+    /// Remembers fetched remote node lists (M4.14 T3).
+    pub fn store_remote_bodies(state: &mut ControlPlaneState, bodies: Vec<(String, String)>) {
+        for (url, body) in bodies {
+            if let Some(store) = &state.storage {
+                let _ = store.set_setting(&format!("remote_proxy:{url}"), &body);
+            }
+            state.remote_proxy_bodies.insert(url, body);
+        }
+    }
+
+    /// Parses a stored or new document with the remote node lists it refers
+    /// to, from memory or storage (M4.14 T3). Lists never fetched are left
+    /// out; the document still imports.
+    pub fn parse_source(
+        state: &ControlPlaneState,
+        raw: &str,
+    ) -> Result<aether_ir::ParseOutcome, aether_ir::IrError> {
+        let urls = aether_ir::remote_proxy_urls(raw);
+        if urls.is_empty() {
+            return parse_subscription(raw);
+        }
+        let mut bodies = HashMap::new();
+        for r in urls {
+            let body = state.remote_proxy_bodies.get(&r.url).cloned().or_else(|| {
+                state.storage.as_ref().and_then(|s| {
+                    s.get_setting(&format!("remote_proxy:{}", r.url))
+                        .ok()
+                        .flatten()
+                })
+            });
+            if let Some(b) = body {
+                bodies.insert(r.url, b);
+            }
+        }
+        aether_ir::parse_subscription_with_remote(raw, &bodies)
+    }
+
+    /// Counts for the import report: (total, fetched) remote lists.
+    fn remote_counts(state: &ControlPlaneState, raw: &str) -> (u32, u32) {
+        let urls = aether_ir::remote_proxy_urls(raw);
+        let fetched = urls
+            .iter()
+            .filter(|r| {
+                state.remote_proxy_bodies.contains_key(&r.url)
+                    || state.storage.as_ref().is_some_and(|s| {
+                        s.get_setting(&format!("remote_proxy:{}", r.url))
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    })
+            })
+            .count();
+        (urls.len() as u32, fetched as u32)
+    }
+
     pub fn import_subscription(
         state: &mut ControlPlaneState,
         raw_content: &str,
         source_url: Option<&str>,
     ) -> Result<ImportReport, AetherError> {
-        let mut outcome = parse_subscription(raw_content).map_err(map_ir_err)?;
+        let mut outcome = parse_source(state, raw_content).map_err(map_ir_err)?;
+        let (remote_lists_total, remote_lists_fetched) = remote_counts(state, raw_content);
+        let skipped_sections: Vec<SkippedSectionView> = outcome
+            .extras
+            .skipped_sections
+            .iter()
+            .map(|s| SkippedSectionView {
+                name: s.name.clone(),
+                lines: s.lines,
+            })
+            .collect();
         state.next_profile_seq = state.next_profile_seq.saturating_add(1);
         let profile_id = format!("profile-{}", state.next_profile_seq);
         outcome.profile.profile_id = profile_id.clone();
@@ -2664,6 +2746,9 @@ mod control_plane_impl {
             imported_groups,
             imported_rules,
             warnings,
+            skipped_sections,
+            remote_lists_total,
+            remote_lists_fetched,
         })
     }
 
@@ -4008,7 +4093,7 @@ mod control_plane_impl {
         fetched: crate::sub_fetch::FetchedSubscription,
         options: Option<&SubscriptionImportOptions>,
     ) -> Result<SubscriptionView, AetherError> {
-        let mut outcome = parse_subscription(&fetched.body).map_err(map_ir_err)?;
+        let mut outcome = parse_source(state, &fetched.body).map_err(map_ir_err)?;
         // M4.11: the same URL added again refreshes the existing subscription.
         let existing_profile_id =
             existing_profile_id.or_else(|| find_subscription_by_url(state, url));
@@ -4732,6 +4817,14 @@ mod control_plane_impl {
                 let kind = parts[0].to_ascii_uppercase();
                 let val = parts[1].to_string();
                 let target = String::new(); // filled by compiler when expanding RULE-SET
+                // Quantumult X list keywords (M4.14 T3).
+                let kind = match kind.as_str() {
+                    "HOST" => "DOMAIN".to_string(),
+                    "HOST-SUFFIX" => "DOMAIN-SUFFIX".to_string(),
+                    "HOST-KEYWORD" => "DOMAIN-KEYWORD".to_string(),
+                    "IP6-CIDR" => "IP-CIDR6".to_string(),
+                    _ => kind,
+                };
                 match kind.as_str() {
                     "DOMAIN" => out.push(SourceRule::DomainExact {
                         domain: val,
@@ -5983,7 +6076,7 @@ mod control_plane_impl {
                 .map_err(map_storage_err)?
             && !sub.raw_content.trim().is_empty()
         {
-            let mut outcome = parse_subscription(&sub.raw_content).map_err(map_ir_err)?;
+            let mut outcome = parse_source(state, &sub.raw_content).map_err(map_ir_err)?;
             outcome.profile.profile_id = profile_id.to_string();
             ensure_default_group(&mut outcome.profile);
             state
@@ -6025,7 +6118,7 @@ mod control_plane_impl {
                 .map_err(map_storage_err)?
             && !sub.raw_content.trim().is_empty()
         {
-            let mut outcome = parse_subscription(&sub.raw_content).map_err(map_ir_err)?;
+            let mut outcome = parse_source(state, &sub.raw_content).map_err(map_ir_err)?;
             outcome.profile.profile_id = profile_id.to_string();
             ensure_default_group(&mut outcome.profile);
             state
@@ -6111,7 +6204,7 @@ mod control_plane_impl {
         profile_id: &str,
         raw_content: String,
     ) -> Result<CompileSummary, AetherError> {
-        let mut outcome = parse_subscription(&raw_content).map_err(map_ir_err)?;
+        let mut outcome = parse_source(state, &raw_content).map_err(map_ir_err)?;
         outcome.profile.profile_id = profile_id.to_string();
         ensure_default_group(&mut outcome.profile);
         guard_config_change(
@@ -6659,6 +6752,7 @@ impl ControlPlaneFacade {
         raw_content: String,
         source_url: Option<String>,
     ) -> Result<ImportReport, AetherError> {
+        let remote_lists = sub_fetch::fetch_remote_lists(&raw_content);
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -6666,6 +6760,7 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
+        control_plane_impl::store_remote_bodies(&mut guard, remote_lists);
         control_plane_impl::import_subscription(&mut guard, &raw_content, source_url.as_deref())
     }
 
@@ -6834,6 +6929,7 @@ impl ControlPlaneFacade {
     ) -> Result<SubscriptionView, AetherError> {
         let fetched =
             sub_fetch::fetch_subscription_url(&options.url, options.user_agent.as_deref())?;
+        let remote_lists = sub_fetch::fetch_remote_lists(&fetched.body);
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -6841,6 +6937,7 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
+        control_plane_impl::store_remote_bodies(&mut guard, remote_lists);
         control_plane_impl::save_fetched_subscription_with_options(
             &mut guard,
             &self.shared_dir,
@@ -6898,6 +6995,7 @@ impl ControlPlaneFacade {
         };
 
         let fetched = sub_fetch::fetch_subscription_url(&url, ua.as_deref())?;
+        let remote_lists = sub_fetch::fetch_remote_lists(&fetched.body);
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -6905,6 +7003,7 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
+        control_plane_impl::store_remote_bodies(&mut guard, remote_lists);
         control_plane_impl::save_fetched_subscription_with_options(
             &mut guard,
             &self.shared_dir,
@@ -7584,6 +7683,7 @@ impl ControlPlaneFacade {
         profile_id: String,
         raw_content: String,
     ) -> Result<CompileSummary, AetherError> {
+        let remote_lists = sub_fetch::fetch_remote_lists(&raw_content);
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -7591,6 +7691,7 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
+        control_plane_impl::store_remote_bodies(&mut guard, remote_lists);
         control_plane_impl::save_config_raw_content(
             &mut guard,
             &self.shared_dir,
@@ -9145,5 +9246,16 @@ rules:
             .err()
             .expect("negative fd must be rejected");
         assert_eq!(err.code, ErrorCode::InvalidArgument);
+    }
+}
+
+#[cfg(all(test, feature = "control-plane"))]
+mod m414_ruleset_tests {
+    #[test]
+    fn quanx_list_keywords_are_read() {
+        let rules = crate::control_plane_impl::parse_ruleset_text(
+            "HOST,a.example.com,proxy\nhost-suffix, example.org, proxy\nHOST-KEYWORD,ads,reject\nIP6-CIDR,2001:db8::/32,direct\n",
+        );
+        assert_eq!(rules.len(), 4);
     }
 }

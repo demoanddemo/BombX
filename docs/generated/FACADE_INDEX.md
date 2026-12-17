@@ -183,7 +183,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
-| struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>` |
+| struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>`, `skipped_sections: Vec<SkippedSectionView>`, `remote_lists_total: u32`, `remote_lists_fetched: u32` |
+| struct | `SkippedSectionView` | `name: String`, `lines: u32` |
 | enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet`, `ApproximateMatch` |
 | struct | `CompileWarning` | `rule_index: u32`, `code: CompileWarningCode`, `detail: String` |
 | struct | `CompileSummary` | `generation: u64`, `runtime_bytes: u64`, `rule_blob_bytes: u64`, `rule_count: u32`, `compile_ms: u32`, `warnings: Vec<CompileWarning>` |
