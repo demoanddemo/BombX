@@ -6,6 +6,15 @@ struct InspectorView: View {
     @ObservedObject var vm: AetherViewModel
     @State private var searchText = ""
     @State private var selectedConnection: ConnectionSummary?
+    @State private var showHttp = false
+
+    private var filteredHttpRecords: [HttpRecordView] {
+        if searchText.isEmpty { return vm.httpRecords }
+        return vm.httpRecords.filter {
+            $0.url.localizedCaseInsensitiveContains(searchText)
+                || $0.rewrites.contains { $0.localizedCaseInsensitiveContains(searchText) }
+        }
+    }
 
     private var filteredConnections: [ConnectionSummary] {
         if searchText.isEmpty { return vm.recentConnections }
@@ -17,41 +26,79 @@ struct InspectorView: View {
 
     var body: some View {
         NavigationStack {
-            List(filteredConnections, id: \.connId) { conn in
-                Button {
-                    selectedConnection = conn
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(conn.host.isEmpty ? (conn.dstIp ?? "unknown") : conn.host)
-                                .font(.headline)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(conn.network)")
-                                .font(.caption2)
+            List {
+                Section {
+                    Picker("显示", selection: $showHttp) {
+                        Text("连接").tag(false)
+                        Text("HTTP 请求").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if showHttp {
+                    httpRecordRows
+                } else {
+                    ForEach(filteredConnections, id: \.connId) { conn in
+                        Button {
+                            selectedConnection = conn
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(conn.host.isEmpty ? (conn.dstIp ?? "unknown") : conn.host)
+                                        .font(.headline)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("\(conn.network)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                HStack(spacing: 12) {
+                                    Text("DNS \(conn.dnsMs)ms")
+                                    Text("HS \(conn.handshakeMs)ms")
+                                    Text(conn.outboundChain.joined(separator: " → "))
+                                        .lineLimit(1)
+                                }
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
+                            }
                         }
-                        HStack(spacing: 12) {
-                            Text("DNS \(conn.dnsMs)ms")
-                            Text("HS \(conn.handshakeMs)ms")
-                            Text(conn.outboundChain.joined(separator: " → "))
-                                .lineLimit(1)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
                     }
                 }
-                .buttonStyle(.plain)
             }
             .searchable(text: $searchText, prompt: "Filter host or rule")
             .navigationTitle("连接检查")
-            .refreshable { vm.refreshConnectionsFromDecisionLog() }
-            .onAppear { vm.refreshConnectionsFromDecisionLog() }
+            .refreshable {
+                vm.refreshConnectionsFromDecisionLog()
+                vm.refreshHttpRecords()
+            }
+            .onAppear {
+                vm.refreshConnectionsFromDecisionLog()
+                vm.refreshHttpRecords()
+            }
             .sheet(item: $selectedConnection) { conn in
                 ConnectionRuleSheet(vm: vm, conn: conn, groups: vm.groups) { kind, action in
                     vm.createRuleFromConnection(connId: conn.connId, matchKind: kind, action: action)
                     selectedConnection = nil
                 }
+            }
+        }
+    }
+}
+
+private extension InspectorView {
+    @ViewBuilder
+    var httpRecordRows: some View {
+        if !vm.httpRecordsAvailable {
+            Text("隧道没有运行，连上后这里会显示经过 HTTP 改写或解密的请求。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else if filteredHttpRecords.isEmpty {
+            Text("还没有经过 HTTP 引擎的请求。HTTP 网址或已解密的 HTTPS 网址有请求时会出现在这里。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(Array(filteredHttpRecords.enumerated()), id: \.offset) { _, record in
+                HttpRecordRow(record: record)
             }
         }
     }
@@ -74,6 +121,7 @@ private struct ConnectionRuleSheet: View {
         NavigationStack {
             Form {
                 ConnectionTraceSections(vm: vm, connId: conn.connId)
+                ConnectionHttpRecordsSection(vm: vm, connId: conn.connId)
 
                 Section("连接耗时分解") {
                     LabeledContent("Host", value: conn.host)

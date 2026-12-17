@@ -57,8 +57,19 @@ final class AetherViewModel: ObservableObject {
     @Published var takeoverMode: TakeoverMode = .tun
     @Published var geoDataStatus: GeoDataStatus? = nil
     @Published var isRefreshingGeoData: Bool = false
-    @Published var rewriteRules: [RewriteRuleView] = []
-    @Published var rewriteTestResult: RewriteTestResult? = nil
+    // M4.15: MITM and HTTP rules (replace the M4.5 rewrite list)
+    @Published var httpRules: [HttpRuleView] = []
+    @Published var httpTestResult: HttpTestResult? = nil
+    @Published var mitmSettings: MitmSettings? = nil
+    @Published var mitmCaInfo: MitmCaInfo? = nil
+    /// nil when the tunnel is not running or did not answer.
+    @Published var mitmStatus: MitmStatus? = nil
+    /// Result of the last trust check: nil = not checked yet.
+    @Published var mitmTrusted: Bool? = nil
+    @Published var mitmTrustDetail: String? = nil
+    @Published var httpRecords: [HttpRecordView] = []
+    /// False when the last `http_records` call failed (tunnel not running).
+    @Published var httpRecordsAvailable: Bool = true
     @Published var configFiles: [ConfigFileView] = []
     @Published var modules: [ModuleView] = []
     @Published var wifiUploadUrl: String? = nil
@@ -182,7 +193,7 @@ final class AetherViewModel: ObservableObject {
             self.dailyTraffic = try facade.getDailyTraffic(days: 7)
             self.localProxyConfig = try facade.getLocalProxyConfig()
             self.takeoverMode = try facade.getTakeoverMode()
-            self.rewriteRules = try facade.listRewriteRules()
+            self.httpRules = (try? facade.listHttpRules()) ?? self.httpRules
             self.configFiles = try facade.listConfigFiles()
             self.modules = try facade.listModules()
             self.probeMethod = try facade.getProbeMethod()
@@ -938,40 +949,237 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
-    func addRewriteRule(pattern: String, action: String, replacement: String?) {
+    // MARK: - M4.15 MITM and HTTP rules
+    // Display and input only: validation, cleaning, matching and the tester
+    // all run in the core.
+
+    func refreshMitm() {
         guard let facade else { return }
-        let repl = replacement?.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let _ = try facade.addRewriteRule(
-                pattern: pattern,
-                action: action,
-                replacement: (repl?.isEmpty == false) ? repl : nil
-            )
+            self.mitmSettings = try facade.getMitmSettings()
+            self.mitmCaInfo = try facade.mitmCaInfo()
             self.lastError = nil
-            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+        refreshMitmStatus()
+    }
+
+    /// Asks the tunnel over IPC; off the main thread because it can wait.
+    func refreshMitmStatus() {
+        guard let facade else { return }
+        Task.detached {
+            let status = try? facade.mitmStatus()
+            await MainActor.run { self.mitmStatus = status }
+        }
+    }
+
+    func setMitmEnabled(_ enabled: Bool) {
+        guard var settings = mitmSettings else { return }
+        settings.enabled = enabled
+        saveMitmSettings(settings)
+    }
+
+    func setMitmSkipVerify(_ skip: Bool) {
+        guard var settings = mitmSettings else { return }
+        settings.skipServerCertVerify = skip
+        saveMitmSettings(settings)
+    }
+
+    /// `raw` may hold several hosts separated by spaces or commas; the core
+    /// splits, cleans and de-duplicates them.
+    func addMitmHostnames(_ raw: String) {
+        guard var settings = mitmSettings else { return }
+        settings.hostnames.append(raw)
+        saveMitmSettings(settings)
+    }
+
+    func removeMitmHostname(_ host: String) {
+        guard var settings = mitmSettings else { return }
+        settings.hostnames.removeAll { $0 == host }
+        saveMitmSettings(settings)
+    }
+
+    private func saveMitmSettings(_ settings: MitmSettings) {
+        guard let facade else { return }
+        do {
+            self.mitmSettings = try facade.setMitmSettings(settings: settings)
+            self.lastError = nil
         } catch {
             self.lastError = describeError(error)
         }
     }
 
-    func deleteRewriteRule(ruleId: String) {
+    func generateMitmCa() {
         guard let facade else { return }
         do {
-            try facade.deleteRewriteRule(ruleId: ruleId)
+            self.mitmCaInfo = try facade.generateMitmCa()
+            self.mitmTrusted = nil
+            self.mitmTrustDetail = nil
             self.lastError = nil
-            refreshViews()
+            self.toastMessage = "已生成新的 MITM 证书"
         } catch {
             self.lastError = describeError(error)
         }
     }
 
-    func testRewriteUrl(url: String) {
+    func importMitmCa(p12: Data, passphrase: String) {
         guard let facade else { return }
         do {
-            self.rewriteTestResult = try facade.testRewriteUrl(url: url)
+            self.mitmCaInfo = try facade.importMitmCaP12(p12: p12, passphrase: passphrase)
+            self.mitmTrusted = nil
+            self.mitmTrustDetail = nil
+            self.lastError = nil
+            self.toastMessage = "已导入 MITM 证书"
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func deleteMitmCa() {
+        guard let facade else { return }
+        do {
+            try facade.deleteMitmCa()
+            self.mitmCaInfo = nil
+            self.mitmTrusted = nil
+            self.mitmTrustDetail = nil
             self.lastError = nil
         } catch {
             self.lastError = describeError(error)
+        }
+    }
+
+    /// The `.mobileconfig` bytes for the current CA.
+    func mitmCaProfile() -> Data? {
+        guard let facade else { return nil }
+        do {
+            let data = try facade.mitmCaProfile()
+            self.lastError = nil
+            return data
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    /// The core issues a test certificate signed by the CA; the system decides
+    /// whether it is trusted (SecTrust query only, no business judgement).
+    func checkMitmTrust() {
+        guard let facade else { return }
+        Task.detached {
+            let result = Result { try facade.mitmTrustTestCertificate() }
+                .map { MitmTrustEvaluator.evaluate($0) }
+            await MainActor.run {
+                switch result {
+                case .success(let outcome):
+                    self.mitmTrusted = outcome.trusted
+                    self.mitmTrustDetail = outcome.detail
+                    self.lastError = nil
+                case .failure(let err):
+                    self.mitmTrusted = nil
+                    self.mitmTrustDetail = nil
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func clearMitmBypass(host: String?) {
+        guard let facade else { return }
+        Task.detached {
+            let result = Result { try facade.clearMitmBypass(host: host) }
+            let status = try? facade.mitmStatus()
+            await MainActor.run {
+                if case .failure(let err) = result {
+                    self.lastError = describeError(err)
+                } else {
+                    self.lastError = nil
+                }
+                self.mitmStatus = status
+            }
+        }
+    }
+
+    func refreshHttpRules() {
+        guard let facade else { return }
+        do {
+            self.httpRules = try facade.listHttpRules()
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Saves a new rule (empty id) or an edited one. Returns true on success
+    /// so the editor can close.
+    @discardableResult
+    func saveHttpRule(_ rule: HttpRuleView) -> Bool {
+        guard let facade else { return false }
+        do {
+            _ = try facade.saveHttpRule(rule: rule)
+            self.httpRules = try facade.listHttpRules()
+            self.lastError = nil
+            return true
+        } catch {
+            self.lastError = describeError(error)
+            return false
+        }
+    }
+
+    func setHttpRuleEnabled(_ rule: HttpRuleView, enabled: Bool) {
+        var copy = rule
+        copy.enabled = enabled
+        saveHttpRule(copy)
+    }
+
+    func deleteHttpRule(ruleId: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteHttpRule(ruleId: ruleId)
+            self.httpRules = try facade.listHttpRules()
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// `toIndex` is the rule's final position once it has been taken out.
+    func moveHttpRule(ruleId: String, toIndex: Int) {
+        guard let facade else { return }
+        do {
+            try facade.moveHttpRule(ruleId: ruleId, toIndex: UInt32(max(0, toIndex)))
+            self.httpRules = try facade.listHttpRules()
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func testHttpRules(_ input: HttpTestInput) {
+        guard let facade else { return }
+        do {
+            self.httpTestResult = try facade.testHttpRules(input: input)
+            self.lastError = nil
+        } catch {
+            self.httpTestResult = nil
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Recent requests that went through the HTTP engine, from the tunnel.
+    func refreshHttpRecords() {
+        guard let facade else { return }
+        Task.detached {
+            let result = Result { try facade.httpRecords(limit: 200) }
+            await MainActor.run {
+                switch result {
+                case .success(let list):
+                    self.httpRecords = list
+                    self.httpRecordsAvailable = true
+                case .failure:
+                    self.httpRecordsAvailable = false
+                }
+            }
         }
     }
 

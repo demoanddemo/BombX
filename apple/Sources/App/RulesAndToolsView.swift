@@ -24,11 +24,6 @@ struct RulesAndToolsView: View {
     @State private var newHostDomain = ""
     @State private var newHostIp = ""
 
-    @State private var showAddRewriteSheet = false
-    @State private var newRewritePattern = ""
-    @State private var newRewriteAction = "reject-dict"
-    @State private var newRewriteReplacement = ""
-    @State private var testRewriteUrl = ""
 
     var body: some View {
         NavigationStack {
@@ -215,74 +210,29 @@ struct RulesAndToolsView: View {
                     Text("留空则用配置文件里的网段，默认 198.18.0.0/15。如果上游软路由也在用 198.18.0.0/15 做 Fake-IP，可以改成例如 28.0.0.0/8。下次连接生效。")
                 }
 
-                // 5. Opt-In URL & Header Rewrite (ADR-0010)
+                // 5. HTTP rules and HTTPS decryption (M4.15, replaces the
+                //    M4.5 URL / header rewrite list; old rules were migrated)
                 Section {
-                    HStack {
-                        TextField("测试网址（例如 http://ads.example.com/ad）", text: $testRewriteUrl)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .autocorrectionDisabled()
-                        Button("测试") {
-                            vm.testRewriteUrl(url: testRewriteUrl)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(testRewriteUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    if let rwRes = vm.rewriteTestResult {
+                    NavigationLink {
+                        HttpRulesView(vm: vm)
+                    } label: {
                         HStack {
-                            Text(rwRes.output)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(rwRes.matched ? .orange : .secondary)
+                            Label("HTTP 规则", systemImage: "arrow.triangle.swap")
                             Spacer()
-                            Text(rwRes.action)
-                                .font(.caption2.bold())
-                                .foregroundStyle(rwRes.matched ? .orange : .secondary)
+                            Text("\(vm.httpRules.count) 条")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    if vm.rewriteRules.isEmpty {
-                        Text("没有配置网址重写规则（默认关闭）。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(vm.rewriteRules, id: \.id) { rw in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack {
-                                    Text(rw.action)
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.orange.opacity(0.15))
-                                        .foregroundStyle(.orange)
-                                        .clipShape(Capsule())
-                                    if let repl = rw.replacement {
-                                        Text("→ \(repl)")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Text(rw.pattern)
-                                    .font(.footnote.monospaced())
-                                    .lineLimit(1)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    vm.deleteRewriteRule(ruleId: rw.id)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
-                        }
+                    NavigationLink {
+                        MitmView(vm: vm)
+                    } label: {
+                        Label("HTTPS 解密（MITM）", systemImage: "lock.open")
                     }
                 } header: {
-                    HStack {
-                        Text("网址与请求头重写")
-                        Spacer()
-                        Button("+ 重写") { showAddRewriteSheet = true }
-                            .font(.caption)
-                    }
+                    Text("网址、请求头与正文改写")
+                } footer: {
+                    Text("拒绝广告请求、重定向、改请求头和正文、本地响应。HTTPS 网址需要先装证书并加上域名。")
                 }
 
                 // 6. 7-Day Traffic History Bar Chart
@@ -302,53 +252,6 @@ struct RulesAndToolsView: View {
             .sheet(isPresented: $showAddRuleSheet) { addRuleSheet }
             .sheet(isPresented: $showRulesetSheet) { rulesetSheet }
             .sheet(isPresented: $showAddHostSheet) { addHostSheet }
-            .sheet(isPresented: $showAddRewriteSheet) { addRewriteSheet }
-        }
-    }
-
-    private var addRewriteSheet: some View {
-        NavigationStack {
-            Form {
-                TextField("通配网址（例如 http://ads.example.com/*）", text: $newRewritePattern)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                Picker("动作", selection: $newRewriteAction) {
-                    Text("reject-dict ({})").tag("reject-dict")
-                    Text("reject-array ([])").tag("reject-array")
-                    Text("reject-200").tag("reject-200")
-                    Text("reject-img (1×1 gif)").tag("reject-img")
-                    Text("302 重定向").tag("302")
-                    Text("307 重定向").tag("307")
-                    Text("header-replace").tag("header-replace")
-                    Text("header-delete").tag("header-delete")
-                }
-                TextField("目标网址或请求头（可选）", text: $newRewriteReplacement)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-            }
-            .navigationTitle("添加重写规则")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showAddRewriteSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        vm.addRewriteRule(
-                            pattern: newRewritePattern,
-                            action: newRewriteAction,
-                            replacement: newRewriteReplacement.isEmpty ? nil : newRewriteReplacement
-                        )
-                        newRewritePattern = ""
-                        newRewriteReplacement = ""
-                        showAddRewriteSheet = false
-                    }
-                    .disabled(newRewritePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
         }
     }
 

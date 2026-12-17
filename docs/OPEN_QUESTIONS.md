@@ -287,3 +287,10 @@
   - 测试：`aether-facade` 新增仅供测试的 `test-memory-keystore` 特性，把私钥放进进程内存，只通过 facade 自己的 dev-dependency 打开，App 构建不启用。
 - **推荐**：按上面实现；维护者如果要把证书和私钥拆成两个 Keychain 条目，或要显式写组名，改动只在 `mitm_keystore.rs`。
 - **状态**：已决（2026-12-18，维护者对“Q45 暂定”的回复“可以”：按上面的做法定下，实现见 `crates/aether-facade/src/mitm_keystore.rs`、`mitm_ca.rs`）
+
+### Q46 iOS 下载 MITM 描述文件的本机服务放在哪（M4.15 T8）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **背景**：计划 §2.2 写的是"用已有的本机 HTTP 服务（`wifi_upload.rs` 那套，只监听 127.0.0.1、一次性路径）让 Safari 下载"。但 `wifi_upload.rs` 只监听 `0.0.0.0` 并提供控制台和上传，没有发描述文件的接口；T3 / T7 也没有加。T8 的范围只有 `apple/Sources`，加 facade 方法会超出本任务。
+- **做法**：Swift 里一个只发一个文件的小服务（`M415HttpViews.swift` 的 `ProfileServer`，`Network.framework` 的 `NWListener`）：只绑 127.0.0.1、`acceptLocalOnly`、每次随机路径、只回 `GET` / `HEAD` 这一个路径（其余 404）、下载一次后 5 秒关、最长 5 分钟；内容是 facade `mitm_ca_profile()` 给的字节，Swift 不改内容。打开 Safari 前申请后台时间，让服务在 App 进后台后还能回答。另给"存到文件或分享"（`ShareLink`），macOS 直接把 `.mobileconfig` 交给系统设置。
+- **推荐**：保留 Swift 版（只是把字节交给 Safari，不含业务判断）。如果维护者要求这类服务都走 Rust，加 facade `serve_mitm_ca_profile() -> String`（返回一次性地址）和 `stop_...`，Swift 换成调用它，改动只在这两处。
+- **状态**：暂定（2026-12-18）
