@@ -35,7 +35,7 @@ step "[A]" "persistent log: buffering, daily files, size cap, redaction leaves n
 step "[A]" "log settings, listing, filtered read, redacted export (T7)" \
   cargo test -p aether-facade --test m414_logs
 
-step "[A]" "Tailscale direct path with two local peers and a fake DERP: punch, fall back, recover after network change, UDP (T8, T9)" \
+step "[A]" "Tailscale path choice: lowest RTT, 20% x2 debounce, missed pings / silence -> DERP, network change, IPv6, candidate cap, status fields (T8; see Q33)" \
   cargo test -p aether-engine --test tailscale_direct
 
 step "[A]" "earlier import / decision-trace regressions unchanged" \
@@ -55,5 +55,6 @@ human "Export to Clash and Shadowrocket and import each in that app: it works; t
 human "Policy 'home Wi-Fi -> direct': on home Wi-Fi ipinfo shows the home IP; on 5G it goes back to the proxy without opening the app"
 human "Connection log on for half a day; after closing and reopening the app the log is still there; the exported file has no node passwords"
 human "In beginner mode, every reachable page is understandable and no entry is dead"
+human "With Tailscale on, a DNS query to the home router (UDP through the tailnet, T9) gets an answer"
 human "On 5G with Tailscale on, the home router is reachable and Settings shows 'direct'; after switching Wi-Fi <-> 5G direct comes back within seconds"
 finish
