@@ -213,3 +213,64 @@
 - **选项**：(a) 单独的状态文件（现做法）；(b) 从持久日志里解析事件文字（日志可能被关、被删，文字也会变）。
 - **推荐**：(a)。
 - **状态**：provisional
+
+### Q35 脚本用哪个 JS 引擎（M4.15 T9；改 ADR-0010）
+- **阻塞**：M4.15 批 B 全部。碰红线（隧道内存）且要改已 Accepted 的 ADR-0010，必须维护者决定。
+- **背景**：ADR-0010 规定不用 JS 运行时、只做 ≤ 512 KiB 的表达式子集。真实 Surge / QX / Loon 脚本是完整 JS（ES2017+、Promise、二进制 body），子集跑不了。
+- **选项**：(a) QuickJS-ng（`rquickjs`），在 Rust 里，新 crate `aether-script`；(b) JavaScriptCore 放在 Swift 壳里，每个请求回调一次；(c) Boa（纯 Rust）；(d) 维持子集，放弃"兼容"。
+- **推荐**：(a)。理由与代价见 ADR-0023（数据面二进制约 +1 MiB，引入 C 代码）。
+- **状态**：待维护者决定
+
+### Q36 脚本与 MITM 的内存 / 时间上限（M4.15 T4、T9、T12；`budgets.toml`）
+- **阻塞**：M4.15 T9、T12。数字要进 `budgets.toml`（受保护）。
+- **推荐初值**：脚本堆上限 `ios_script_heap_mib_max = 6`；脚本超时 `script_timeout_ms_max = 2000`（脚本可调小不可调大）；单条 body 缓冲 `http_body_buffer_kib_max = 2048`；叶子证书缓存 64 张（沿用 ADR-0010，放 `aether_engine::limits`）。同一时刻只跑一个脚本。`Warning` 压力跳过脚本，`Critical` 停止对新连接解密。
+- **说明**：现在隧道稳态的真机读数没有最近记录；如果 `[H]` 4 测出来超目标，先调小堆上限与 body 上限，再考虑 ADR-0023 的退路（脚本只在 App 前台时跑）。
+- **状态**：待维护者决定（加键）
+
+### Q37 隧道怎么拿到 MITM CA 私钥（M4.15 T3、T4）
+- **阻塞**：M4.15 T3。碰隐私红线（SPEC §5.4）与 facade。
+- **背景**：私钥只能在 Keychain。App 和隧道目前都没有用过 Keychain，工程里也没有 `keychain-access-groups`。
+- **选项**：(a) 两个进程都由 Rust 用 `security-framework` 读写同一个共享访问组，Swift 不碰；(b) Swift 壳读 Keychain，经新的数据面方法把私钥传给 Rust；(c) 私钥存共享目录文件（违反红线）。
+- **推荐**：(a)。属性 `AfterFirstUnlockThisDeviceOnly`、不进 iCloud 钥匙串；锁屏重启后首次解锁前 MITM 不生效（流量照常直通）。
+- **状态**：待维护者决定
+
+### Q38 脚本持久存储放哪、要不要加密（M4.15 T11）
+- **阻塞**：M4.15 T11。新的共享目录文件格式，且内容常含 Cookie / Token。
+- **选项**：(a) `shared/state/script_store.bin`，AES-256-GCM，密钥在 Keychain；(b) 明文文件，靠 iOS 文件保护；(c) 经 IPC 由 App 写 SQLite（App 不在时写不了）。
+- **推荐**：(a)，格式见 ADR-0024。
+- **状态**：待维护者决定
+
+### Q39 脚本看到哪个 App 的环境（M4.15 T9）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **背景**：很多脚本用 `Env.js` 一类代码，按 `$task`（QX）、`$loon`、`$environment['surge-version']` 判断自己在哪个 App，走不同分支，`$done` 的形状也不同。
+- **选项**：(a) 按脚本来源给对应 App 的全局对象（来自 QX 的只见 QX API，Loon 同理，Surge / Shadowrocket / 未知来源见 Surge API）；(b) 所有 API 同时暴露。
+- **推荐**：(a)。(b) 下 `Env.js` 会先认成 QX，Surge 脚本就走了作者没测过的分支。
+- **状态**：provisional
+
+### Q40 是否做 HTTP/2 MITM（M4.15 T4）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **选项**：(a) 本里程碑只做 HTTP/1.1，对客户端 ALPN 只给 `http/1.1`；客户端只肯 h2 时放行不解密并记录；(b) 同时做 h2。
+- **推荐**：(a)。绝大多数 App 会退回 1.1；h2 工作量与内存都大，等真机发现确实需要再单开。
+- **状态**：provisional
+
+### Q41 证书固定的 App 怎么办（M4.15 T4）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **推荐**：同一域名客户端两次拒绝我们的证书 → 该域名放行（不解密）1 小时，MITM 页可见、可手动清除。不内置"永不解密"名单（隐私红线：不内置内容；名单还会过时）。
+- **状态**：provisional
+
+### Q42 隧道里的脚本怎么发通知（M4.15 T11、T13）
+- **阻塞**：M4.15 T11。是一个从 Rust 到 Swift 的回调，属于 facade 变化。
+- **选项**：(a) 数据面 facade 新增回调接口 `ScriptEventSink`，PacketTunnel 实现为发本地通知；每脚本每分钟 ≤ 3 条，超出丢弃并计数；(b) 壳定时轮询数据面取通知（耗电）；(c) 只写文件，App 打开时显示（等于没有通知）。
+- **推荐**：(a)。不是逐包也不是遥测，频率受限，不违反"无逐包回调"红线。
+- **状态**：待维护者决定
+
+### Q43 模块远程更新哪些要确认（M4.15 T15）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **选项**：(a) 新增 MITM 域名、新增或改动脚本 → 进"待处理更新"，确认后生效；只改规则 / 改写的直接生效并记配置历史；(b) 全部直接生效；(c) 全部要确认。
+- **推荐**：(a)。见 ADR-0025。
+- **状态**：provisional
+
+### Q44 响应压缩怎么处理（M4.15 T5）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **推荐**：只在要处理 body 的 URL 上把请求的 `Accept-Encoding` 改成 `gzip, deflate`，用 `flate2`（`miniz_oxide`，纯 Rust）解压；服务端仍回 `br` 等时跳过 body 处理并记录。不加 brotli 解码器（体积与内存）。
+- **状态**：provisional

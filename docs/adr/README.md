@@ -17,3 +17,7 @@
 | 0019 | 按 Wi-Fi 名自动切换：`runtime.bin` schema 4 与数据面覆盖层 | Accepted |
 | 0020 | 持久日志：位置、格式、写入方式与隐私 | Accepted |
 | 0021 | Tailscale 直连：端点上报、IPv6、按往返时间选路、切网重打 | Accepted |
+| 0022 | HTTPS MITM 与 HTTP 改写引擎 | Proposed |
+| 0023 | 脚本引擎 QuickJS-ng（部分取代 ADR-0010 §2） | Proposed |
+| 0024 | `runtime.bin` schema 5、代际脚本文件、加密脚本存储 | Proposed |
+| 0025 | 模块：格式、参数、合并顺序、更新确认 | Proposed |

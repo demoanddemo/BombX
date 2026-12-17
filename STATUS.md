@@ -4,6 +4,7 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
+- **Latest (2026-12-18, later)**: Owner asked to start MITM + HTTP rewrite, a Surge / QX compatible script engine and module import, plan first. **M4.15** plan written, docs only: `docs/plans/M4.15.md` (three batches A MITM + rewrite / B scripts / C modules, T0–T18), gate proposal `docs/plans/M4.15/gate_proposal.sh`, ADR-0022 (MITM + HTTP engine), ADR-0023 (QuickJS-ng script engine, would supersede the script clause of the Accepted ADR-0010), ADR-0024 (`runtime.bin` schema 5, `gen-N/scripts/`, encrypted script store), ADR-0025 (modules), all Proposed; Q35–Q44. Must be answered before code (red line / facade / format): Q35, Q36 (+ `budgets.toml` keys), Q37, Q38, Q42. Stopped for owner review (AGENTS.md §4.2). No code changed.
 - **Latest (2026-12-18)**: **M4.14** code complete (owner approved the plan "按推荐来": ADR-0019 / 0020 / 0021, Q24–Q29 as recommended). T1–T12 done: QX / Loon import with remote lists and skipped-section report; `export_profile` (six formats, share copy without secrets); per-network policies stored in the core, compiled into `runtime.bin` schema 4, applied by the data plane on new connections from the Wi-Fi name the PacketTunnel reads (`notify_wifi`, wifi-info entitlement); persistent log in `shared/logs/` (events on, connections off, 1 / 3 / 7 days, 20 MiB, redacted); Tailscale direct path by lowest RTT incl. IPv6, re-punch on network change, UDP via smoltcp; UniFFI / FRB; iOS pages (Wi-Fi 规则, 日志, 导出配置, import report, beginner / expert mode, Tailscale path). Gate proposal self-test PASS (exit 0); iOS + macOS signed builds succeed; installed on the iPhone 2026-12-18. Provisional: Q30–Q33. Deviations in `docs/plans/M4.14.md` "实现说明". Facade additions: `export_profile`, `ExportFormat`, `ExportResult`, `list/save/delete/move_network_policy`, `vpn_off_wifi_names`, `NetworkPolicy` / `NetworkMatch` / `NetworkRouteMode` / `NetworkSelection`, `ImportReport.skipped_sections / remote_lists_total / remote_lists_fetched / network_policies_added`, `SkippedSectionView`, `get/set_log_settings`, `list_log_days`, `read_log`, `export_log`, `delete_logs`, `LogSettings` / `LogKind` / `LogDay` / `LogEntry` / `LogPage`, `TailscalePeerView.path / endpoint / rtt_ms / last_change_reason`; data plane `notify_wifi`.
 - **Latest (2026-12-17, later)**: Owner "把没开始的开始吧" → **M4.14** plan written (1.0 features except MITM / scripts / modules / other platforms): QX / Loon import, export, Wi-Fi network policies, persistent log, beginner / expert mode, Tailscale direct path. Docs only: `docs/plans/M4.14.md`, gate proposal `docs/plans/M4.14/gate_proposal.sh`, ADR-0019 / 0020 / 0021 (Proposed), Q24–Q29. Stopped for owner review (AGENTS.md §4.2). Branch `claude/project-thread-nfaa5z`.
 - **Latest (2026-12-17)**: **M4.13** update guardrails code complete (owner approved the plan "按推荐来": ADR-0018 Accepted, Q19 (a), Q21 (b), Q20/Q22 defaults). T1–T9 done; gate proposal self-test PASS (exit 0); iOS + macOS build, not installed (owner: build only; ask before installing). Facade additions: `list_protected_services`, `save_protected_service`, `delete_protected_service`, `check_protected_services`, `list_pending_updates`, `apply_pending_update`, `discard_pending_update`, `list_config_versions`, `restore_config_version`, types `NodeRef` / `ProtectedService` / `ProtectionStatus` / `RouteOutcome` / `ProtectionItem` / `ProtectionReport` / `PendingUpdate` / `ConfigVersionView` / `RestoreResult`, `SubscriptionUpdateReport.pending_update_id` (+ UniFFI / FRB). Group cycles with an exit are warnings, dead cycles refuse to compile (Q23 (a), confirmed by the owner). Untracked `apple/AetherProxy.xcodeproj`, `apple/Generated/`, `apple/Info-*.plist` are XcodeGen output, not source.
@@ -14,6 +15,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after the M4.15 plan (docs only) |
 | 2026-12-18 | `docs/plans/M4.14/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (all baseline steps + fixtures, `m414_import`, `export_roundtrip`, `m414_export`, `aether-runtime`, `m414_network_policy`, `network_policy`, `logfile`, `m414_logs`, `tailscale_direct` 8/8, regressions, UniFFI / FRB, data-plane clippy, isolation) |
 | 2026-12-18 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after each of M4.14 T5–T11 |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after the M4.14 plan (docs only) |
@@ -75,6 +77,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
+- M4.15: owner reviews `docs/plans/M4.15.md`, ADR-0022–0025, answers Q35 / Q36 / Q37 / Q38 / Q42 (others have recommended defaults). No code until approved. Owner 2026-12-18: T0–T18 code will be written by cloud tasks on GitHub; this local session pulls each finished task, builds, and runs the gate.
 - M4.14: owner copies `docs/plans/M4.14/gate_proposal.sh` → `scripts/gates/m4_14.sh`, says whether to install on the iPhone, then the 7 `[H]` items in the gate (real QX / Loon configs, export into Clash / Shadowrocket, home Wi-Fi → direct without opening the app, log survives restart, beginner walkthrough, Tailscale UDP DNS, 5G direct path). Confirm Q30–Q33.
 
 Owner verification list (nothing below can be done by the agent):
@@ -93,6 +96,7 @@ Owner verification list (nothing below can be done by the agent):
 - Keep internal crate/script names as `aether-*` (protected paths untouched) while using `BombX` as the repository and product display name (approved by owner 2026-12-15).
 
 ## Questions raised this session
+- 2026-12-18: Q35–Q44 (M4.15). Blocking: Q35 JS engine, Q36 limits / budget keys, Q37 CA key in Keychain, Q38 script store encryption, Q42 notification callback.
 - Q2 and Q6 resolved 2026-12-15 (see `docs/OPEN_QUESTIONS.md` "已决"). Remaining M1 optional questions: Q1 (GEO data source, default skip with `GeoDataUnavailable`), Q3 (reference hardware for `arule_bench`), Q7 (Shadowrocket extra sections).
 - 2026-12-17: raised Q12 (data-plane regex engine, recommend `regex-lite`), Q13 (GEO data facade methods), Q14 (complex-rule bench budget key); M4.6 also needs Q1 answered (recommend (a) user-supplied URLs, empty by default).
 
@@ -102,6 +106,7 @@ Owner verification list (nothing below can be done by the agent):
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-18 — Owner: MITM / HTTP rewrite, script engine, modules — plan first. Read the code: no MITM at all; M4.5 rewrite is wildcard-only and only on the local proxy's plain HTTP; modules only feed 5 `[Rule]` types; QX / Loon rewrite / script / MITM sections skipped (Q24); no Keychain use anywhere yet. Wrote M4.15 plan + gate proposal + ADR-0022–0025 + Q35–Q44; docs only.
 - 2026-12-18 — Owner: Wi-Fi 规则 should detect the current Wi-Fi and keep a record; updating subscriptions gave no feedback. Added the tunnel's network record `shared/state/network_history.json` (Q34 provisional; engine `nethistory`, facade `network_history()` + `NetworkHistoryView` / `SeenWifiView` / `NetworkEventView`, UniFFI / FRB), app reads the current Wi-Fi (wifi-info entitlement on the app too), Wi-Fi 规则 page shows current network, rule in effect, Wi-Fi seen before and a 切换记录 page; subscription updates show a result banner (counts, added / removed, held, failures). `baseline.sh` PASS (exit 0); iOS + macOS build.
 - 2026-12-18 — Owner "ok": signed Debug build of the M4.14 tip installed on the iPhone 13 Pro Max via `devicectl` and launched. `[H]` items now possible on device.
 - 2026-12-18 — M4.14 implemented per the approved plan: commits `0ea0146` … `4ac7562` (T1–T11), each after `baseline.sh` PASS. Gate proposal PASS (exit 0); iOS + macOS signed build (PacketTunnel signed with wifi-info). Not installed.
