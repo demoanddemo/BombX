@@ -7,8 +7,9 @@ use aether_facade::{
     GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
     ModuleAuditReport, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
     RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
-    SpeedtestResult, SubscriptionImportOptions, SubscriptionView, TailscaleStatusView,
-    TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
+    SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView,
+    TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick,
+    UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -322,6 +323,33 @@ impl FrbControlPlane {
 
     pub fn refresh_all_subscriptions(&self) -> Result<u32, AetherError> {
         self.inner.refresh_all_subscriptions()
+    }
+
+    pub fn rename_subscription(
+        &self,
+        profile_id: String,
+        name: String,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner.rename_subscription(profile_id, name)
+    }
+
+    pub fn get_subscription_report(
+        &self,
+        profile_id: String,
+    ) -> Result<Option<SubscriptionUpdateReport>, AetherError> {
+        self.inner.get_subscription_report(profile_id)
+    }
+
+    pub fn get_subscription_auto_update_hours(&self) -> Result<u32, AetherError> {
+        self.inner.get_subscription_auto_update_hours()
+    }
+
+    pub fn set_subscription_auto_update_hours(&self, hours: u32) -> Result<(), AetherError> {
+        self.inner.set_subscription_auto_update_hours(hours)
+    }
+
+    pub fn refresh_due_subscriptions(&self) -> Result<Vec<SubscriptionUpdateReport>, AetherError> {
+        self.inner.refresh_due_subscriptions()
     }
 
     pub fn add_subscription_with_options(

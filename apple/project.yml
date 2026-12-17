@@ -54,6 +54,10 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: "Scan QR codes to import network configurations."
         NSLocalNetworkUsageDescription: "Fetch subscriptions and connect to proxy servers, routers and the Wi-Fi dashboard on your local network."
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.X7C6U5RBVY.bombx.subscription-refresh
+        UIBackgroundModes:
+          - fetch
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

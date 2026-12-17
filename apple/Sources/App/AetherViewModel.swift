@@ -30,6 +30,8 @@ final class AetherViewModel: ObservableObject {
     @Published var ruleTestResult: RuleTestResult? = nil
     @Published var hostMappings: [HostMappingView] = []
     @Published var fakeIpRange: String = ""
+    @Published var subscriptionAutoUpdateHours: UInt32 = 24
+    @Published var subscriptionReport: SubscriptionUpdateReport?
     @Published var dnsLookupResult: DnsLookupResult? = nil
     @Published var dailyTraffic: [DailyTrafficView] = []
     @Published var localProxyConfig: LocalProxyConfig = LocalProxyConfig(enabled: false, port: 7890, allowLan: false)
@@ -118,6 +120,7 @@ final class AetherViewModel: ObservableObject {
         case .active:
             subscribeTelemetryIfNeeded()
             refreshViews()
+            refreshDueSubscriptions()
         case .background:
             unsubscribeTelemetryIfNeeded()
         default:
@@ -135,6 +138,7 @@ final class AetherViewModel: ObservableObject {
             self.rules = try facade.listRules()
             self.hostMappings = try facade.listHostMappings()
             self.fakeIpRange = try facade.getFakeIpRange()
+            self.subscriptionAutoUpdateHours = try facade.getSubscriptionAutoUpdateHours()
             self.dailyTraffic = try facade.getDailyTraffic(days: 7)
             self.localProxyConfig = try facade.getLocalProxyConfig()
             self.takeoverMode = try facade.getTakeoverMode()
@@ -864,6 +868,52 @@ final class AetherViewModel: ObservableObject {
             self.probeMethod = method
             self.lastError = nil
         } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Updates subscriptions older than the auto-update interval (M4.11).
+    /// Runs quietly: failures land in each subscription's report.
+    func refreshDueSubscriptions(completion: ((Bool) -> Void)? = nil) {
+        guard let facade else { completion?(false); return }
+        DispatchQueue.global(qos: .utility).async {
+            let reports = (try? facade.refreshDueSubscriptions()) ?? []
+            DispatchQueue.main.async { [weak self] in
+                if !reports.isEmpty { self?.refreshViews() }
+                completion?(reports.allSatisfy { $0.error == nil })
+            }
+        }
+    }
+
+    func setSubscriptionAutoUpdateHours(_ hours: UInt32) {
+        guard let facade else { return }
+        do {
+            try facade.setSubscriptionAutoUpdateHours(hours: hours)
+            self.subscriptionAutoUpdateHours = hours
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func renameSubscription(profileId: String, name: String) {
+        guard let facade else { return }
+        do {
+            _ = try facade.renameSubscription(profileId: profileId, name: name)
+            self.lastError = nil
+            refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func loadSubscriptionReport(profileId: String) {
+        guard let facade else { return }
+        do {
+            self.subscriptionReport = try facade.getSubscriptionReport(profileId: profileId)
+            self.lastError = nil
+        } catch {
+            self.subscriptionReport = nil
             self.lastError = describeError(error)
         }
     }

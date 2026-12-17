@@ -85,6 +85,11 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_probe_method(&self) -> Result<String, AetherError>`
 - `set_probe_method(&self, method: String) -> Result<(), AetherError>`
 - `refresh_all_subscriptions(&self) -> Result<u32, AetherError>`
+- `rename_subscription(&self, profile_id: String, name: String) -> Result<SubscriptionView, AetherError>`
+- `get_subscription_report(&self, profile_id: String) -> Result<Option<SubscriptionUpdateReport>, AetherError>`
+- `get_subscription_auto_update_hours(&self) -> Result<u32, AetherError>`
+- `set_subscription_auto_update_hours(&self, hours: u32) -> Result<(), AetherError>`
+- `refresh_due_subscriptions(&self) -> Result<Vec<SubscriptionUpdateReport>, AetherError>`
 - `run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError>`
 - `run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError>`
 - `simulate_rule(&self, url_or_domain: String, ip: Option<String>, port: Option<u16>) -> Result<RuleSimulationReport, AetherError>`
@@ -131,6 +136,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `TransportKind` | `Tcp`, `Udp` |
 | enum | `RoutingMode` | `Rule`, `Global`, `Direct` |
 | struct | `SubscriptionView` | `profile_id: String`, `name: String`, `source_url: Option<String>`, `node_count: u32`, `updated_at_ms: u64`, `upload_bytes: Option<u64>`, `download_bytes: Option<u64>`, `total_bytes: Option<u64>`, `expire_unix: Option<u64>` |
+| struct | `SubscriptionUpdateReport` | `profile_id: String`, `name: String`, `updated_at_ms: u64`, `error: Option<String>`, `node_count: u32`, `added_nodes: Vec<String>`, `removed_nodes: Vec<String>`, `added_total: u32`, `removed_total: u32`, `duplicates_skipped: u32`, `filtered_out: u32`, `renamed_duplicates: u32`, `warnings: Vec<ParseWarning>` |
 | struct | `RuleView` | `id: String`, `match_kind: String`, `pattern: String`, `target: String`, `is_user_override: bool` |
 | struct | `RuleTestResult` | `domain: String`, `matched_rule: String`, `action: String`, `rule_priority: Option<u32>` |
 | struct | `HostMappingView` | `domain: String`, `ip: String` |

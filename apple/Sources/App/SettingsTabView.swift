@@ -155,6 +155,23 @@ struct SettingsTabView: View {
                     }
                     .disabled(vm.isBusy)
 
+                    Picker(
+                        selection: Binding(
+                            get: { vm.subscriptionAutoUpdateHours },
+                            set: { vm.setSubscriptionAutoUpdateHours($0) }
+                        )
+                    ) {
+                        Text("关闭").tag(UInt32(0))
+                        Text("每 1 小时").tag(UInt32(1))
+                        Text("每 6 小时").tag(UInt32(6))
+                        Text("每 12 小时").tag(UInt32(12))
+                        Text("每天").tag(UInt32(24))
+                        Text("每 3 天").tag(UInt32(72))
+                        Text("每周").tag(UInt32(168))
+                    } label: {
+                        Label("自动更新订阅", systemImage: "clock.arrow.circlepath")
+                    }
+
                     NavigationLink {
                         ModulesSubView(vm: vm)
                     } label: {

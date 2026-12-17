@@ -1,5 +1,8 @@
 import SwiftUI
 import AetherKit
+#if os(iOS)
+import BackgroundTasks
+#endif
 
 @main
 struct BombXApp: App {
@@ -44,6 +47,9 @@ struct BombXApp: App {
             .preferredColorScheme(colorScheme)
             .onChange(of: scenePhase) { newPhase in
                 vm.handleScenePhase(newPhase)
+                #if os(iOS)
+                if newPhase == .background { Self.scheduleSubscriptionRefresh() }
+                #endif
             }
             .onOpenURL { url in
                 guard url.scheme?.lowercased() == "bombx" else { return }
@@ -72,5 +78,28 @@ struct BombXApp: App {
                 }
             }
         }
+        #if os(iOS)
+        .backgroundTask(.appRefresh(Self.subscriptionRefreshTaskId)) {
+            // M4.11: automatic subscription updates while the app is away.
+            Self.scheduleSubscriptionRefresh()
+            await withCheckedContinuation { cont in
+                Task { @MainActor in
+                    vm.refreshDueSubscriptions { _ in cont.resume() }
+                }
+            }
+        }
+        #endif
     }
+
+    #if os(iOS)
+    static let subscriptionRefreshTaskId = "com.X7C6U5RBVY.bombx.subscription-refresh"
+
+    /// Asks iOS for a background refresh in about an hour; the facade decides
+    /// which subscriptions are actually due.
+    static func scheduleSubscriptionRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: subscriptionRefreshTaskId)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 3600)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+    #endif
 }

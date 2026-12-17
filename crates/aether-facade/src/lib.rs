@@ -163,6 +163,32 @@ pub struct SubscriptionView {
     pub expire_unix: Option<u64>,
 }
 
+/// Outcome of the latest fetch of one subscription (M4.11): what changed and
+/// what was skipped. Kept per subscription until the next fetch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubscriptionUpdateReport {
+    pub profile_id: String,
+    pub name: String,
+    pub updated_at_ms: u64,
+    /// `None` = fetched and parsed; otherwise why the update failed (the
+    /// previous nodes stay in use).
+    pub error: Option<String>,
+    pub node_count: u32,
+    /// Node names new since the previous fetch (at most 50).
+    pub added_nodes: Vec<String>,
+    /// Node names gone since the previous fetch (at most 50).
+    pub removed_nodes: Vec<String>,
+    pub added_total: u32,
+    pub removed_total: u32,
+    /// Identical nodes (same server, port and credentials) skipped.
+    pub duplicates_skipped: u32,
+    /// Nodes dropped by the subscription's filter or node cap.
+    pub filtered_out: u32,
+    /// Nodes renamed because another node already had their name.
+    pub renamed_duplicates: u32,
+    pub warnings: Vec<ParseWarning>,
+}
+
 /// Read-only view of a routing rule (user override or subscription rule).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleView {
@@ -822,7 +848,8 @@ mod control_plane_impl {
         ConnectionSummary, DailyTrafficView, ErrorCode, GroupStrategy, GroupView, HostMappingView,
         ImportReport, LocalProxyConfig, ModuleView, NodeView, ParseWarning, ParseWarningCode,
         ProxyProtocol, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleMatchKind,
-        RuleTestResult, RuleView, SubscriptionImportOptions, SubscriptionView, WarningScope,
+        RuleTestResult, RuleView, SubscriptionImportOptions, SubscriptionUpdateReport,
+        SubscriptionView, WarningScope,
     };
 
     #[derive(Default)]
@@ -2169,6 +2196,7 @@ mod control_plane_impl {
         state.next_profile_seq = state.next_profile_seq.saturating_add(1);
         let profile_id = format!("profile-{}", state.next_profile_seq);
         outcome.profile.profile_id = profile_id.clone();
+        let _ = make_node_names_unique(&mut outcome.profile);
         ensure_default_group(&mut outcome.profile);
 
         let updated_at_ms = now_ms();
@@ -3396,6 +3424,9 @@ mod control_plane_impl {
         options: Option<&SubscriptionImportOptions>,
     ) -> Result<SubscriptionView, AetherError> {
         let mut outcome = parse_subscription(&fetched.body).map_err(map_ir_err)?;
+        // M4.11: the same URL added again refreshes the existing subscription.
+        let existing_profile_id =
+            existing_profile_id.or_else(|| find_subscription_by_url(state, url));
         let profile_id = match existing_profile_id {
             Some(id) => id.to_string(),
             None => {
@@ -3404,10 +3435,18 @@ mod control_plane_impl {
             }
         };
         outcome.profile.profile_id = profile_id.clone();
+        let parsed_nodes = outcome.profile.nodes.len();
         if let Some(opts) = options {
             apply_subscription_options(&mut outcome.profile, opts);
         }
+        let filtered_out = parsed_nodes.saturating_sub(outcome.profile.nodes.len());
+        let renamed_duplicates = make_node_names_unique(&mut outcome.profile);
         ensure_default_group(&mut outcome.profile);
+        let previous_names: Vec<String> = state
+            .profiles
+            .get(&profile_id)
+            .map(|p| p.nodes.iter().map(|n| n.name.clone()).collect())
+            .unwrap_or_default();
 
         if let Some(store) = &state.storage
             && let Some(opts) = options
@@ -3473,6 +3512,44 @@ mod control_plane_impl {
             expire_unix: fetched.user_info.expire_unix,
         };
 
+        let new_names: Vec<String> = outcome
+            .profile
+            .nodes
+            .iter()
+            .map(|n| n.name.clone())
+            .collect();
+        let added: Vec<String> = new_names
+            .iter()
+            .filter(|n| !previous_names.contains(n))
+            .cloned()
+            .collect();
+        let removed: Vec<String> = previous_names
+            .iter()
+            .filter(|n| !new_names.contains(n))
+            .cloned()
+            .collect();
+        let duplicates_skipped = outcome
+            .warnings
+            .iter()
+            .filter(|w| w.code == IrWarnCode::DuplicateNode)
+            .count();
+        let report = SubscriptionUpdateReport {
+            profile_id: profile_id.clone(),
+            name: view.name.clone(),
+            updated_at_ms: view.updated_at_ms,
+            error: None,
+            node_count,
+            added_total: added.len() as u32,
+            removed_total: removed.len() as u32,
+            added_nodes: added.into_iter().take(REPORT_NAME_LIMIT).collect(),
+            removed_nodes: removed.into_iter().take(REPORT_NAME_LIMIT).collect(),
+            duplicates_skipped: duplicates_skipped as u32,
+            filtered_out: filtered_out as u32,
+            renamed_duplicates,
+            warnings: map_parse_warnings(std::mem::take(&mut outcome.warnings)),
+        };
+        save_subscription_report(state, &report);
+
         state.profiles.insert(profile_id.clone(), outcome.profile);
         state
             .subscription_views
@@ -3482,6 +3559,202 @@ mod control_plane_impl {
         // Automatically compile & activate so newly fetched / refreshed subscriptions take effect.
         let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
         Ok(view)
+    }
+
+    const REPORT_NAME_LIMIT: usize = 50;
+    const AUTO_UPDATE_SETTING: &str = "subscription_auto_update_hours";
+    /// Default automatic update interval (M4.11, provisional).
+    const AUTO_UPDATE_DEFAULT_HOURS: u32 = 24;
+    const AUTO_UPDATE_MAX_HOURS: u32 = 168;
+
+    fn normalize_sub_url(url: &str) -> String {
+        url.trim().trim_end_matches('/').to_string()
+    }
+
+    fn find_subscription_by_url<'a>(state: &'a ControlPlaneState, url: &str) -> Option<&'a str> {
+        let want = normalize_sub_url(url);
+        state
+            .subscription_views
+            .values()
+            .find(|v| {
+                v.source_url.as_deref().map(normalize_sub_url).as_deref() == Some(want.as_str())
+            })
+            .map(|v| v.profile_id.as_str())
+    }
+
+    /// Appends ` 2`, ` 3`, … to later nodes whose name is already taken.
+    /// Node ids (what groups reference) are unchanged.
+    fn make_node_names_unique(profile: &mut ProfileIR) -> u32 {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut renamed = 0u32;
+        for node in &mut profile.nodes {
+            if seen.insert(node.name.clone()) {
+                continue;
+            }
+            let mut n = 2u32;
+            let mut candidate = format!("{} {n}", node.name);
+            while seen.contains(&candidate) {
+                n = n.saturating_add(1);
+                candidate = format!("{} {n}", node.name);
+            }
+            seen.insert(candidate.clone());
+            node.name = candidate;
+            renamed = renamed.saturating_add(1);
+        }
+        renamed
+    }
+
+    fn map_parse_warnings(warnings: Vec<aether_ir::ParseWarning>) -> Vec<ParseWarning> {
+        warnings
+            .into_iter()
+            .map(|w| ParseWarning {
+                scope: match w.scope {
+                    IrWarnScope::Node => WarningScope::Node,
+                    IrWarnScope::Group => WarningScope::Group,
+                    IrWarnScope::Rule => WarningScope::Rule,
+                },
+                index: w.index,
+                raw_name: w.raw_name,
+                code: map_parse_warn_code(w.code),
+                detail: w.detail,
+            })
+            .collect()
+    }
+
+    pub fn save_subscription_report(state: &ControlPlaneState, report: &SubscriptionUpdateReport) {
+        if let (Some(store), Ok(json)) = (&state.storage, serde_json::to_string(report)) {
+            let _ = store.set_setting(&format!("sub_report:{}", report.profile_id), &json);
+        }
+    }
+
+    pub fn get_subscription_report(
+        state: &ControlPlaneState,
+        profile_id: &str,
+    ) -> Result<Option<SubscriptionUpdateReport>, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(None);
+        };
+        Ok(store
+            .get_setting(&format!("sub_report:{profile_id}"))
+            .map_err(map_storage_err)?
+            .and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    /// Records a failed update; the subscription keeps its previous nodes.
+    pub fn record_subscription_failure(
+        state: &ControlPlaneState,
+        profile_id: &str,
+        error: &AetherError,
+    ) {
+        let Some(view) = state.subscription_views.get(profile_id) else {
+            return;
+        };
+        let report = SubscriptionUpdateReport {
+            profile_id: profile_id.to_string(),
+            name: view.name.clone(),
+            updated_at_ms: now_ms().max(0) as u64,
+            error: Some(error.message.clone()),
+            node_count: view.node_count,
+            added_nodes: Vec::new(),
+            removed_nodes: Vec::new(),
+            added_total: 0,
+            removed_total: 0,
+            duplicates_skipped: 0,
+            filtered_out: 0,
+            renamed_duplicates: 0,
+            warnings: Vec::new(),
+        };
+        save_subscription_report(state, &report);
+    }
+
+    pub fn rename_subscription(
+        state: &mut ControlPlaneState,
+        profile_id: &str,
+        name: &str,
+    ) -> Result<SubscriptionView, AetherError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "subscription name must not be empty",
+                false,
+            ));
+        }
+        let Some(view) = state.subscription_views.get_mut(profile_id) else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("subscription '{profile_id}' not found"),
+                false,
+            ));
+        };
+        view.name = name.to_string();
+        let view = view.clone();
+        if let Some(store) = &state.storage
+            && let Some(mut stored) = store
+                .load_subscription(profile_id)
+                .map_err(map_storage_err)?
+        {
+            stored.name = name.to_string();
+            store
+                .save_subscription_full(&stored)
+                .map_err(map_storage_err)?;
+        }
+        Ok(view)
+    }
+
+    pub fn get_subscription_auto_update_hours(
+        state: &ControlPlaneState,
+    ) -> Result<u32, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(AUTO_UPDATE_DEFAULT_HOURS);
+        };
+        Ok(store
+            .get_setting(AUTO_UPDATE_SETTING)
+            .map_err(map_storage_err)?
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(AUTO_UPDATE_DEFAULT_HOURS, |h| h.min(AUTO_UPDATE_MAX_HOURS)))
+    }
+
+    pub fn set_subscription_auto_update_hours(
+        state: &ControlPlaneState,
+        hours: u32,
+    ) -> Result<(), AetherError> {
+        if hours > AUTO_UPDATE_MAX_HOURS {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("auto update interval must be 0 (off) to {AUTO_UPDATE_MAX_HOURS} hours"),
+                false,
+            ));
+        }
+        let Some(store) = &state.storage else {
+            return Err(AetherError::new(
+                ErrorCode::InternalError,
+                "storage unavailable",
+                false,
+            ));
+        };
+        store
+            .set_setting(AUTO_UPDATE_SETTING, &hours.to_string())
+            .map_err(map_storage_err)
+    }
+
+    /// Remote subscriptions whose last fetch is older than the interval
+    /// (empty when automatic updates are off).
+    pub fn due_subscriptions(
+        state: &ControlPlaneState,
+        now_ms: u64,
+    ) -> Result<Vec<String>, AetherError> {
+        let hours = get_subscription_auto_update_hours(state)?;
+        if hours == 0 {
+            return Ok(Vec::new());
+        }
+        let interval_ms = u64::from(hours) * 3_600_000;
+        Ok(list_subscriptions(state)
+            .into_iter()
+            .filter(|v| v.source_url.is_some())
+            .filter(|v| now_ms.saturating_sub(v.updated_at_ms) >= interval_ms)
+            .map(|v| v.profile_id)
+            .collect())
     }
 
     pub fn list_subscriptions(state: &ControlPlaneState) -> Vec<SubscriptionView> {
@@ -6609,6 +6882,101 @@ impl ControlPlaneFacade {
             }
         }
         Ok(ok_count)
+    }
+
+    /// Renames a subscription; the name survives later updates (M4.11).
+    pub fn rename_subscription(
+        &self,
+        profile_id: String,
+        name: String,
+    ) -> Result<SubscriptionView, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::rename_subscription(&mut guard, &profile_id, &name)
+    }
+
+    /// Report of the latest update of a subscription (`None` before the
+    /// first URL fetch).
+    pub fn get_subscription_report(
+        &self,
+        profile_id: String,
+    ) -> Result<Option<SubscriptionUpdateReport>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_subscription_report(&guard, &profile_id)
+    }
+
+    /// Automatic update interval in hours (0 = off; default 24).
+    pub fn get_subscription_auto_update_hours(&self) -> Result<u32, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_subscription_auto_update_hours(&guard)
+    }
+
+    /// Sets the automatic update interval (0 = off, at most 168 hours).
+    pub fn set_subscription_auto_update_hours(&self, hours: u32) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_subscription_auto_update_hours(&guard, hours)
+    }
+
+    /// Updates every remote subscription whose last fetch is older than the
+    /// automatic update interval. The app calls this when it comes to the
+    /// foreground and from background refresh. Failures are recorded in the
+    /// subscription's report and do not stop the others.
+    pub fn refresh_due_subscriptions(&self) -> Result<Vec<SubscriptionUpdateReport>, AetherError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let due = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            control_plane_impl::due_subscriptions(&guard, now)?
+        };
+        let mut reports = Vec::with_capacity(due.len());
+        for id in due {
+            let result = self.refresh_subscription(id.clone());
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            if let Err(e) = &result {
+                control_plane_impl::record_subscription_failure(&guard, &id, e);
+            }
+            if let Some(report) = control_plane_impl::get_subscription_report(&guard, &id)? {
+                reports.push(report);
+            }
+        }
+        Ok(reports)
     }
 
     /// Runs concurrent Exit IP + AI & Streaming unlock checks (ChatGPT, Claude, Gemini, Netflix, YouTube, Disney+).

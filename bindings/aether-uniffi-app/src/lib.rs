@@ -356,6 +356,43 @@ impl From<aether_facade::SubscriptionView> for SubscriptionView {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct SubscriptionUpdateReport {
+    pub profile_id: String,
+    pub name: String,
+    pub updated_at_ms: u64,
+    pub error: Option<String>,
+    pub node_count: u32,
+    pub added_nodes: Vec<String>,
+    pub removed_nodes: Vec<String>,
+    pub added_total: u32,
+    pub removed_total: u32,
+    pub duplicates_skipped: u32,
+    pub filtered_out: u32,
+    pub renamed_duplicates: u32,
+    pub warnings: Vec<ParseWarning>,
+}
+
+impl From<aether_facade::SubscriptionUpdateReport> for SubscriptionUpdateReport {
+    fn from(r: aether_facade::SubscriptionUpdateReport) -> Self {
+        Self {
+            profile_id: r.profile_id,
+            name: r.name,
+            updated_at_ms: r.updated_at_ms,
+            error: r.error,
+            node_count: r.node_count,
+            added_nodes: r.added_nodes,
+            removed_nodes: r.removed_nodes,
+            added_total: r.added_total,
+            removed_total: r.removed_total,
+            duplicates_skipped: r.duplicates_skipped,
+            filtered_out: r.filtered_out,
+            renamed_duplicates: r.renamed_duplicates,
+            warnings: r.warnings.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct RuleView {
     pub id: String,
     pub match_kind: String,
@@ -1464,6 +1501,46 @@ impl ControlPlaneFacade {
         self.inner
             .refresh_subscription(profile_id)
             .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn rename_subscription(
+        &self,
+        profile_id: String,
+        name: String,
+    ) -> Result<SubscriptionView, AetherError> {
+        self.inner
+            .rename_subscription(profile_id, name)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn get_subscription_report(
+        &self,
+        profile_id: String,
+    ) -> Result<Option<SubscriptionUpdateReport>, AetherError> {
+        self.inner
+            .get_subscription_report(profile_id)
+            .map(|r| r.map(Into::into))
+            .map_err(Into::into)
+    }
+
+    pub fn get_subscription_auto_update_hours(&self) -> Result<u32, AetherError> {
+        self.inner
+            .get_subscription_auto_update_hours()
+            .map_err(Into::into)
+    }
+
+    pub fn set_subscription_auto_update_hours(&self, hours: u32) -> Result<(), AetherError> {
+        self.inner
+            .set_subscription_auto_update_hours(hours)
+            .map_err(Into::into)
+    }
+
+    pub fn refresh_due_subscriptions(&self) -> Result<Vec<SubscriptionUpdateReport>, AetherError> {
+        self.inner
+            .refresh_due_subscriptions()
+            .map(|v| v.into_iter().map(Into::into).collect())
             .map_err(Into::into)
     }
 

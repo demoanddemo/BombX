@@ -21,6 +21,10 @@ struct HomeDashboardView: View {
     @State private var showAddNode = false
     @State private var sortNodesByRtt = false
     @State private var expandedSubIds: Set<String> = []
+    @State private var renameTargetId: String?
+    @State private var renameDraft = ""
+    @State private var showReport = false
+    @State private var reportTargetName = ""
     @State private var localSectionExpanded = true
 
     private var routingModeLabel: String {
@@ -339,6 +343,26 @@ struct HomeDashboardView: View {
                                     Label("删除", systemImage: "trash")
                                 }
                             }
+                            .contextMenu {
+                                Button {
+                                    renameDraft = sub.name
+                                    renameTargetId = sub.profileId
+                                } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                                Button {
+                                    vm.loadSubscriptionReport(profileId: sub.profileId)
+                                    reportTargetName = sub.name
+                                    showReport = true
+                                } label: {
+                                    Label("更新报告", systemImage: "doc.text.magnifyingglass")
+                                }
+                                Button {
+                                    vm.refreshSubscription(profileId: sub.profileId)
+                                } label: {
+                                    Label("立即更新", systemImage: "arrow.clockwise")
+                                }
+                            }
 
                             if isExpanded && isActiveProfile {
                                 ForEach(displayedNodes, id: \.id) { node in
@@ -393,6 +417,27 @@ struct HomeDashboardView: View {
                 }
             }
             .navigationTitle(AetherSharedConstants.appName)
+            .alert(
+                "重命名订阅",
+                isPresented: Binding(
+                    get: { renameTargetId != nil },
+                    set: { if !$0 { renameTargetId = nil } }
+                )
+            ) {
+                TextField("名称", text: $renameDraft)
+                Button("取消", role: .cancel) { renameTargetId = nil }
+                Button("保存") {
+                    if let id = renameTargetId {
+                        vm.renameSubscription(profileId: id, name: renameDraft)
+                    }
+                    renameTargetId = nil
+                }
+            } message: {
+                Text("以后更新订阅也会保留这个名字。")
+            }
+            .sheet(isPresented: $showReport) {
+                SubscriptionReportView(report: vm.subscriptionReport, fallbackName: reportTargetName)
+            }
             .toolbar {
                 #if os(iOS)
                 ToolbarItem(placement: .navigationBarLeading) {
