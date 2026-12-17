@@ -104,6 +104,11 @@ final class AetherViewModel: ObservableObject {
     @Published var networkPolicies: [NetworkPolicy] = []
     @Published var logSettings: LogSettings? = nil
     @Published var logDays: [LogDay] = []
+    @Published var networkHistory: NetworkHistoryView? = nil
+    /// Wi-Fi name the app itself read (works with the VPN off).
+    @Published var currentWifiName: String? = nil
+    /// Short success notice shown as a banner on any page.
+    @Published var toastMessage: String? = nil
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -262,10 +267,51 @@ final class AetherViewModel: ObservableObject {
                 case .success:
                     self.lastError = nil
                     self.refreshViews()
+                    self.announceSubscriptionUpdates([profileId])
                 case .failure(let err):
                     self.lastError = describeError(err)
                 }
             }
+        }
+    }
+
+    /// Tells the user what an update did, from the reports the core keeps.
+    private func announceSubscriptionUpdates(_ profileIds: [String]) {
+        guard let facade else { return }
+        let reports = profileIds.compactMap { try? facade.getSubscriptionReport(profileId: $0) }
+        guard !reports.isEmpty else {
+            self.toastMessage = profileIds.isEmpty ? "没有可以更新的远程订阅" : "订阅已更新"
+            return
+        }
+        let failed = reports.filter { $0.error != nil }
+        let held = reports.filter { $0.error == nil && $0.pendingUpdateId != nil }
+        let ok = reports.filter { $0.error == nil && $0.pendingUpdateId == nil }
+        if reports.count == 1, let r = reports.first {
+            if let err = r.error {
+                self.lastError = "「\(r.name)」更新失败，继续用上次的节点：\(err)"
+            } else if r.pendingUpdateId != nil {
+                self.toastMessage = "「\(r.name)」的更新会影响受保护的服务，已暂缓，等你确认"
+            } else {
+                var line = "「\(r.name)」已更新：\(r.nodeCount) 个节点"
+                if r.addedTotal > 0 || r.removedTotal > 0 {
+                    line += "，新增 \(r.addedTotal)，移除 \(r.removedTotal)"
+                } else {
+                    line += "，没有变化"
+                }
+                self.toastMessage = line
+            }
+            return
+        }
+        var parts = ["已更新 \(ok.count) 个订阅"]
+        let added = ok.reduce(0) { $0 + Int($1.addedTotal) }
+        let removed = ok.reduce(0) { $0 + Int($1.removedTotal) }
+        if added > 0 || removed > 0 { parts.append("新增 \(added) 个、移除 \(removed) 个节点") }
+        if !held.isEmpty { parts.append("\(held.count) 个已暂缓等你确认") }
+        if failed.isEmpty {
+            self.toastMessage = parts.joined(separator: "，")
+        } else {
+            let names = failed.map { "「\($0.name)」" }.joined(separator: "、")
+            self.lastError = parts.joined(separator: "，") + "；\(names)更新失败，继续用上次的节点"
         }
     }
 
@@ -1176,10 +1222,12 @@ final class AetherViewModel: ObservableObject {
                 guard let self else { return }
                 self.isBusy = false
                 switch result {
-                case .success(let count):
-                    self.backupMessage = "已更新 \(count) 个远程订阅"
+                case .success:
                     self.lastError = nil
                     self.refreshViews()
+                    self.announceSubscriptionUpdates(
+                        self.subscriptions.filter { $0.sourceUrl != nil }.map(\.profileId)
+                    )
                 case .failure(let err):
                     self.lastError = describeError(err)
                 }
@@ -1390,6 +1438,24 @@ final class AetherViewModel: ObservableObject {
         } catch {
             self.lastError = describeError(error)
         }
+    }
+
+    func loadNetworkHistory() {
+        guard let facade else { return }
+        self.networkHistory = facade.networkHistory()
+    }
+
+    /// Reads the current Wi-Fi name. iOS allows it because this app installs
+    /// a VPN configuration (Access Wi-Fi Information); nil on cellular.
+    func fetchCurrentWifi() {
+        #if os(iOS)
+        NEHotspotNetwork.fetchCurrent { [weak self] network in
+            DispatchQueue.main.async {
+                let name = network?.ssid
+                self?.currentWifiName = (name?.isEmpty ?? true) ? nil : name
+            }
+        }
+        #endif
     }
 
     /// One-time move of the old Swift-only "scenes" into core policies.

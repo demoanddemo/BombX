@@ -1110,6 +1110,63 @@ impl From<NetworkPolicy> for aether_facade::NetworkPolicy {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SeenWifiView {
+    pub ssid: String,
+    pub last_seen_ms: u64,
+    pub times: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NetworkEventView {
+    pub t_ms: u64,
+    pub is_policy_change: bool,
+    pub network: String,
+    pub ssid: Option<String>,
+    pub policy: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NetworkHistoryView {
+    pub current_network: Option<String>,
+    pub current_wifi: Option<String>,
+    pub active_policy: Option<String>,
+    pub since_ms: u64,
+    pub recent_wifi: Vec<SeenWifiView>,
+    pub events: Vec<NetworkEventView>,
+}
+
+impl From<aether_facade::NetworkHistoryView> for NetworkHistoryView {
+    fn from(v: aether_facade::NetworkHistoryView) -> Self {
+        Self {
+            current_network: v.current_network,
+            current_wifi: v.current_wifi,
+            active_policy: v.active_policy,
+            since_ms: v.since_ms,
+            recent_wifi: v
+                .recent_wifi
+                .into_iter()
+                .map(|w| SeenWifiView {
+                    ssid: w.ssid,
+                    last_seen_ms: w.last_seen_ms,
+                    times: w.times,
+                })
+                .collect(),
+            events: v
+                .events
+                .into_iter()
+                .map(|e| NetworkEventView {
+                    t_ms: e.t_ms,
+                    is_policy_change: e.is_policy_change,
+                    network: e.network,
+                    ssid: e.ssid,
+                    policy: e.policy,
+                })
+                .collect(),
+        }
+    }
+}
+
 // --- M4.14: persistent log (ADR-0020) --------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -2767,6 +2824,10 @@ impl ControlPlaneFacade {
 
     pub fn vpn_off_wifi_names(&self) -> Result<Vec<String>, AetherError> {
         self.inner.vpn_off_wifi_names().map_err(Into::into)
+    }
+
+    pub fn network_history(&self) -> NetworkHistoryView {
+        self.inner.network_history().into()
     }
 
     pub fn get_log_settings(&self) -> LogSettings {

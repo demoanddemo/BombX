@@ -69,13 +69,82 @@ private func policySummary(_ p: NetworkPolicy) -> String {
     return parts.isEmpty ? "不改变" : parts.joined(separator: "，")
 }
 
+private struct PolicyDraft: Identifiable {
+    let id = UUID()
+    var existing: NetworkPolicy?
+    var ssid: String?
+}
+
+private func shortTime(_ ms: UInt64) -> String {
+    let d = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+    return d.formatted(date: Calendar.current.isDateInToday(d) ? .omitted : .abbreviated, time: .shortened)
+}
+
 struct NetworkPoliciesView: View {
     @ObservedObject var vm: AetherViewModel
-    @State private var editing: NetworkPolicy? = nil
-    @State private var adding = false
+    @State private var draft: PolicyDraft? = nil
+
+    private var currentWifi: String? { vm.currentWifiName ?? vm.networkHistory?.currentWifi }
+
+    private func hasRule(for ssid: String) -> Bool {
+        vm.networkPolicies.contains { if case .wifi(let s) = $0.matcher { return s == ssid } else { return false } }
+    }
 
     var body: some View {
         List {
+            Section {
+                if let wifi = currentWifi {
+                    LabeledContent("当前网络", value: "Wi-Fi「\(wifi)」")
+                } else if let net = vm.networkHistory?.currentNetwork {
+                    LabeledContent("当前网络", value: net)
+                } else {
+                    LabeledContent("当前网络", value: "未知")
+                }
+                LabeledContent("生效的规则", value: vm.networkHistory?.activePolicy ?? "无（按配置本身）")
+                if let wifi = currentWifi, !hasRule(for: wifi) {
+                    Button {
+                        draft = PolicyDraft(existing: nil, ssid: wifi)
+                    } label: {
+                        Label("为「\(wifi)」添加规则", systemImage: "plus.circle")
+                    }
+                }
+                NavigationLink {
+                    NetworkHistoryEventsView(vm: vm)
+                } label: {
+                    Label("切换记录", systemImage: "clock")
+                }
+            } footer: {
+                Text("「生效的规则」由隧道记录，VPN 关着时不更新。")
+            }
+
+            let others = (vm.networkHistory?.recentWifi ?? []).filter { $0.ssid != currentWifi }
+            if !others.isEmpty {
+                Section("连过的 Wi-Fi") {
+                    ForEach(others, id: \.ssid) { w in
+                        Button {
+                            draft = PolicyDraft(existing: nil, ssid: w.ssid)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(w.ssid).foregroundStyle(.primary)
+                                    Text("上次 \(shortTime(w.lastSeenMs)) · 连过 \(w.times) 次")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if hasRule(for: w.ssid) {
+                                    Text("已有规则").font(.caption2).foregroundStyle(.secondary)
+                                } else {
+                                    Image(systemName: "plus.circle").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             Section {
                 if vm.networkPolicies.isEmpty {
                     Text("还没有规则。比如在家里的 Wi-Fi 下全部直连，在公司 Wi-Fi 下走指定节点。")
@@ -84,7 +153,7 @@ struct NetworkPoliciesView: View {
                 }
                 ForEach(vm.networkPolicies, id: \.id) { p in
                     Button {
-                        editing = p
+                        draft = PolicyDraft(existing: p, ssid: nil)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
@@ -135,29 +204,69 @@ struct NetworkPoliciesView: View {
             ToolbarItem(placement: .navigationBarLeading) { EditButton() }
             #endif
             ToolbarItem(placement: .automatic) {
-                Button { adding = true } label: { Image(systemName: "plus") }
+                Button {
+                    draft = PolicyDraft(existing: nil, ssid: currentWifi.flatMap { hasRule(for: $0) ? nil : $0 })
+                } label: { Image(systemName: "plus") }
                     .accessibilityLabel("添加规则")
             }
         }
-        .sheet(isPresented: $adding) {
-            NetworkPolicyEditor(vm: vm, existing: nil)
-        }
-        .sheet(item: Binding(
-            get: { editing.map { IdentifiedPolicy(policy: $0) } },
-            set: { editing = $0?.policy }
-        )) { wrapped in
-            NetworkPolicyEditor(vm: vm, existing: wrapped.policy)
+        .sheet(item: $draft) { d in
+            NetworkPolicyEditor(vm: vm, existing: d.existing, presetSsid: d.ssid)
         }
         .onAppear {
             vm.loadNetworkPolicies()
             vm.migrateLegacyScenesIfNeeded()
+            vm.loadNetworkHistory()
+            vm.fetchCurrentWifi()
+        }
+        .refreshable {
+            vm.loadNetworkHistory()
+            vm.fetchCurrentWifi()
         }
     }
 }
 
-private struct IdentifiedPolicy: Identifiable {
-    let policy: NetworkPolicy
-    var id: String { policy.id }
+/// Network changes and rule switches, as the tunnel recorded them.
+struct NetworkHistoryEventsView: View {
+    @ObservedObject var vm: AetherViewModel
+
+    var body: some View {
+        List {
+            let events = vm.networkHistory?.events ?? []
+            if events.isEmpty {
+                Text("还没有记录。开着 VPN 换一次网络就会有。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(events.enumerated()), id: \.offset) { _, e in
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: e.isPolicyChange ? "arrow.triangle.branch" : (e.ssid != nil ? "wifi" : "antenna.radiowaves.left.and.right"))
+                        .foregroundStyle(e.isPolicyChange ? Color.accentColor : .secondary)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if e.isPolicyChange {
+                            Text(e.policy.map { "规则「\($0)」生效" } ?? "不再命中规则，按配置本身")
+                        } else {
+                            Text("连上 \(e.network)")
+                        }
+                        Text(e.isPolicyChange ? "在 \(e.network)" : (e.policy.map { "当时生效：\($0)" } ?? ""))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(shortTime(e.tMs))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("切换记录")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onAppear { vm.loadNetworkHistory() }
+        .refreshable { vm.loadNetworkHistory() }
+    }
 }
 
 private enum MatchKind: String, CaseIterable, Identifiable {
@@ -179,6 +288,7 @@ private enum ActionKind: String, CaseIterable, Identifiable {
 struct NetworkPolicyEditor: View {
     @ObservedObject var vm: AetherViewModel
     let existing: NetworkPolicy?
+    var presetSsid: String? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
@@ -190,6 +300,18 @@ struct NetworkPolicyEditor: View {
     @State private var selections: [NetworkSelection] = []
 
     private var groupNames: [String] { vm.groups.map(\.name) }
+
+    private var currentWifi: String? { vm.currentWifiName ?? vm.networkHistory?.currentWifi }
+
+    /// Current Wi-Fi first, then the ones the tunnel has seen.
+    private var ssidChoices: [String] {
+        var out: [String] = []
+        if let c = currentWifi { out.append(c) }
+        for w in vm.networkHistory?.recentWifi ?? [] where !out.contains(w.ssid) {
+            out.append(w.ssid)
+        }
+        return out
+    }
 
     private func members(of group: String) -> [String] {
         guard let g = vm.groups.first(where: { $0.name == group }) else { return [] }
@@ -206,11 +328,23 @@ struct NetworkPolicyEditor: View {
                         ForEach(MatchKind.allCases) { Text($0.rawValue).tag($0) }
                     }
                     if matchKind == .wifi {
-                        TextField("Wi-Fi 名称", text: $ssid)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .autocorrectionDisabled()
+                        HStack {
+                            TextField("Wi-Fi 名称", text: $ssid)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .autocorrectionDisabled()
+                            if !ssidChoices.isEmpty {
+                                Menu {
+                                    ForEach(ssidChoices, id: \.self) { name in
+                                        Button(name == currentWifi ? "\(name)（当前）" : name) { ssid = name }
+                                    }
+                                } label: {
+                                    Image(systemName: "wifi")
+                                }
+                                .accessibilityLabel("选择 Wi-Fi")
+                            }
+                        }
                     }
                 }
                 Section {
@@ -287,7 +421,14 @@ struct NetworkPolicyEditor: View {
 
     private func load() {
         globalGroup = groupNames.first ?? ""
-        guard let p = existing else { return }
+        guard let p = existing else {
+            // A new rule starts from the Wi-Fi the phone is on now.
+            if let preset = presetSsid ?? currentWifi {
+                matchKind = .wifi
+                ssid = preset
+            }
+            return
+        }
         name = p.name
         enabled = p.enabled
         switch p.matcher {

@@ -307,3 +307,48 @@ pub fn new_id(existing: &[NetworkPolicy]) -> String {
         n += 1;
     }
 }
+
+fn network_label(kind: &str, ssid: Option<&str>) -> String {
+    match (kind, ssid) {
+        (_, Some(name)) => format!("Wi-Fi「{name}」"),
+        ("cellular", None) => "蜂窝网络".to_string(),
+        ("wifi", None) => "Wi-Fi".to_string(),
+        _ => "Wi-Fi 或有线".to_string(),
+    }
+}
+
+/// Reads `shared/state/network_history.json` written by the tunnel (Q34).
+pub(crate) fn history(shared_dir: &std::path::Path) -> crate::NetworkHistoryView {
+    use aether_runtime::network_history::{NETWORK_HISTORY_FILE, NetworkHistoryFile};
+    let file: NetworkHistoryFile = std::fs::read(shared_dir.join(NETWORK_HISTORY_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let cur = file.current.as_ref();
+    crate::NetworkHistoryView {
+        current_network: cur.map(|c| network_label(&c.kind, c.ssid.as_deref())),
+        current_wifi: cur.and_then(|c| c.ssid.clone()),
+        active_policy: cur.and_then(|c| c.policy.clone()),
+        since_ms: cur.map_or(0, |c| c.since_ms),
+        recent_wifi: file
+            .wifi
+            .into_iter()
+            .map(|w| crate::SeenWifiView {
+                ssid: w.ssid,
+                last_seen_ms: w.last_seen_ms,
+                times: w.times,
+            })
+            .collect(),
+        events: file
+            .events
+            .into_iter()
+            .map(|e| crate::NetworkEventView {
+                t_ms: e.t_ms,
+                is_policy_change: e.kind == "policy",
+                network: network_label(&e.network_kind, e.ssid.as_deref()),
+                ssid: e.ssid,
+                policy: e.policy,
+            })
+            .collect(),
+    }
+}

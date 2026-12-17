@@ -10,6 +10,7 @@
 
 pub mod codec;
 pub mod model;
+pub mod network_history;
 
 /// File magic for `runtime.bin`.
 pub const MAGIC: [u8; 4] = *b"ARTB";

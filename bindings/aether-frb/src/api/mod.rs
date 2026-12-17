@@ -6,12 +6,13 @@ use aether_facade::{
     DailyTrafficView, DnsLookupResult, DomainPinEntry, DomainRouteExplanation, ExportFormat,
     ExportResult, GeoDataSources, GeoDataStatus, GroupView, HostMappingView, ImportReport,
     LocalProxyConfig, LogDay, LogKind, LogPage, LogSettings, MemoryPressureLevel,
-    ModuleAuditReport, ModuleView, NetworkPolicy, NodeView, PendingUpdate, ProtectedService,
-    ProtectionReport, RestoreResult, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
-    RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView, SiteDiagnosis,
-    SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin, SpeedtestResult,
-    SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView, TailscaleStatusView,
-    TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
+    ModuleAuditReport, ModuleView, NetworkHistoryView, NetworkPolicy, NodeView, PendingUpdate,
+    ProtectedService, ProtectionReport, RestoreResult, RewriteRuleView, RewriteTestResult,
+    RoutingMode, RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult,
+    RuleView, SiteDiagnosis, SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin,
+    SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView,
+    TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick,
+    UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -527,6 +528,10 @@ impl FrbControlPlane {
 
     pub fn vpn_off_wifi_names(&self) -> Result<Vec<String>, AetherError> {
         self.inner.vpn_off_wifi_names()
+    }
+
+    pub fn network_history(&self) -> NetworkHistoryView {
+        self.inner.network_history()
     }
 
     #[frb(sync)]

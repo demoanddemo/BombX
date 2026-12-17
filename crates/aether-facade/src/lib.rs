@@ -556,6 +556,40 @@ pub struct NetworkPolicy {
     pub issues: Vec<String>,
 }
 
+/// A Wi-Fi network the tunnel has been on (M4.14 follow-up, Q34).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenWifiView {
+    pub ssid: String,
+    pub last_seen_ms: u64,
+    /// How many times the tunnel joined it.
+    pub times: u32,
+}
+
+/// One network change or per-network policy switch recorded by the tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkEventView {
+    pub t_ms: u64,
+    /// `true`: the policy in effect changed; `false`: joined a network.
+    pub is_policy_change: bool,
+    /// Display name of the network, such as `Wi-Fi「Home」` or `蜂窝网络`.
+    pub network: String,
+    pub ssid: Option<String>,
+    /// Policy in effect after the event (`None` = the configuration's own settings).
+    pub policy: Option<String>,
+}
+
+/// Networks the tunnel has seen and policy switches, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkHistoryView {
+    /// Display name of the current network; `None` before the tunnel ran.
+    pub current_network: Option<String>,
+    pub current_wifi: Option<String>,
+    pub active_policy: Option<String>,
+    pub since_ms: u64,
+    pub recent_wifi: Vec<SeenWifiView>,
+    pub events: Vec<NetworkEventView>,
+}
+
 /// What the tunnel records in the persistent log (M4.14, ADR-0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogSettings {
@@ -8838,6 +8872,12 @@ impl ControlPlaneFacade {
         control_plane_impl::vpn_off_wifi_names(&guard)
     }
 
+    /// Networks the tunnel has been on and the policy switches it made, as
+    /// the tunnel recorded them (empty before the first connection).
+    pub fn network_history(&self) -> NetworkHistoryView {
+        crate::network_policy::history(std::path::Path::new(&self.shared_dir))
+    }
+
     /// Exports the active configuration (nodes, groups, rules, DNS) to
     /// `format`. `include_secrets = false` gives the share copy with every
     /// password, UUID and key replaced by `REPLACE_ME` (M4.14, Q25).
@@ -9451,7 +9491,11 @@ impl DataPlaneFacade {
 
         // Persistent log (ADR-0020): writer, network-rule switches, periodic flush.
         aether_engine::logfile::init_global(&std::path::Path::new(&shared_dir).join("logs"));
+        aether_engine::nethistory::init_global(std::path::Path::new(&shared_dir));
         aether_engine::netpolicy::set_switch_hook(Box::new(|sw| {
+            if let Some(h) = aether_engine::nethistory::global() {
+                h.set_policy(sw.to.clone(), aether_engine::nethistory::now_ms());
+            }
             let msg = match (&sw.from, &sw.to) {
                 (_, Some(to)) => format!("网络规则生效：{to}"),
                 (Some(from), None) => format!("网络规则「{from}」不再适用，恢复配置本身的设置"),
@@ -9570,6 +9614,9 @@ impl DataPlaneFacade {
             changed
         });
         aether_engine::netpolicy::NetworkPolicyState::global().set_cellular(is_cellular);
+        if let Some(h) = aether_engine::nethistory::global() {
+            h.set_cellular(is_cellular, aether_engine::nethistory::now_ms());
+        }
         let rt = aether_engine::smart::runtime::SmartRuntime::global();
         let low_data = interface_name.ends_with("|1") || interface_name.ends_with("|true");
         rt.with_core(|c| c.set_low_data(low_data));
@@ -9610,6 +9657,9 @@ impl DataPlaneFacade {
                 aether_engine::logfile::Level::Info,
                 &format!("已连上 Wi-Fi「{name}」"),
             );
+        }
+        if let Some(h) = aether_engine::nethistory::global() {
+            h.set_wifi(ssid.clone(), aether_engine::nethistory::now_ms());
         }
         aether_engine::netpolicy::NetworkPolicyState::global().set_wifi(ssid);
     }

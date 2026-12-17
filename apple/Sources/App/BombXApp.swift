@@ -77,6 +77,7 @@ struct BombXApp: App {
             }
             .preferredColorScheme(colorScheme)
             .overlay(alignment: .top) { ErrorToast(vm: vm) }
+            .overlay(alignment: .top) { InfoToast(vm: vm) }
             .onChange(of: scenePhase) { newPhase in
                 vm.handleScenePhase(newPhase)
                 #if os(iOS)
@@ -146,6 +147,41 @@ private struct ErrorToast: View {
             let task = DispatchWorkItem { withAnimation { shown = nil } }
             hideTask = task
             DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
+        }
+    }
+}
+
+/// Shows `toastMessage` (a finished action, such as a subscription update)
+/// as a green banner for a few seconds.
+private struct InfoToast: View {
+    @ObservedObject var vm: AetherViewModel
+    @State private var hideTask: DispatchWorkItem? = nil
+
+    var body: some View {
+        Group {
+            if let msg = vm.toastMessage {
+                Label(msg, systemImage: "checkmark.circle.fill")
+                    .font(.footnote)
+                    .lineLimit(3)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.green.opacity(0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { withAnimation { vm.toastMessage = nil } }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("轻点关闭")
+            }
+        }
+        .animation(.default, value: vm.toastMessage)
+        .onChange(of: vm.toastMessage) { newValue in
+            hideTask?.cancel()
+            guard newValue != nil else { return }
+            let task = DispatchWorkItem { withAnimation { vm.toastMessage = nil } }
+            hideTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
         }
     }
 }

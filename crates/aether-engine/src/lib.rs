@@ -11,6 +11,7 @@ pub mod generation;
 pub mod hysteria2;
 pub mod inbound;
 pub mod logfile;
+pub mod nethistory;
 pub mod netpolicy;
 pub mod outbound;
 pub mod proxy_basic;
@@ -63,6 +64,10 @@ pub mod limits {
     pub const LOG_TOTAL_MAX_BYTES: u64 = 20 * 1024 * 1024;
     /// Days kept when the user has not chosen (1 / 3 / 7).
     pub const LOG_DEFAULT_RETENTION_DAYS: u32 = 3;
+    /// Wi-Fi networks kept in `state/network_history.json` (Q34).
+    pub const NET_HISTORY_MAX_WIFI: usize = 32;
+    /// Network / policy events kept in `state/network_history.json`.
+    pub const NET_HISTORY_MAX_EVENTS: usize = 100;
     // Tailscale direct path (ADR-0021).
     /// Candidate endpoints remembered per peer.
     pub const TS_MAX_CANDIDATES: usize = 16;

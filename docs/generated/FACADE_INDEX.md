@@ -126,6 +126,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `delete_network_policy(&self, id: String) -> Result<(), AetherError>`
 - `move_network_policy(&self, id: String, to_index: u32) -> Result<(), AetherError>`
 - `vpn_off_wifi_names(&self) -> Result<Vec<String>, AetherError>`
+- `network_history(&self) -> NetworkHistoryView`
 - `export_profile(&self, format: ExportFormat, include_secrets: bool) -> Result<ExportResult, AetherError>`
 - `diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError>`
 - `explain_smart_route(&self, domain: String) -> Result<DomainRouteExplanation, AetherError>`
@@ -202,6 +203,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `NetworkRouteMode` | `Rule`, `Global { … }`, `Direct` |
 | struct | `NetworkSelection` | `group: String`, `target: String` |
 | struct | `NetworkPolicy` | `id: String`, `name: String`, `enabled: bool`, `matcher: NetworkMatch`, `mode: Option<NetworkRouteMode>`, `selections: Vec<NetworkSelection>`, `disconnect_vpn: bool`, `issues: Vec<String>` |
+| struct | `SeenWifiView` | `ssid: String`, `last_seen_ms: u64`, `times: u32` |
+| struct | `NetworkEventView` | `t_ms: u64`, `is_policy_change: bool`, `network: String`, `ssid: Option<String>`, `policy: Option<String>` |
+| struct | `NetworkHistoryView` | `current_network: Option<String>`, `current_wifi: Option<String>`, `active_policy: Option<String>`, `since_ms: u64`, `recent_wifi: Vec<SeenWifiView>`, `events: Vec<NetworkEventView>` |
 | struct | `LogSettings` | `events_enabled: bool`, `connections_enabled: bool`, `retention_days: u32`, `utc_offset_minutes: i32` |
 | enum | `LogKind` | `Event`, `Connection` |
 | struct | `LogDay` | `day: String`, `bytes: u64` |

@@ -256,3 +256,57 @@ fn quantumult_x_ssid_policy_is_imported() {
         vec![(home.id.clone(), "DIRECT".to_string())]
     );
 }
+
+#[test]
+fn network_history_reads_what_the_tunnel_wrote() {
+    use aether_runtime::network_history::{
+        NETWORK_HISTORY_FILE, NetworkEvent, NetworkHistoryFile, NetworkNow, SeenWifi,
+    };
+    let env = env_with("export/source.yaml");
+    let (facade, shared) = (&env.facade, env.shared.clone());
+    assert!(
+        facade.network_history().current_network.is_none(),
+        "empty before the tunnel ran"
+    );
+    let file = NetworkHistoryFile {
+        current: Some(NetworkNow {
+            kind: "wifi".into(),
+            ssid: Some("Home".into()),
+            since_ms: 7,
+            policy: Some("在家直连".into()),
+        }),
+        wifi: vec![SeenWifi {
+            ssid: "Home".into(),
+            first_seen_ms: 1,
+            last_seen_ms: 7,
+            times: 3,
+        }],
+        events: vec![
+            NetworkEvent {
+                t_ms: 8,
+                kind: "policy".into(),
+                network_kind: "wifi".into(),
+                ssid: Some("Home".into()),
+                policy: Some("在家直连".into()),
+            },
+            NetworkEvent {
+                t_ms: 5,
+                kind: "network".into(),
+                network_kind: "cellular".into(),
+                ssid: None,
+                policy: None,
+            },
+        ],
+    };
+    let path = shared.join(NETWORK_HISTORY_FILE);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let h = facade.network_history();
+    assert_eq!(h.current_network.as_deref(), Some("Wi-Fi「Home」"));
+    assert_eq!(h.current_wifi.as_deref(), Some("Home"));
+    assert_eq!(h.active_policy.as_deref(), Some("在家直连"));
+    assert_eq!(h.recent_wifi[0].times, 3);
+    assert!(h.events[0].is_policy_change);
+    assert_eq!(h.events[1].network, "蜂窝网络");
+    let _ = std::fs::remove_dir_all(&env.base);
+}
