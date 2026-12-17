@@ -45,6 +45,7 @@ struct BombXApp: App {
                     }
             }
             .preferredColorScheme(colorScheme)
+            .overlay(alignment: .top) { ErrorToast(vm: vm) }
             .onChange(of: scenePhase) { newPhase in
                 vm.handleScenePhase(newPhase)
                 #if os(iOS)
@@ -102,4 +103,40 @@ struct BombXApp: App {
         try? BGTaskScheduler.shared.submit(request)
     }
     #endif
+}
+
+/// Shows a new `lastError` as a banner on whatever page is open, so a failed
+/// action on a sub-page is not silent (the full text also stays on Home).
+private struct ErrorToast: View {
+    @ObservedObject var vm: AetherViewModel
+    @State private var shown: String? = nil
+    @State private var hideTask: DispatchWorkItem? = nil
+
+    var body: some View {
+        Group {
+            if let msg = shown {
+                Label(msg, systemImage: "xmark.octagon.fill")
+                    .font(.footnote)
+                    .lineLimit(3)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.red.opacity(0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { withAnimation { shown = nil } }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("轻点关闭")
+            }
+        }
+        .onChange(of: vm.lastError) { newValue in
+            hideTask?.cancel()
+            guard let newValue, !newValue.isEmpty else { return }
+            withAnimation { shown = newValue }
+            let task = DispatchWorkItem { withAnimation { shown = nil } }
+            hideTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
+        }
+    }
 }
