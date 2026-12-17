@@ -84,6 +84,12 @@ pub fn load_generation_from_dir(
         });
     }
 
+    // Schema 5 (ADR-0024): every referenced script / Map Local file must be
+    // present with the hash the generation names, or the old generation stays.
+    if let Some(http) = &profile.http {
+        verify_gen_files(&gen_dir, http)?;
+    }
+
     // RuleMatcher::from_file verifies full ARULE §7 + matching generation!
     let matcher = RuleMatcher::from_file(gen_dir.join("rules.arule"), Some(profile.generation))?;
 
@@ -92,6 +98,39 @@ pub fn load_generation_from_dir(
         profile,
         matcher,
     })
+}
+
+/// Checks that every file `http` references exists under `gen_dir` with the
+/// SHA-256 it is named by. Files are hashed in a stream, never held whole.
+pub(crate) fn verify_gen_files(
+    gen_dir: &Path,
+    http: &aether_runtime::HttpEngineConfig,
+) -> Result<(), EngineError> {
+    use sha2::{Digest, Sha256};
+
+    for (dir, sha) in http.referenced_files() {
+        let Some(rel) = aether_runtime::gen_file_rel_path(dir, sha) else {
+            return Err(EngineError::GenerationFile(format!(
+                "invalid reference {sha:?}"
+            )));
+        };
+        let mut file = std::fs::File::open(gen_dir.join(&rel))
+            .map_err(|e| EngineError::GenerationFile(format!("{rel}: {e}")))?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher)
+            .map_err(|e| EngineError::GenerationFile(format!("{rel}: {e}")))?;
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            hex.push_str(&format!("{b:02x}"));
+        }
+        if hex != sha {
+            return Err(EngineError::GenerationFile(format!(
+                "{rel}: content does not match its hash"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// `(generation, network epoch)` and the selections computed for it.
@@ -172,5 +211,71 @@ impl SelectionStore {
     #[must_use]
     pub fn overlay_key(&self) -> Option<(u64, u64)> {
         self.overlay.read().ok().and_then(|o| o.0)
+    }
+}
+
+#[cfg(test)]
+mod gen_file_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use aether_runtime::{HttpEngineConfig, HttpScript, HttpScriptKind, HttpScriptOrigin};
+    use sha2::{Digest, Sha256};
+
+    fn hex(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn with_script(sha: String) -> HttpEngineConfig {
+        HttpEngineConfig {
+            scripts: vec![HttpScript {
+                name: "fixture".into(),
+                kind: HttpScriptKind::Generic,
+                pattern: None,
+                sha256: sha,
+                requires_body: false,
+                binary_body_mode: false,
+                max_size: 0,
+                timeout_ms: 1000,
+                argument: None,
+                origin: HttpScriptOrigin::Loon,
+                cron: None,
+            }],
+            ..HttpEngineConfig::default()
+        }
+    }
+
+    #[test]
+    fn present_missing_and_tampered_files() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("aether-genfiles-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        let js = b"$done({})";
+        let sha = hex(js);
+        let http = with_script(sha.clone());
+
+        // Missing.
+        assert!(matches!(
+            verify_gen_files(&dir, &http),
+            Err(EngineError::GenerationFile(_))
+        ));
+        // Present and matching.
+        std::fs::write(dir.join(format!("scripts/{sha}.js")), js).unwrap();
+        verify_gen_files(&dir, &http).unwrap();
+        // Tampered.
+        std::fs::write(dir.join(format!("scripts/{sha}.js")), b"$done({x:1})").unwrap();
+        assert!(matches!(
+            verify_gen_files(&dir, &http),
+            Err(EngineError::GenerationFile(_))
+        ));
+        // Not a hash: never turned into a path.
+        assert!(verify_gen_files(&dir, &with_script("../x".into())).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

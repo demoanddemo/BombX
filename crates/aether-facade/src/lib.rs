@@ -26,6 +26,8 @@ mod ai_assistant;
 #[cfg(feature = "control-plane")]
 mod dns_tool;
 #[cfg(feature = "control-plane")]
+mod gen_files;
+#[cfg(feature = "control-plane")]
 mod geo_data;
 #[cfg(feature = "control-plane")]
 mod guard;
@@ -3610,11 +3612,15 @@ mod control_plane_impl {
         let (compiled_rules, rule_count) =
             compile_tagged_rules(state, &tagged_rules, groups, generation)?;
 
+        // Schema 5: nothing feeds the HTTP section yet (rewrite rules, scripts
+        // and modules arrive in later M4.15 tasks), so no extra files.
         publish_generation(
             shared_dir,
             generation,
             &runtime_bytes,
             &compiled_rules.bytes,
+            runtime_profile.http.as_ref(),
+            &[],
         )?;
 
         state.next_generation = generation;
@@ -4008,12 +4014,20 @@ mod control_plane_impl {
 
     /// Atomic publish per SPEC §5.7: write into `gen-<N>.tmp/`, fsync, rename to
     /// `gen-<N>/`, write `current.tmp`, fsync, rename to `current`.
-    fn publish_generation(
+    ///
+    /// Schema 5 (ADR-0024): every file `http` references is written into
+    /// `scripts/` / `http/` inside the temp directory before the rename; a
+    /// reference with no matching body in `gen_files` refuses the publish and
+    /// leaves the current generation alone.
+    pub(crate) fn publish_generation(
         shared_dir: &str,
         generation: u64,
         runtime_bytes: &[u8],
         rule_bytes: &[u8],
+        http: Option<&aether_runtime::HttpEngineConfig>,
+        gen_files: &[&[u8]],
     ) -> Result<(), AetherError> {
+        let extra = crate::gen_files::resolve(http, gen_files)?;
         let base = Path::new(shared_dir);
         std::fs::create_dir_all(base).map_err(map_io_err)?;
 
@@ -4028,6 +4042,20 @@ mod control_plane_impl {
 
         write_and_sync(&tmp_dir.join("runtime.bin"), runtime_bytes)?;
         write_and_sync(&tmp_dir.join("rules.arule"), rule_bytes)?;
+        for (rel, body) in &extra {
+            let path = tmp_dir.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(map_io_err)?;
+            }
+            write_and_sync(&path, body)?;
+        }
+        for sub in ["scripts", "http"] {
+            let dir = tmp_dir.join(sub);
+            if dir.is_dir() {
+                sync_dir(&dir)?;
+            }
+        }
+        sync_dir(&tmp_dir)?;
 
         std::fs::rename(&tmp_dir, &final_dir).map_err(map_io_err)?;
 
@@ -4039,6 +4067,20 @@ mod control_plane_impl {
             let _ = std::fs::remove_file(&current_path);
         }
         std::fs::rename(&current_tmp, &current_path).map_err(map_io_err)?;
+        Ok(())
+    }
+
+    /// Flushes a directory's entries where the platform allows opening a
+    /// directory (Unix); elsewhere this is a no-op.
+    fn sync_dir(dir: &Path) -> Result<(), AetherError> {
+        #[cfg(unix)]
+        {
+            File::open(dir)
+                .and_then(|f| f.sync_all())
+                .map_err(map_io_err)?;
+        }
+        #[cfg(not(unix))]
+        let _ = dir;
         Ok(())
     }
 
@@ -9862,5 +9904,106 @@ mod m414_ruleset_tests {
             "HOST,a.example.com,proxy\nhost-suffix, example.org, proxy\nHOST-KEYWORD,ads,reject\nIP6-CIDR,2001:db8::/32,direct\n",
         );
         assert_eq!(rules.len(), 4);
+    }
+}
+
+/// M4.15 T2: generation publish with `scripts/` and `http/` (ADR-0024).
+/// Nothing in the public API feeds the HTTP section yet, so the file path is
+/// checked here; `tests/m415_publish.rs` covers the public compile path.
+#[cfg(all(test, feature = "control-plane"))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod m415_publish_tests {
+    use aether_runtime::{
+        HttpAction, HttpEngineConfig, HttpMapBody, HttpMapLocal, HttpRule, HttpScript,
+        HttpScriptKind, HttpScriptOrigin,
+    };
+
+    use crate::control_plane_impl::publish_generation;
+    use crate::gen_files::sha256_hex;
+
+    fn temp_shared(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "aether-m415-pub-{tag}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    fn http_for(js: &[u8], data: &[u8]) -> HttpEngineConfig {
+        HttpEngineConfig {
+            rules: vec![HttpRule {
+                pattern: r"^https://api\.example\.com/".into(),
+                action: HttpAction::MapLocal(HttpMapLocal {
+                    body: HttpMapBody::File {
+                        sha256: sha256_hex(data),
+                    },
+                    status: 200,
+                    headers: Vec::new(),
+                }),
+                source: "fixture".into(),
+            }],
+            scripts: vec![HttpScript {
+                name: "fixture".into(),
+                kind: HttpScriptKind::HttpResponse,
+                pattern: Some(r"^https://api\.example\.com/".into()),
+                sha256: sha256_hex(js),
+                requires_body: true,
+                binary_body_mode: false,
+                max_size: 65_536,
+                timeout_ms: 1000,
+                argument: None,
+                origin: HttpScriptOrigin::Surge,
+                cron: None,
+            }],
+            ..HttpEngineConfig::default()
+        }
+    }
+
+    #[test]
+    fn writes_referenced_files_and_refuses_missing_ones() {
+        let shared = temp_shared("files");
+        let s = shared.to_string_lossy().to_string();
+
+        publish_generation(&s, 1, b"rt1", b"ar1", None, &[]).unwrap();
+        let g1 = shared.join("gen-000001");
+        assert!(!g1.join("scripts").exists() && !g1.join("http").exists());
+
+        let js: &[u8] = b"$done({ body: 'fixture' })";
+        let data: &[u8] = b"{\"fixture\":true}";
+        let http = http_for(js, data);
+        publish_generation(&s, 2, b"rt2", b"ar2", Some(&http), &[data, js]).unwrap();
+        let g2 = shared.join("gen-000002");
+        assert_eq!(
+            std::fs::read(g2.join(format!("scripts/{}.js", sha256_hex(js)))).unwrap(),
+            js
+        );
+        assert_eq!(
+            std::fs::read(g2.join(format!("http/{}", sha256_hex(data)))).unwrap(),
+            data
+        );
+        assert_eq!(
+            std::fs::read_to_string(shared.join("current"))
+                .unwrap()
+                .trim(),
+            "gen-000002"
+        );
+        // The previous generation is untouched.
+        assert_eq!(std::fs::read(g1.join("runtime.bin")).unwrap(), b"rt1");
+
+        // A referenced script without its body: refused, nothing published.
+        let err = publish_generation(&s, 3, b"rt3", b"ar3", Some(&http), &[data]).unwrap_err();
+        assert_eq!(err.code, crate::ErrorCode::CompileFailed);
+        assert!(!shared.join("gen-000003").exists());
+        assert!(!shared.join("gen-000003.tmp").exists());
+        assert_eq!(
+            std::fs::read_to_string(shared.join("current"))
+                .unwrap()
+                .trim(),
+            "gen-000002"
+        );
+        let _ = std::fs::remove_dir_all(&shared);
     }
 }

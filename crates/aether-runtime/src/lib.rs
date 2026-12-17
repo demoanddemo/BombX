@@ -9,6 +9,7 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod codec;
+pub mod http;
 pub mod model;
 pub mod network_history;
 
@@ -22,7 +23,9 @@ pub const SELECTION_MAGIC: [u8; 4] = *b"ASEL";
 /// v3 (ADR-0017): `RuntimeGroup.smart`.
 /// v4 (ADR-0019): `RuntimeProfile.network_policies`; a v3 file still decodes,
 /// with no policies.
-pub const SCHEMA_VERSION: u16 = 4;
+/// v5 (ADR-0024): `RuntimeProfile.http` (MITM / rewrite / script entries);
+/// v3 and v4 files still decode, with `http: None`.
+pub const SCHEMA_VERSION: u16 = 5;
 
 /// Oldest schema the decoders still read.
 pub const MIN_READ_SCHEMA_VERSION: u16 = 3;
@@ -30,6 +33,11 @@ pub const MIN_READ_SCHEMA_VERSION: u16 = 3;
 pub use codec::{
     BinaryHeader, HEADER_LEN, RuntimeError, decode_runtime_profile, decode_selection_state,
     encode_runtime_profile, encode_selection_state, peek_runtime_header, peek_selection_header,
+};
+pub use http::{
+    GenFileDir, HttpAction, HttpEngineConfig, HttpHeaderOp, HttpMapBody, HttpMapLocal,
+    HttpMitmConfig, HttpPhase, HttpRegexReplace, HttpRejectKind, HttpRule, HttpScript,
+    HttpScriptKind, HttpScriptOrigin, gen_file_rel_path, is_sha256_hex,
 };
 pub use model::{
     BuiltInTarget, GroupMember, GroupStrategy, NetworkMatch, NetworkMode, ProtocolConfig,

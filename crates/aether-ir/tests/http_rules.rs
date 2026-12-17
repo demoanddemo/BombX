@@ -288,3 +288,71 @@ fn oversized_inline_map_local_warns() {
     assert!(cfg.rules.is_empty());
     assert_eq!(cfg.warnings[0].code, HttpWarningCode::TooMany);
 }
+
+#[test]
+fn converts_to_runtime_section() {
+    use aether_runtime::{HttpAction, HttpMapBody, HttpRejectKind};
+    let cfg = parse_http_sections(&fixture("surge_basic.conf"), HttpFlavor::Surge);
+    let sha = "0".repeat(64);
+    let resolve = |u: &str| (u == "https://static.example.com/fixture.json").then(|| sha.clone());
+    let (rt, warnings) = aether_ir::http::to_http_engine_config(&cfg, "fixture", &resolve);
+    let rt = rt.expect("config");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(rt.rules.len(), cfg.rules.len());
+    assert!(rt.rules.iter().all(|r| r.source == "fixture"));
+    assert_eq!(
+        rt.rules[0].action,
+        HttpAction::Reject(HttpRejectKind::Reject)
+    );
+    // hostname-disabled removes cdn.example.com (not in the list here) and
+    // exclusions are kept.
+    assert!(rt.mitm.enabled);
+    assert_eq!(
+        rt.mitm.hostnames,
+        vec!["api.example.com", "*.example.net", "-pinned.example.net"]
+    );
+    let bodies: Vec<_> = rt
+        .rules
+        .iter()
+        .filter_map(|r| match &r.action {
+            HttpAction::MapLocal(m) => Some(m.body.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bodies,
+        vec![
+            HttpMapBody::Inline(b"{}".to_vec()),
+            HttpMapBody::TinyGif,
+            HttpMapBody::File { sha256: sha },
+            HttpMapBody::Inline(b"{}".to_vec()),
+        ]
+    );
+    assert_eq!(
+        rt.referenced_files().len(),
+        1,
+        "one downloaded Map Local file"
+    );
+}
+
+#[test]
+fn unresolved_map_local_url_and_empty_config() {
+    let cfg = parse_http_sections(
+        "[Map Local]\n^a data=\"https://static.example.com/x\"\n[MITM]\nhostname = -only.example.com\n",
+        HttpFlavor::Surge,
+    );
+    let (rt, warnings) = aether_ir::http::to_http_engine_config(&cfg, "s", &|_| None);
+    assert!(
+        rt.is_none(),
+        "exclusions alone and no rules → no HTTP engine"
+    );
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, HttpWarningCode::UnsupportedOption);
+
+    let cfg = parse_http_sections(
+        "[MITM]\nhostname = a.example.com, b.example.com\nhostname-disabled = a.example.com\n",
+        HttpFlavor::Surge,
+    );
+    let (rt, _) = aether_ir::http::to_http_engine_config(&cfg, "s", &|_| None);
+    assert_eq!(rt.expect("config").mitm.hostnames, vec!["b.example.com"]);
+}

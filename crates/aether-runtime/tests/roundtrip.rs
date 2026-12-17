@@ -247,6 +247,7 @@ fn full_sample_profile(generation: u64) -> RuntimeProfile {
             fake_ip_filter: vec!["+.lan".to_string(), "time.apple.com".to_string()],
         },
         network_policies: Vec::new(),
+        http: None,
     }
 }
 
@@ -410,16 +411,27 @@ fn schema4_network_policies_round_trip() {
         },
     ];
     let encoded = encode_runtime_profile(&profile).expect("encode");
-    assert_eq!(peek_runtime_header(&encoded).unwrap().schema_version, 4);
+    assert_eq!(peek_runtime_header(&encoded).unwrap().schema_version, 5);
     assert_eq!(decode_runtime_profile(&encoded).expect("decode"), profile);
+
+    // The same profile written by a schema 4 writer: no trailing `http`.
+    let mut v4 = encoded.clone();
+    assert_eq!(v4.pop(), Some(0), "None encodes as a single 0 byte");
+    v4[4..6].copy_from_slice(&4u16.to_le_bytes());
+    let decoded = decode_runtime_profile(&v4).expect("v4 decodes");
+    assert_eq!(decoded, profile);
+    assert!(decoded.http.is_none());
 }
 
 #[test]
 fn schema3_runtime_bin_still_decodes_without_policies() {
-    // A v3 payload is a v4 payload without the trailing (empty) policy list.
+    // A v3 payload is a v5 payload without the trailing `http` (None) and
+    // the (empty) policy list before it.
     let profile = full_sample_profile(12);
     assert!(profile.network_policies.is_empty());
+    assert!(profile.http.is_none());
     let mut v3 = encode_runtime_profile(&profile).expect("encode");
+    assert_eq!(v3.pop(), Some(0), "None encodes as a single 0 byte");
     assert_eq!(v3.pop(), Some(0), "empty Vec encodes as a single 0 byte");
     v3[4..6].copy_from_slice(&3u16.to_le_bytes());
     assert_eq!(decode_runtime_profile(&v3).expect("v3 decodes"), profile);
@@ -430,4 +442,174 @@ fn schema3_runtime_bin_still_decodes_without_policies() {
         decode_runtime_profile(&v3),
         Err(RuntimeError::UnsupportedSchemaVersion { found: 2, .. })
     ));
+}
+
+fn sha(c: char) -> String {
+    std::iter::repeat_n(c, 64).collect()
+}
+
+fn sample_http() -> aether_runtime::HttpEngineConfig {
+    use aether_runtime::{
+        HttpAction, HttpEngineConfig, HttpHeaderOp, HttpMapBody, HttpMapLocal, HttpMitmConfig,
+        HttpPhase, HttpRegexReplace, HttpRejectKind, HttpRule, HttpScript, HttpScriptKind,
+        HttpScriptOrigin,
+    };
+    let rule = |pattern: &str, action: HttpAction| HttpRule {
+        pattern: pattern.to_string(),
+        action,
+        source: "fixture module".to_string(),
+    };
+    HttpEngineConfig {
+        mitm: HttpMitmConfig {
+            enabled: true,
+            hostnames: vec!["api.example.com".into(), "-pinned.example.com".into()],
+            skip_server_cert_verify: false,
+        },
+        rules: vec![
+            rule(
+                r"^https://ads\.example\.com/",
+                HttpAction::Reject(HttpRejectKind::RejectImg),
+            ),
+            rule(
+                r"^https://old\.example\.com/(.*)",
+                HttpAction::Redirect {
+                    status: 302,
+                    location: "https://new.example.com/$1".into(),
+                },
+            ),
+            rule(
+                r"^https://api\.example\.com/",
+                HttpAction::Header {
+                    phase: HttpPhase::Request,
+                    op: HttpHeaderOp::ReplaceRegex {
+                        name: "User-Agent".into(),
+                        regex: r"Fixture/\d+".into(),
+                        replacement: "Fixture/2".into(),
+                    },
+                },
+            ),
+            rule(
+                r"^https://api\.example\.com/feed",
+                HttpAction::Body {
+                    phase: HttpPhase::Response,
+                    replacements: vec![HttpRegexReplace {
+                        regex: "ad".into(),
+                        replacement: "no".into(),
+                    }],
+                },
+            ),
+            rule(
+                r"^https://api\.example\.com/a",
+                HttpAction::MapLocal(HttpMapLocal {
+                    body: HttpMapBody::File { sha256: sha('b') },
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                }),
+            ),
+            rule(
+                r"^https://api\.example\.com/b",
+                HttpAction::MapLocal(HttpMapLocal {
+                    body: HttpMapBody::Inline(b"{}".to_vec()),
+                    status: 200,
+                    headers: Vec::new(),
+                }),
+            ),
+            rule(
+                r"^https://api\.example\.com/c",
+                HttpAction::MapLocal(HttpMapLocal {
+                    body: HttpMapBody::File { sha256: sha('b') },
+                    status: 404,
+                    headers: Vec::new(),
+                }),
+            ),
+        ],
+        scripts: vec![
+            HttpScript {
+                name: "fixture-response".into(),
+                kind: HttpScriptKind::HttpResponse,
+                pattern: Some(r"^https://api\.example\.com/".into()),
+                sha256: sha('a'),
+                requires_body: true,
+                binary_body_mode: false,
+                max_size: 131_072,
+                timeout_ms: 1000,
+                argument: Some("k=v".into()),
+                origin: HttpScriptOrigin::Surge,
+                cron: None,
+            },
+            HttpScript {
+                name: "fixture-cron".into(),
+                kind: HttpScriptKind::Cron,
+                pattern: None,
+                sha256: sha('c'),
+                requires_body: false,
+                binary_body_mode: false,
+                max_size: 0,
+                timeout_ms: 2000,
+                argument: None,
+                origin: HttpScriptOrigin::QuantumultX,
+                cron: Some("0 8 * * *".into()),
+            },
+        ],
+    }
+}
+
+#[test]
+fn schema5_http_round_trip() {
+    let mut profile = full_sample_profile(13);
+    profile.http = Some(sample_http());
+    let encoded = encode_runtime_profile(&profile).expect("encode");
+    assert_eq!(
+        peek_runtime_header(&encoded).unwrap().schema_version,
+        SCHEMA_VERSION
+    );
+    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(decode_runtime_profile(&encoded).expect("decode"), profile);
+
+    // A schema 4 reader's layout cannot be decoded from a profile with HTTP
+    // config: the header says 5, so it is never read as 4.
+    let mut as_v4 = encoded.clone();
+    as_v4[4..6].copy_from_slice(&4u16.to_le_bytes());
+    assert!(decode_runtime_profile(&as_v4).is_err());
+}
+
+#[test]
+fn referenced_files_are_deduplicated_in_order() {
+    use aether_runtime::GenFileDir;
+    let http = sample_http();
+    let files = http.referenced_files();
+    let (a, b, c) = (sha('a'), sha('b'), sha('c'));
+    assert_eq!(
+        files,
+        vec![
+            (GenFileDir::Scripts, a.as_str()),
+            (GenFileDir::Scripts, c.as_str()),
+            (GenFileDir::Http, b.as_str()),
+        ]
+    );
+}
+
+#[test]
+fn gen_file_paths_only_for_lowercase_sha256() {
+    use aether_runtime::{GenFileDir, gen_file_rel_path, is_sha256_hex};
+    let ok = sha('0');
+    assert_eq!(
+        gen_file_rel_path(GenFileDir::Scripts, &ok).unwrap(),
+        format!("scripts/{ok}.js")
+    );
+    assert_eq!(
+        gen_file_rel_path(GenFileDir::Http, &ok).unwrap(),
+        format!("http/{ok}")
+    );
+    for bad in [
+        String::new(),
+        sha('A'),
+        sha('g'),
+        format!("../{}", &ok[3..]),
+        ok[1..].to_string(),
+        format!("{ok}0"),
+    ] {
+        assert!(!is_sha256_hex(&bad), "{bad}");
+        assert!(gen_file_rel_path(GenFileDir::Http, &bad).is_none());
+    }
 }

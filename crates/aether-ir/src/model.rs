@@ -591,6 +591,7 @@ pub fn to_runtime_profile(ir: &ProfileIR, generation: u64) -> Result<RuntimeProf
         default_group_id,
         dns: ir.dns.clone(),
         network_policies: Vec::new(),
+        http: None,
     })
 }
 

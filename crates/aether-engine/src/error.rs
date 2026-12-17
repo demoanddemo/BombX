@@ -16,6 +16,11 @@ pub enum EngineError {
     #[error("rules.arule load error: {0}")]
     RulesLoad(#[from] aether_rules::AruleError),
 
+    /// A file the schema 5 HTTP section references (`scripts/`, `http/`) is
+    /// missing, unreadable or has the wrong SHA-256 (ADR-0024).
+    #[error("generation file check failed: {0}")]
+    GenerationFile(String),
+
     #[error("generation mismatch: expected {expected}, found {found}")]
     GenerationMismatch { expected: u64, found: u64 },
 

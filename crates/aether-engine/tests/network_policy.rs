@@ -63,6 +63,7 @@ fn loaded(generation: u64, policies: Vec<RuntimeNetworkPolicy>) -> Arc<LoadedGen
             default_group_id: Some("Proxy".to_string()),
             dns: RuntimeDnsConfig::default(),
             network_policies: policies,
+            http: None,
         },
         matcher: matcher(generation),
     })

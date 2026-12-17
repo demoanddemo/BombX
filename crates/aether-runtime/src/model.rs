@@ -340,6 +340,9 @@ pub struct RuntimeProfile {
     pub dns: RuntimeDnsConfig,
     /// Schema 4 (ADR-0019): per-network overrides, first match wins.
     pub network_policies: Vec<RuntimeNetworkPolicy>,
+    /// Schema 5 (ADR-0024): MITM, rewrite rules and script entries; `None`
+    /// when none is configured, and the data plane then builds nothing.
+    pub http: Option<crate::http::HttpEngineConfig>,
 }
 
 /// Which network a [`RuntimeNetworkPolicy`] applies to (ADR-0019).
@@ -398,6 +401,34 @@ impl From<RuntimeProfileV3> for RuntimeProfile {
             default_group_id: v.default_group_id,
             dns: v.dns,
             network_policies: Vec::new(),
+            http: None,
+        }
+    }
+}
+
+/// Schema 4 layout, decoded only to read an old `runtime.bin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RuntimeProfileV4 {
+    pub generation: u64,
+    pub profile_id: String,
+    pub nodes: Vec<RuntimeNode>,
+    pub groups: Vec<RuntimeGroup>,
+    pub default_group_id: Option<String>,
+    pub dns: RuntimeDnsConfig,
+    pub network_policies: Vec<RuntimeNetworkPolicy>,
+}
+
+impl From<RuntimeProfileV4> for RuntimeProfile {
+    fn from(v: RuntimeProfileV4) -> Self {
+        Self {
+            generation: v.generation,
+            profile_id: v.profile_id,
+            nodes: v.nodes,
+            groups: v.groups,
+            default_group_id: v.default_group_id,
+            dns: v.dns,
+            network_policies: v.network_policies,
+            http: None,
         }
     }
 }

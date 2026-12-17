@@ -1174,6 +1174,162 @@ fn clip(s: &str) -> String {
     }
 }
 
+/// Converts parsed HTTP sections into the `runtime.bin` schema 5 section
+/// (ADR-0024). `source` labels every rule (shown in HTTP records).
+///
+/// `resolve_url` maps a Map Local URL to the SHA-256 (lower-case hex) of the
+/// body the control plane downloaded for it; such rules then reference
+/// `http/<sha256>` in the generation. A URL it cannot resolve, and base64
+/// data that does not decode, drop the rule with a warning.
+///
+/// Returns `None` for the config when there is nothing for the HTTP engine.
+#[must_use]
+pub fn to_http_engine_config(
+    cfg: &IrHttpConfig,
+    source: &str,
+    resolve_url: &dyn Fn(&str) -> Option<String>,
+) -> (Option<aether_runtime::HttpEngineConfig>, Vec<HttpWarning>) {
+    use aether_runtime as rt;
+
+    let mut warnings = Vec::new();
+    let warn = |warnings: &mut Vec<HttpWarning>, r: &IrHttpRule, code, detail: String| {
+        warnings.push(HttpWarning {
+            section: r.section.clone(),
+            index: r.index,
+            code,
+            detail,
+        });
+    };
+    let phase = |p: IrHttpPhase| match p {
+        IrHttpPhase::Request => rt::HttpPhase::Request,
+        IrHttpPhase::Response => rt::HttpPhase::Response,
+    };
+
+    let mut rules = Vec::with_capacity(cfg.rules.len());
+    for r in &cfg.rules {
+        let action = match &r.action {
+            IrHttpAction::Reject(k) => rt::HttpAction::Reject(match k {
+                IrRejectKind::Reject => rt::HttpRejectKind::Reject,
+                IrRejectKind::Reject200 => rt::HttpRejectKind::Reject200,
+                IrRejectKind::RejectImg => rt::HttpRejectKind::RejectImg,
+                IrRejectKind::RejectDict => rt::HttpRejectKind::RejectDict,
+                IrRejectKind::RejectArray => rt::HttpRejectKind::RejectArray,
+                IrRejectKind::RejectVideo => rt::HttpRejectKind::RejectVideo,
+                IrRejectKind::RejectDrop => rt::HttpRejectKind::RejectDrop,
+            }),
+            IrHttpAction::Redirect { status, location } => rt::HttpAction::Redirect {
+                status: *status,
+                location: location.clone(),
+            },
+            IrHttpAction::UrlRewrite { url } => rt::HttpAction::UrlRewrite { url: url.clone() },
+            IrHttpAction::Header { phase: p, op } => rt::HttpAction::Header {
+                phase: phase(*p),
+                op: match op.clone() {
+                    IrHeaderOp::Add { name, value } => rt::HttpHeaderOp::Add { name, value },
+                    IrHeaderOp::Del { name } => rt::HttpHeaderOp::Del { name },
+                    IrHeaderOp::Replace { name, value } => {
+                        rt::HttpHeaderOp::Replace { name, value }
+                    }
+                    IrHeaderOp::ReplaceRegex {
+                        name,
+                        regex,
+                        replacement,
+                    } => rt::HttpHeaderOp::ReplaceRegex {
+                        name,
+                        regex,
+                        replacement,
+                    },
+                    IrHeaderOp::BlockRegex { regex, replacement } => {
+                        rt::HttpHeaderOp::BlockRegex { regex, replacement }
+                    }
+                },
+            },
+            IrHttpAction::Body {
+                phase: p,
+                replacements,
+            } => rt::HttpAction::Body {
+                phase: phase(*p),
+                replacements: replacements
+                    .iter()
+                    .map(|x| rt::HttpRegexReplace {
+                        regex: x.regex.clone(),
+                        replacement: x.replacement.clone(),
+                    })
+                    .collect(),
+            },
+            IrHttpAction::MapLocal(m) => {
+                let body = match &m.data {
+                    IrMapData::Empty => rt::HttpMapBody::Empty,
+                    IrMapData::TinyGif => rt::HttpMapBody::TinyGif,
+                    IrMapData::Text(t) => rt::HttpMapBody::Inline(t.as_bytes().to_vec()),
+                    IrMapData::Base64(b) => match crate::util::decode_base64_flexible(b) {
+                        Some(bytes) => rt::HttpMapBody::Inline(bytes),
+                        None => {
+                            warn(
+                                &mut warnings,
+                                r,
+                                HttpWarningCode::MalformedLine,
+                                "Map Local base64 data does not decode".to_string(),
+                            );
+                            continue;
+                        }
+                    },
+                    IrMapData::Url(u) => match resolve_url(u) {
+                        Some(sha) if aether_runtime::is_sha256_hex(&sha) => {
+                            rt::HttpMapBody::File { sha256: sha }
+                        }
+                        _ => {
+                            warn(
+                                &mut warnings,
+                                r,
+                                HttpWarningCode::UnsupportedOption,
+                                format!("Map Local data {} was not downloaded", clip(u)),
+                            );
+                            continue;
+                        }
+                    },
+                };
+                rt::HttpAction::MapLocal(rt::HttpMapLocal {
+                    body,
+                    status: m.status,
+                    headers: m
+                        .headers
+                        .iter()
+                        .map(|h| (h.name.clone(), h.value.clone()))
+                        .collect(),
+                })
+            }
+        };
+        rules.push(rt::HttpRule {
+            pattern: r.pattern.clone(),
+            action,
+            source: source.to_string(),
+        });
+    }
+
+    let hostnames: Vec<String> = cfg
+        .mitm
+        .hostnames
+        .iter()
+        .filter(|h| !cfg.mitm.hostnames_disabled.contains(h))
+        .cloned()
+        .collect();
+    let any_included = hostnames.iter().any(|h| !h.starts_with('-'));
+    if rules.is_empty() && !any_included {
+        return (None, warnings);
+    }
+    let config = rt::HttpEngineConfig {
+        mitm: rt::HttpMitmConfig {
+            enabled: any_included,
+            hostnames,
+            skip_server_cert_verify: cfg.mitm.skip_server_cert_verify,
+        },
+        rules,
+        scripts: Vec::new(),
+    };
+    (Some(config), warnings)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
