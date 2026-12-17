@@ -249,6 +249,24 @@ fn decide_route(
         );
     }
 
+    // A Fake-IP range address with no host: this tunnel never handed it out
+    // (the pool reverse-maps every address it allocated), so it is an upstream
+    // device's Fake-IP, e.g. a soft router's transparent gateway. Only that
+    // device can carry it (ADR-0016).
+    if host.is_none() && is_fake_ip(dst_ip) {
+        let gen_id = generations.current().map_or(0, |g| g.generation);
+        return (
+            gen_id,
+            RouteDecision::Outbound {
+                outbound: Arc::new(DirectOutbound),
+                fallback: None,
+                chain: vec!["DIRECT".to_string()],
+                rule_priority: None,
+            },
+            IpcRouteKind::UpstreamFakeIp,
+        );
+    }
+
     let Some(loaded) = generations.current() else {
         return (
             0,
@@ -442,6 +460,7 @@ pub async fn run_tun_pump_with_tailscale(
     stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut scratch = vec![0u8; 16 * 1024];
+    let mut dns_generation: u64 = u64::MAX;
 
     loop {
         tokio::select! {
@@ -452,6 +471,16 @@ pub async fn run_tun_pump_with_tailscale(
                 let Some(pkt) = maybe_pkt else {
                     break;
                 };
+                // New generation: apply its DNS settings (ADR-0016).
+                if let Some(g) = generations.current()
+                    && g.generation != dns_generation
+                {
+                    dns_generation = g.generation;
+                    if crate::dns::fake_ip::set_fake_ip_range(g.profile.dns.fake_ip_range.as_deref()) {
+                        dns_engine.fake_ip.clear();
+                    }
+                    crate::outbound::set_active_dns_config(Some(Arc::new(g.profile.dns.clone())));
+                }
                 let Some(meta) = parse_ip_meta(&pkt) else {
                     continue;
                 };
@@ -501,11 +530,14 @@ pub async fn run_tun_pump_with_tailscale(
                                         let dns_ref = Arc::clone(&dns_engine);
                                         let tx_clone = tx_to_tun.clone();
                                         let query_owned = payload.to_vec();
-                                        let servers = if use_proxy_dns {
-                                            dns_cfg.proxy_servers.clone()
-                                        } else {
-                                            dns_cfg.direct_servers.clone()
-                                        };
+                                        let qname = crate::dns::parse_question(payload)
+                                            .map(|q| q.qname)
+                                            .unwrap_or_default();
+                                        let servers = DnsEngine::upstream_servers(
+                                            &dns_cfg,
+                                            &qname,
+                                            use_proxy_dns,
+                                        );
                                         tokio::spawn(async move {
                                             let _permit = permit;
                                             if let Ok(resp_wire) = dns_ref

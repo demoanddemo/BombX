@@ -1,0 +1,26 @@
+{
+  "dns": {
+    "servers": [
+      { "tag": "local", "type": "udp", "server": "223.5.5.5" },
+      { "tag": "remote", "type": "https", "server": "1.1.1.1" },
+      { "tag": "corp", "type": "quic", "server": "dns.corp.example", "server_port": 8853 },
+      { "tag": "legacy", "address": "tls://8.8.8.8" },
+      { "tag": "fake", "type": "fakeip", "inet4_range": "28.0.0.0/8" },
+      { "tag": "static", "type": "hosts", "predefined": { "router.lan": "192.168.5.1", "nas.lan": ["192.168.5.20"] } },
+      { "tag": "dhcp", "type": "dhcp" }
+    ],
+    "rules": [
+      { "domain_suffix": [".corp.example"], "server": "corp" },
+      { "domain": ["dns.google"], "server": "legacy" },
+      { "query_type": ["A"], "server": "fake" },
+      { "rule_set": "geosite-cn", "server": "local" },
+      { "domain": ["printer.lan"], "server": "dhcp" }
+    ],
+    "final": "remote"
+  },
+  "outbounds": [
+    { "type": "shadowsocks", "tag": "SS A", "server": "ss.example.com", "server_port": 8388, "method": "aes-128-gcm", "password": "fixture-pass" },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": { "final": "direct" }
+}

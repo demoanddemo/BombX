@@ -24,6 +24,7 @@ enum Section {
     Proxy,
     ProxyGroup,
     Rule,
+    Host,
     Other,
 }
 
@@ -34,6 +35,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
     let mut group_lines: Vec<&str> = Vec::new();
     let mut rule_lines: Vec<&str> = Vec::new();
     let mut general_lines: Vec<&str> = Vec::new();
+    let mut host_lines: Vec<&str> = Vec::new();
     let mut saw_known_section = false;
 
     for raw_line in input.lines() {
@@ -68,6 +70,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
                     saw_known_section = true;
                     Section::Rule
                 }
+                "host" => Section::Host,
                 _ => Section::Other,
             };
             continue;
@@ -78,6 +81,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
             Section::Proxy => proxy_lines.push(line),
             Section::ProxyGroup => group_lines.push(line),
             Section::Rule => rule_lines.push(line),
+            Section::Host => host_lines.push(line),
             Section::None | Section::Other => {}
         }
     }
@@ -282,6 +286,11 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
                 detail,
             }),
         }
+    }
+
+    // [Host]: static answers and per-domain DNS servers (M4.10).
+    for (idx, line) in host_lines.iter().enumerate() {
+        crate::dns_parse::parse_host_line(line, idx as u32, &mut dns, &mut warnings);
     }
 
     Ok(ParseOutcome {

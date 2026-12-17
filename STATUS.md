@@ -11,6 +11,8 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `docs/plans/M4.10/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (all baseline steps + `dns_m410` 5/5, `dns_config` 4/4, `m410_dns` 2/2) |
+| 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after M4.10 |
 | 2026-12-17 | `docs/plans/M4.8/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (16/16 incl. all baseline steps; `decision_log` 6/6, `m48_decision_trace` 6/6) |
 | 2026-12-17 | `scripts/gates/m4_7.sh` (with `AETHER_INTEROP_SINGBOX_BIN` / `AETHER_INTEROP_XRAY_BIN`) | 0 | `RESULT: PASS` (19/19 incl. interop_m47) |
 | 2026-12-17 | `scripts/gates/m4_6.sh` | 2 | `RESULT: INCOMPLETE (2 skipped) — not a pass` (all 19 runnable `[A]` PASS; SKIP fuzz + bench budget, Q3/Q14) |
@@ -62,7 +64,7 @@
 - Owner (M4.7): the two `[H]` checks (gRPC / H2 on iPhone incl. speed test; 20 gRPC nodes × 50 streams memory), sign. Gate runs `interop_m47` with `AETHER_INTEROP_SINGBOX_BIN=/opt/homebrew/bin/sing-box AETHER_INTEROP_XRAY_BIN=/opt/homebrew/bin/xray`.
 - Next milestone per `docs/MILESTONES.md` after sign-offs.
 - Owner (M4.6): run the two `[H]` checks, sign.
-- Possible follow-up: Fake-IP range collides with an upstream soft router's 198.18.0.0/15 fake IPs.
+- Owner (M4.10): review ADR-0016, copy `docs/plans/M4.10/gate_proposal.sh` to `scripts/gates/m4_10.sh`, run the three `[H]` checks (soft-router fake IPs, Fake-IP range change, DoQ).
 - Q14 (bench budget key) still open.
 
 ## Provisional decisions in effect
@@ -78,6 +80,7 @@
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — M4.10 DNS gaps code complete (ADR-0016 Proposed, provisional): `runtime.bin` schema v2 (hosts / nameserver_policy / fake_ip_range / fake_ip_filter); engine DoQ (RFC 9250), hosts + fake-ip-filter, per-domain upstream, configurable Fake-IP range, direct resolver uses profile DNS, upstream-device Fake-IPs → DIRECT (IPC v1.3 `IpcRouteKind::UpstreamFakeIp`); parsers for Clash `hosts`/`dns`, Shadowrocket/Surge `[Host]`, sing-box `dns`; facade compiles Settings hosts into the runtime (they were never reaching the data plane) + `get_fake_ip_range` / `set_fake_ip_range` (+ UniFFI / FRB), Settings UI. Gate proposal `docs/plans/M4.10/gate_proposal.sh` self-test PASS (exit 0), `baseline.sh` PASS (exit 0); iOS app built and installed on the iPhone.
 - 2026-12-17 — M4.9 paused at owner's "先完成ios端": macOS app + `PacketTunnel-macOS` build unsigned (Mac not registered in the developer account, signed run is `[H]`); facade `TakeoverMode` (TUN / system proxy via `NEProxySettings`, also on iPhone) with `m49_takeover_mode` 3/3; `baseline.sh` PASS (exit 0). Next: iOS-side MVP gaps.
 - 2026-12-17 — Owner: "自行按推荐的来，最终我检验". Planned and built M4.8 (decision chain, ADR-0015 Proposed); fixed simulator/compiler rule-list mismatch; gate proposal self-test PASS (exit 0); iOS app builds and was installed on the iPhone.
 - 2026-12-17 — Owner copied the M4.6 / M4.7 gates into `scripts/gates/`; fixed a µs-clock temp-dir collision in four facade tests; `m4_7.sh` PASS (exit 0), `m4_6.sh` INCOMPLETE (exit 2, skips only).

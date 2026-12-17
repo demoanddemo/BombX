@@ -19,6 +19,7 @@ struct RulesAndToolsView: View {
     @State private var rulesetName = ""
     @State private var rulesetUrl = ""
 
+    @State private var fakeIpRangeDraft = ""
     @State private var showAddHostSheet = false
     @State private var newHostDomain = ""
     @State private var newHostIp = ""
@@ -189,6 +190,29 @@ struct RulesAndToolsView: View {
                         Button("+ Host") { showAddHostSheet = true }
                             .font(.caption)
                     }
+                } footer: {
+                    Text("域名写法：example.com 仅本身，+.example.com 含子域，*.example.com 仅子域。优先于配置文件里的 hosts，下次连接生效。")
+                }
+
+                // 4b. Fake-IP range (M4.10)
+                Section {
+                    HStack {
+                        TextField("198.18.0.0/15", text: $fakeIpRangeDraft)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.numbersAndPunctuation)
+                            #endif
+                            .autocorrectionDisabled()
+                            .font(.footnote.monospaced())
+                        Button("保存") { vm.setFakeIpRange(fakeIpRangeDraft) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    .onAppear { fakeIpRangeDraft = vm.fakeIpRange }
+                } header: {
+                    Text("Fake-IP 网段")
+                } footer: {
+                    Text("留空则用配置文件里的网段，默认 198.18.0.0/15。如果上游软路由也在用 198.18.0.0/15 做 Fake-IP，可以改成例如 28.0.0.0/8。下次连接生效。")
                 }
 
                 // 5. Opt-In URL & Header Rewrite (ADR-0010)

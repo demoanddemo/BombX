@@ -228,7 +228,7 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
             nodes,
             groups,
             rules,
-            dns: Default::default(),
+            dns: crate::dns_parse::parse_clash_dns(map, &mut warnings),
         },
         warnings,
     })

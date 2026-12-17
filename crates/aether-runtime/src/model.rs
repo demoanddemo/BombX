@@ -214,6 +214,30 @@ pub struct RuntimeDnsConfig {
     pub proxy_servers: Vec<String>,
     pub fake_ip_enabled: bool,
     pub ipv6_enabled: bool,
+    /// Static answers (schema v2, ADR-0016). Pattern syntax: `example.com`
+    /// exact, `+.example.com` itself and subdomains, `*.example.com`
+    /// subdomains only.
+    pub hosts: Vec<RuntimeHostEntry>,
+    /// Upstreams for matching domains, first match wins (same pattern syntax).
+    pub nameserver_policy: Vec<RuntimeDnsPolicy>,
+    /// IPv4 CIDR of the Fake-IP pool; `None` = `198.18.0.0/15`.
+    pub fake_ip_range: Option<String>,
+    /// Domains that get real answers instead of Fake-IPs (same pattern syntax).
+    pub fake_ip_filter: Vec<String>,
+}
+
+/// One static DNS answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeHostEntry {
+    pub pattern: String,
+    pub ip: String,
+}
+
+/// Upstream servers for domains matching `pattern`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeDnsPolicy {
+    pub pattern: String,
+    pub servers: Vec<String>,
 }
 
 impl Default for RuntimeDnsConfig {
@@ -223,6 +247,10 @@ impl Default for RuntimeDnsConfig {
             proxy_servers: Vec::new(),
             fake_ip_enabled: true,
             ipv6_enabled: false,
+            hosts: Vec::new(),
+            nameserver_policy: Vec::new(),
+            fake_ip_range: None,
+            fake_ip_filter: Vec::new(),
         }
     }
 }

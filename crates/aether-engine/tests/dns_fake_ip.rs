@@ -81,6 +81,7 @@ fn dns_engine_blocks_aaaa_bypasses_captive_portal_and_synthesizes_fake_ip() {
         proxy_servers: vec!["https://1.1.1.1/dns-query".to_string()],
         fake_ip_enabled: true,
         ipv6_enabled: false,
+        ..Default::default()
     };
 
     // 1. AAAA blocked when ipv6_enabled == false (returns empty NOERROR).

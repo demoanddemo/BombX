@@ -13,3 +13,4 @@
 | 0004 | 新增 `aether-runtime` crate 存放 `runtime.bin` schema | Proposed |
 | 0014 | REALITY 客户端发送 X25519MLKEM768 混合密钥 | Accepted |
 | 0015 | 决策链：数据面决策日志与 IPC 追加请求 | Proposed |
+| 0016 | `runtime.bin` schema v2：DNS 扩展字段 | Proposed |

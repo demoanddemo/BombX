@@ -1255,6 +1255,10 @@ mod control_plane_impl {
                 "尚未加载配置，直连",
                 "数据面还没有可用的规则代际，所有连接直连",
             )),
+            IpcRouteKind::UpstreamFakeIp => Some((
+                "上游设备的 Fake-IP，直连",
+                "目标落在 Fake-IP 网段，但不是本隧道分配的地址（通常来自软路由透明网关），只有该设备能处理，直接连接",
+            )),
         };
         if let Some((title, detail)) = override_note {
             steps.push(TraceStep {
@@ -2449,9 +2453,24 @@ mod control_plane_impl {
             && cfg_id != profile_id
             && let Some(cfg_profile) = state.profiles.get(cfg_id)
         {
-            if !cfg_profile.dns.direct_servers.is_empty() {
-                profile.dns.direct_servers = cfg_profile.dns.direct_servers.clone();
+            let cfg_dns = &cfg_profile.dns;
+            if !cfg_dns.direct_servers.is_empty() {
+                profile.dns.direct_servers = cfg_dns.direct_servers.clone();
             }
+            // M4.10: the active config's DNS section wins over the node
+            // subscription's (config entries first, first match wins).
+            if !cfg_dns.proxy_servers.is_empty() {
+                profile.dns.proxy_servers = cfg_dns.proxy_servers.clone();
+            }
+            if cfg_dns.fake_ip_range.is_some() {
+                profile.dns.fake_ip_range = cfg_dns.fake_ip_range.clone();
+            }
+            prepend_dns(&mut profile.dns.hosts, &cfg_dns.hosts);
+            prepend_dns(
+                &mut profile.dns.nameserver_policy,
+                &cfg_dns.nameserver_policy,
+            );
+            prepend_dns(&mut profile.dns.fake_ip_filter, &cfg_dns.fake_ip_filter);
             for cfg_grp in &cfg_profile.groups {
                 if !profile
                     .groups
@@ -2500,6 +2519,26 @@ mod control_plane_impl {
                         target: grp_name,
                     });
                 }
+            }
+        }
+
+        // M4.10: the user's own hosts (Settings) come first; a Fake-IP range
+        // set in Settings beats the profile's (ADR-0016).
+        if let Some(store) = &state.storage {
+            let mut user_hosts: Vec<aether_runtime::RuntimeHostEntry> = store
+                .list_host_mappings()
+                .map_err(map_storage_err)?
+                .into_iter()
+                .map(|(pattern, ip)| aether_runtime::RuntimeHostEntry { pattern, ip })
+                .collect();
+            user_hosts.append(&mut profile.dns.hosts);
+            profile.dns.hosts = user_hosts;
+            if let Some(range) = store
+                .get_setting(FAKE_IP_RANGE_SETTING)
+                .map_err(map_storage_err)?
+                .filter(|r| !r.trim().is_empty())
+            {
+                profile.dns.fake_ip_range = Some(range);
             }
         }
 
@@ -4358,6 +4397,61 @@ mod control_plane_impl {
         Ok(())
     }
 
+    /// Fake-IP range chosen in Settings (`""` = the profile's, else
+    /// 198.18.0.0/15).
+    pub fn get_fake_ip_range(state: &ControlPlaneState) -> Result<String, AetherError> {
+        let Some(store) = &state.storage else {
+            return Ok(String::new());
+        };
+        Ok(store
+            .get_setting(FAKE_IP_RANGE_SETTING)
+            .map_err(map_storage_err)?
+            .unwrap_or_default())
+    }
+
+    /// Sets the Fake-IP range (`""` clears it). Takes effect at the next
+    /// compile. Must be an IPv4 CIDR from /8 to /24 (ADR-0016).
+    pub fn set_fake_ip_range(state: &ControlPlaneState, cidr: &str) -> Result<(), AetherError> {
+        let cidr = cidr.trim();
+        if !cidr.is_empty() && !valid_fake_ip_range(cidr) {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "Fake-IP range must be an IPv4 CIDR from /8 to /24, e.g. 28.0.0.0/8",
+                false,
+            ));
+        }
+        let Some(store) = &state.storage else {
+            return Err(AetherError::new(
+                ErrorCode::InternalError,
+                "storage unavailable",
+                false,
+            ));
+        };
+        store
+            .set_setting(FAKE_IP_RANGE_SETTING, cidr)
+            .map_err(map_storage_err)
+    }
+
+    fn valid_fake_ip_range(cidr: &str) -> bool {
+        let Some((addr, prefix)) = cidr.split_once('/') else {
+            return false;
+        };
+        addr.trim().parse::<std::net::Ipv4Addr>().is_ok()
+            && prefix
+                .trim()
+                .parse::<u8>()
+                .is_ok_and(|p| (8..=24).contains(&p))
+    }
+
+    const FAKE_IP_RANGE_SETTING: &str = "fake_ip_range";
+
+    /// `own = cfg ++ own` (earlier entries win, first match).
+    fn prepend_dns<T: Clone>(own: &mut Vec<T>, cfg: &[T]) {
+        let mut merged = cfg.to_vec();
+        merged.append(own);
+        *own = merged;
+    }
+
     /// Switches between TUN and system-proxy takeover. System proxy turns the
     /// local inbound on (keeping its port and LAN setting); it takes effect
     /// the next time the tunnel connects.
@@ -5946,6 +6040,32 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::set_takeover_mode(&guard, &self.shared_dir, mode)
+    }
+
+    /// Fake-IP range chosen in Settings; `""` = the profile's range, else
+    /// 198.18.0.0/15. Change it when an upstream router already uses that range.
+    pub fn get_fake_ip_range(&self) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::get_fake_ip_range(&guard)
+    }
+
+    /// Sets the Fake-IP range (IPv4 CIDR /8 to /24; `""` clears). Applies at
+    /// the next compile / connect.
+    pub fn set_fake_ip_range(&self, cidr: String) -> Result<(), AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::set_fake_ip_range(&guard, &cidr)
     }
 
     /// Current takeover mode.

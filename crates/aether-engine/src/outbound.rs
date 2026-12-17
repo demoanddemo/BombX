@@ -120,19 +120,153 @@ fn direct_dns_cache() -> &'static Mutex<HashMap<String, (IpAddr, Instant)>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Plain UDP resolvers used when the profile names none, and to bootstrap the
+/// host names of encrypted DNS servers.
+const BOOTSTRAP_DNS: [&str; 4] = [
+    "223.5.5.5:53",
+    "119.29.29.29:53",
+    "1.1.1.1:53",
+    "8.8.8.8:53",
+];
+
+fn active_dns() -> &'static std::sync::RwLock<Option<Arc<aether_runtime::RuntimeDnsConfig>>> {
+    static ACTIVE: OnceLock<std::sync::RwLock<Option<Arc<aether_runtime::RuntimeDnsConfig>>>> =
+        OnceLock::new();
+    ACTIVE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Publishes the DNS settings of the serving generation for the data plane's
+/// own lookups (dials, rule resolves): hosts, nameserver policy and the
+/// direct servers (ADR-0016). Clears the lookup cache.
+pub fn set_active_dns_config(cfg: Option<Arc<aether_runtime::RuntimeDnsConfig>>) {
+    if let Ok(mut guard) = active_dns().write() {
+        *guard = cfg;
+    }
+    if let Ok(mut guard) = direct_dns_cache().lock() {
+        guard.clear();
+    }
+}
+
+fn cache_answer(key: String, ip: IpAddr) {
+    if let Ok(mut guard) = direct_dns_cache().lock() {
+        if guard.len() > 1024 {
+            guard.clear();
+        }
+        guard.insert(key, (ip, Instant::now() + Duration::from_secs(60)));
+    }
+}
+
+/// Resolves `host` over plain UDP to `servers` (first answer wins).
+async fn resolve_udp(host: &str, servers: &[SocketAddr]) -> Option<IpAddr> {
+    let query = crate::dns::build_query(0xA37E, host, crate::dns::QTYPE_A)?;
+    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let mut buf = [0u8; 1500];
+    for srv in servers {
+        if sock.send_to(&query, srv).await.is_ok()
+            && let Ok(Ok((n, _))) =
+                tokio::time::timeout(Duration::from_millis(1200), sock.recv_from(&mut buf)).await
+            && let Some(ip) = buf
+                .get(..n)
+                .and_then(|b| crate::dns::extract_answer_ips(b).into_iter().next())
+        {
+            return Some(ip);
+        }
+    }
+    None
+}
+
+/// Resolves a DNS server's own host name through the bootstrap resolvers.
+pub(crate) async fn resolve_bootstrap(host: &str) -> Result<IpAddr, EngineError> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(ip);
+    }
+    let servers: Vec<SocketAddr> = BOOTSTRAP_DNS
+        .iter()
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    resolve_udp(host, &servers)
+        .await
+        .ok_or_else(|| EngineError::OutboundFailed(format!("bootstrap DNS failed for '{host}'")))
+}
+
+/// Resolves `host` through one configured upstream, dialed directly.
+async fn resolve_via(host: &str, raw: &str) -> Option<IpAddr> {
+    let upstream = crate::dns::DnsUpstream::parse(raw)?;
+    if let crate::dns::DnsUpstream::Udp(sa) = upstream {
+        return resolve_udp(host, &[sa]).await;
+    }
+    // Pin encrypted servers to an IP first so the dial never comes back here.
+    let pin = |server: &TargetAddr| {
+        let server = server.clone();
+        async move {
+            match server {
+                TargetAddr::Domain(h, port) => resolve_bootstrap(&h)
+                    .await
+                    .ok()
+                    .map(|ip| TargetAddr::Ip(SocketAddr::new(ip, port))),
+                ip => Some(ip),
+            }
+        }
+    };
+    use crate::dns::DnsUpstream as U;
+    let pinned = match upstream {
+        U::DoT {
+            server,
+            server_name,
+        } => U::DoT {
+            server: pin(&server).await?,
+            server_name,
+        },
+        U::DoH {
+            server,
+            server_name,
+            host_header,
+            path,
+        } => U::DoH {
+            server: pin(&server).await?,
+            server_name,
+            host_header,
+            path,
+        },
+        U::DoQ {
+            server,
+            server_name,
+        } => U::DoQ {
+            server: pin(&server).await?,
+            server_name,
+        },
+        U::Udp(_) => return None,
+    };
+    let query = crate::dns::build_query(0xA37F, host, crate::dns::QTYPE_A)?;
+    let tls = crate::dns::resolver::default_tls_config().ok()?;
+    let resp = crate::dns::exchange_dns(&pinned, &query, &DirectOutbound, tls)
+        .await
+        .ok()?;
+    crate::dns::extract_answer_ips(&resp).into_iter().next()
+}
+
+/// The data plane's own name lookup (dials, rule resolves): hosts, then the
+/// nameserver policy, then the profile's direct servers (bootstrap list when
+/// none), never `mDNSResponder` first.
+///
+/// An answer inside the Fake-IP range is accepted: it comes from an upstream
+/// device (e.g. a soft router's transparent gateway), and only that device
+/// can carry it, so it is dialed directly (ADR-0016).
 pub(crate) async fn resolve_domain_direct(host: &str) -> Result<IpAddr, EngineError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
-        if crate::dns::is_fake_ip(ip) {
-            return Err(EngineError::OutboundFailed(format!(
-                "refusing to dial Fake-IP {ip} directly"
-            )));
-        }
         return Ok(ip);
     }
 
     let key = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if key == "localhost" {
         return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+
+    let cfg = active_dns().read().ok().and_then(|g| g.clone());
+    if let Some(cfg) = &cfg
+        && let Some(ip) = crate::dns::policy::lookup_hosts(&cfg.hosts, &key)
+    {
+        return Ok(ip);
     }
 
     if let Ok(guard) = direct_dns_cache().lock()
@@ -142,39 +276,25 @@ pub(crate) async fn resolve_domain_direct(host: &str) -> Result<IpAddr, EngineEr
         return Ok(*ip);
     }
 
-    // Query real upstream UDP DNS directly (bypasses iOS mDNSResponder Fake-IP).
-    if let Some(query) = crate::dns::build_query(0xA37E, &key, crate::dns::QTYPE_A) {
-        let upstreams: [&str; 4] = [
-            "223.5.5.5:53",
-            "119.29.29.29:53",
-            "1.1.1.1:53",
-            "8.8.8.8:53",
-        ];
-        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
-            let mut buf = [0u8; 1500];
-            for srv in upstreams {
-                if sock.send_to(&query, srv).await.is_ok()
-                    && let Ok(Ok((n, _))) =
-                        tokio::time::timeout(Duration::from_millis(1200), sock.recv_from(&mut buf))
-                            .await
-                {
-                    for ip in crate::dns::extract_answer_ips(&buf[..n]) {
-                        if !crate::dns::is_fake_ip(ip) {
-                            if let Ok(mut guard) = direct_dns_cache().lock() {
-                                if guard.len() > 1024 {
-                                    guard.clear();
-                                }
-                                guard.insert(key, (ip, Instant::now() + Duration::from_secs(60)));
-                            }
-                            return Ok(ip);
-                        }
-                    }
-                }
-            }
+    let mut servers: Vec<String> = cfg
+        .as_ref()
+        .and_then(|c| crate::dns::policy::policy_servers(&c.nameserver_policy, &key))
+        .map(<[String]>::to_vec)
+        .or_else(|| cfg.as_ref().map(|c| c.direct_servers.clone()))
+        .unwrap_or_default();
+    servers.retain(|s| crate::dns::DnsUpstream::parse(s).is_some());
+    if servers.is_empty() {
+        servers = BOOTSTRAP_DNS.iter().map(|s| (*s).to_string()).collect();
+    }
+    for raw in &servers {
+        if let Some(ip) = resolve_via(&key, raw).await {
+            cache_answer(key, ip);
+            return Ok(ip);
         }
     }
 
-    // Fallback to OS resolver (e.g. local /etc/hosts in tests), strictly rejecting Fake-IPs.
+    // Fallback to OS resolver (e.g. local /etc/hosts in tests). It may loop
+    // back into this tunnel's own DNS, so Fake-IP range answers are refused.
     if let Ok(addrs) = tokio::net::lookup_host((host, 0)).await {
         for sa in addrs {
             if !crate::dns::is_fake_ip(sa.ip()) {
@@ -228,15 +348,9 @@ impl Outbound for DirectOutbound {
             return Ok(stream);
         }
         let sa = match target {
-            TargetAddr::Ip(sa) => {
-                if crate::dns::is_fake_ip(sa.ip()) {
-                    return Err(EngineError::OutboundFailed(format!(
-                        "refusing to dial Fake-IP {} directly",
-                        sa.ip()
-                    )));
-                }
-                *sa
-            }
+            // A Fake-IP range literal only reaches here when this tunnel's
+            // pool has no mapping for it: an upstream device's Fake-IP.
+            TargetAddr::Ip(sa) => *sa,
             TargetAddr::Domain(host, port) => {
                 let ip = resolve_domain_direct(host).await?;
                 SocketAddr::new(ip, *port)

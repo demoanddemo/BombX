@@ -204,6 +204,14 @@ impl FrbControlPlane {
         self.inner.set_takeover_mode(mode)
     }
 
+    pub fn get_fake_ip_range(&self) -> Result<String, AetherError> {
+        self.inner.get_fake_ip_range()
+    }
+
+    pub fn set_fake_ip_range(&self, cidr: String) -> Result<(), AetherError> {
+        self.inner.set_fake_ip_range(cidr)
+    }
+
     pub fn get_takeover_mode(&self) -> Result<TakeoverMode, AetherError> {
         self.inner.get_takeover_mode()
     }

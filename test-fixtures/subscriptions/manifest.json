@@ -951,6 +951,77 @@
           "protocol": "Trojan"
         }
       ]
+    },
+    {
+      "file": "clash/dns.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 0,
+        "rules": 1,
+        "warnings": [
+          {
+            "scope": "Rule",
+            "index": 2,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Rule",
+            "index": 2,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Rule",
+            "index": 1,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Rule",
+            "index": 2,
+            "code": "UnsupportedOption"
+          }
+        ]
+      }
+    },
+    {
+      "file": "shadowrocket/dns_host.conf",
+      "detected_format": "ShadowrocketConf",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 0,
+        "rules": 1,
+        "warnings": [
+          {
+            "scope": "Rule",
+            "index": 3,
+            "code": "UnsupportedOption"
+          }
+        ]
+      }
+    },
+    {
+      "file": "singbox/dns.json",
+      "detected_format": "SingBox",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 0,
+        "rules": 1,
+        "warnings": [
+          {
+            "scope": "Rule",
+            "index": 3,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Rule",
+            "index": 4,
+            "code": "UnsupportedOption"
+          }
+        ]
+      }
     }
   ]
 }

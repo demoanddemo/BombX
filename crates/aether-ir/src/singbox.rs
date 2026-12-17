@@ -202,7 +202,7 @@ pub fn parse_singbox(root: &Value) -> Result<ParseOutcome, IrError> {
             nodes,
             groups,
             rules,
-            dns: Default::default(),
+            dns: crate::dns_parse::parse_singbox_dns(root, &mut warnings),
         },
         warnings,
     })

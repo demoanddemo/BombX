@@ -60,6 +60,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError>`
 - `set_local_proxy_config(&self, config: LocalProxyConfig) -> Result<(), AetherError>`
 - `set_takeover_mode(&self, mode: TakeoverMode) -> Result<(), AetherError>`
+- `get_fake_ip_range(&self) -> Result<String, AetherError>`
+- `set_fake_ip_range(&self, cidr: String) -> Result<(), AetherError>`
 - `get_takeover_mode(&self) -> Result<TakeoverMode, AetherError>`
 - `list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError>`
 - `add_rewrite_rule(&self, pattern: String, action: String, replacement: Option<String>) -> Result<String, AetherError>`

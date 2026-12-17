@@ -1,4 +1,5 @@
-//! Lightweight DoH (RFC 8484), DoT (RFC 7858), and UDP DNS client (ADR-0007).
+//! Lightweight DoH (RFC 8484), DoT (RFC 7858), DoQ (RFC 9250) and UDP DNS client
+//! (ADR-0007, ADR-0016).
 //!
 //! Uses `tokio-rustls` + `webpki-roots` directly (zero `reqwest` / `hyper`) and
 //! supports tunneling DNS queries through any [`Outbound`] to prevent DNS leaks.
@@ -16,7 +17,9 @@ use tokio_rustls::TlsConnector;
 
 use crate::EngineError;
 use crate::dns::fake_ip::FakeIpPool;
-use crate::dns::policy::is_captive_portal_domain;
+use crate::dns::policy::{
+    fake_ip_filtered, is_captive_portal_domain, lookup_hosts, policy_servers,
+};
 use crate::dns::wire::{
     QTYPE_A, QTYPE_AAAA, build_a_response, build_aaaa_response, build_empty_noerror_response,
     parse_question,
@@ -25,6 +28,7 @@ use crate::outbound::{DirectOutbound, Outbound, TargetAddr};
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const FAKE_IP_TTL_SECS: u32 = 1;
+const HOSTS_TTL_SECS: u32 = 60;
 const MAX_DNS_MSG_LEN: usize = 65_535;
 
 /// Parsed DNS upstream endpoint (UDP, DoT, or DoH).
@@ -41,10 +45,16 @@ pub enum DnsUpstream {
         host_header: String,
         path: String,
     },
+    /// DNS over dedicated QUIC connections (RFC 9250). Always sent directly.
+    DoQ {
+        server: TargetAddr,
+        server_name: String,
+    },
 }
 
 impl DnsUpstream {
-    /// Parses a DNS server string (`https://...`, `tls://...`, `ip`, `ip:port`).
+    /// Parses a DNS server string (`https://...`, `tls://...`, `quic://...`,
+    /// `ip`, `ip:port`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let s = raw.trim();
@@ -71,6 +81,15 @@ impl DnsUpstream {
             let (host, port) = split_host_default_port(host_port, 853)?;
             let server = to_target_addr(&host, port);
             return Some(Self::DoT {
+                server,
+                server_name: host,
+            });
+        }
+        if let Some(rest) = s.strip_prefix("quic://") {
+            let host_port = rest.split_once('/').map_or(rest, |(hp, _)| hp);
+            let (host, port) = split_host_default_port(host_port, 853)?;
+            let server = to_target_addr(&host, port);
+            return Some(Self::DoQ {
                 server,
                 server_name: host,
             });
@@ -232,6 +251,10 @@ async fn exchange_dns_inner(
 
             parse_http_dns_body(&raw_resp)
         }
+        DnsUpstream::DoQ {
+            server,
+            server_name,
+        } => doq::exchange(server, server_name, query_wire, tls_config).await,
     }
 }
 
@@ -294,6 +317,18 @@ impl DnsEngine {
             return build_empty_noerror_response(query_packet).map(DnsHandleOutcome::Synthetic);
         }
 
+        // 1b. Static hosts answers (ADR-0016).
+        if let Some(ip) = lookup_hosts(&cfg.hosts, &q.qname) {
+            let resp = match (q.qtype, ip) {
+                (QTYPE_A, IpAddr::V4(v4)) => build_a_response(query_packet, v4, HOSTS_TTL_SECS),
+                (QTYPE_AAAA, IpAddr::V6(v6)) => {
+                    build_aaaa_response(query_packet, v6, HOSTS_TTL_SECS)
+                }
+                _ => build_empty_noerror_response(query_packet),
+            };
+            return resp.map(DnsHandleOutcome::Synthetic);
+        }
+
         // 2. Captive Portal domains bypass Fake-IP and resolve directly (SPEC §5.3.3).
         if is_captive_portal_domain(&q.qname) {
             return Some(DnsHandleOutcome::NeedsUpstream {
@@ -305,7 +340,7 @@ impl DnsEngine {
         // 3. Fake-IP synthesis for A (and AAAA when IPv6 enabled).
         // Also answer iOS/macOS HTTPS (65) / SVCB (64) queries immediately with empty NOERROR
         // so mDNSResponder never stalls waiting for SVCB/HTTPS records.
-        if cfg.fake_ip_enabled {
+        if cfg.fake_ip_enabled && !fake_ip_filtered(&cfg.fake_ip_filter, &q.qname) {
             if q.qtype == QTYPE_A {
                 let ip = self.fake_ip.allocate_v4(&q.qname);
                 return build_a_response(query_packet, ip, FAKE_IP_TTL_SECS)
@@ -339,6 +374,24 @@ impl DnsEngine {
         })
     }
 
+    /// Upstreams for `qname`: a matching nameserver policy wins, otherwise the
+    /// direct or proxy list chosen by the rules (ADR-0016).
+    #[must_use]
+    pub fn upstream_servers(
+        cfg: &RuntimeDnsConfig,
+        qname: &str,
+        use_proxy_dns: bool,
+    ) -> Vec<String> {
+        if let Some(servers) = policy_servers(&cfg.nameserver_policy, qname) {
+            return servers.to_vec();
+        }
+        if use_proxy_dns {
+            cfg.proxy_servers.clone()
+        } else {
+            cfg.direct_servers.clone()
+        }
+    }
+
     /// Resolves a DNS wire query against the first working configured upstream.
     pub async fn resolve_upstream(
         &self,
@@ -370,5 +423,130 @@ impl DnsEngine {
 impl Default for DnsEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// DNS over QUIC (RFC 9250): one bidirectional stream per query, 2-byte
+/// length prefix, message ID sent as 0. Connections are cached per server and
+/// reused until the server closes them.
+mod doq {
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::{Arc, OnceLock};
+
+    use quinn::crypto::rustls::QuicClientConfig;
+    use quinn::{ClientConfig, Connection, Endpoint, TransportConfig, VarInt};
+
+    use crate::EngineError;
+    use crate::outbound::TargetAddr;
+
+    /// Most cached DoQ connections (one per server).
+    const MAX_CACHED: usize = 4;
+
+    type Cache = tokio::sync::Mutex<HashMap<String, (Endpoint, Connection)>>;
+
+    fn cache() -> &'static Cache {
+        static CACHE: OnceLock<Cache> = OnceLock::new();
+        CACHE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+    }
+
+    fn err(msg: impl std::fmt::Display) -> EngineError {
+        EngineError::OutboundFailed(format!("DoQ: {msg}"))
+    }
+
+    async fn connect(
+        server: &TargetAddr,
+        server_name: &str,
+        tls_config: &rustls::ClientConfig,
+    ) -> Result<(Endpoint, Connection), EngineError> {
+        let remote: SocketAddr = match server {
+            TargetAddr::Ip(sa) => *sa,
+            TargetAddr::Domain(host, port) => {
+                let ip = crate::outbound::resolve_bootstrap(host).await?;
+                SocketAddr::new(ip, *port)
+            }
+        };
+        let mut tls = tls_config.clone();
+        tls.alpn_protocols = vec![b"doq".to_vec()];
+        let crypto = QuicClientConfig::try_from(tls).map_err(err)?;
+        let mut transport = TransportConfig::default();
+        // DNS messages are small: keep QUIC windows tiny for the iOS tunnel.
+        transport.stream_receive_window(VarInt::from_u32(64 * 1024));
+        transport.receive_window(VarInt::from_u32(128 * 1024));
+        transport.send_window(64 * 1024);
+        transport.datagram_receive_buffer_size(None);
+        if let Ok(idle) = std::time::Duration::from_secs(30).try_into() {
+            transport.max_idle_timeout(Some(idle));
+        }
+        let mut client = ClientConfig::new(Arc::new(crypto));
+        client.transport_config(Arc::new(transport));
+        let bind = match remote {
+            SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+            SocketAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+        };
+        let mut endpoint = Endpoint::client(bind).map_err(err)?;
+        endpoint.set_default_client_config(client);
+        let conn = endpoint
+            .connect(remote, server_name)
+            .map_err(err)?
+            .await
+            .map_err(err)?;
+        Ok((endpoint, conn))
+    }
+
+    pub(super) async fn exchange(
+        server: &TargetAddr,
+        server_name: &str,
+        query_wire: &[u8],
+        tls_config: Arc<rustls::ClientConfig>,
+    ) -> Result<Vec<u8>, EngineError> {
+        if query_wire.len() < 12 {
+            return Err(err("query too short"));
+        }
+        let key = format!("{server_name}|{server:?}");
+        let conn = {
+            let mut guard = cache().lock().await;
+            let reusable = guard
+                .get(&key)
+                .filter(|(_, c)| c.close_reason().is_none())
+                .map(|(_, c)| c.clone());
+            match reusable {
+                Some(c) => c,
+                None => {
+                    let (endpoint, conn) = connect(server, server_name, &tls_config).await?;
+                    if guard.len() >= MAX_CACHED {
+                        guard.retain(|_, (_, c)| c.close_reason().is_none());
+                        if guard.len() >= MAX_CACHED {
+                            guard.clear();
+                        }
+                    }
+                    guard.insert(key, (endpoint, conn.clone()));
+                    conn
+                }
+            }
+        };
+
+        let (mut send, mut recv) = conn.open_bi().await.map_err(err)?;
+        let len = u16::try_from(query_wire.len()).map_err(|_| err("query too large"))?;
+        let mut msg = Vec::with_capacity(query_wire.len() + 2);
+        msg.extend_from_slice(&len.to_be_bytes());
+        msg.extend_from_slice(&[0, 0]);
+        msg.extend_from_slice(query_wire.get(2..).unwrap_or_default());
+        send.write_all(&msg).await.map_err(err)?;
+        send.finish().map_err(err)?;
+
+        let mut len_buf = [0u8; 2];
+        recv.read_exact(&mut len_buf).await.map_err(err)?;
+        let resp_len = usize::from(u16::from_be_bytes(len_buf));
+        if resp_len < 12 {
+            return Err(err("short response"));
+        }
+        let mut resp = vec![0u8; resp_len];
+        recv.read_exact(&mut resp).await.map_err(err)?;
+        // Restore the caller's message ID.
+        if let (Some(dst), Some(src)) = (resp.get_mut(..2), query_wire.get(..2)) {
+            dst.copy_from_slice(src);
+        }
+        Ok(resp)
     }
 }

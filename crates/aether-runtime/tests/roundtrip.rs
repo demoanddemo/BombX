@@ -210,6 +210,19 @@ fn full_sample_profile(generation: u64) -> RuntimeProfile {
             proxy_servers: vec!["https://1.1.1.1/dns-query".to_string()],
             fake_ip_enabled: true,
             ipv6_enabled: false,
+            hosts: vec![aether_runtime::RuntimeHostEntry {
+                pattern: "+.router.lan".to_string(),
+                ip: "192.168.5.1".to_string(),
+            }],
+            nameserver_policy: vec![aether_runtime::RuntimeDnsPolicy {
+                pattern: "+.corp.example".to_string(),
+                servers: vec![
+                    "10.0.0.53".to_string(),
+                    "quic://dns.example:853".to_string(),
+                ],
+            }],
+            fake_ip_range: Some("28.0.0.0/8".to_string()),
+            fake_ip_filter: vec!["+.lan".to_string(), "time.apple.com".to_string()],
         },
     }
 }

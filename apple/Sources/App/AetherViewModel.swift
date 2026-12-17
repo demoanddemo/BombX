@@ -29,6 +29,7 @@ final class AetherViewModel: ObservableObject {
     @Published var rules: [RuleView] = []
     @Published var ruleTestResult: RuleTestResult? = nil
     @Published var hostMappings: [HostMappingView] = []
+    @Published var fakeIpRange: String = ""
     @Published var dnsLookupResult: DnsLookupResult? = nil
     @Published var dailyTraffic: [DailyTrafficView] = []
     @Published var localProxyConfig: LocalProxyConfig = LocalProxyConfig(enabled: false, port: 7890, allowLan: false)
@@ -133,6 +134,7 @@ final class AetherViewModel: ObservableObject {
             self.nodes = try facade.listNodes(groupId: nil)
             self.rules = try facade.listRules()
             self.hostMappings = try facade.listHostMappings()
+            self.fakeIpRange = try facade.getFakeIpRange()
             self.dailyTraffic = try facade.getDailyTraffic(days: 7)
             self.localProxyConfig = try facade.getLocalProxyConfig()
             self.takeoverMode = try facade.getTakeoverMode()
@@ -374,6 +376,19 @@ final class AetherViewModel: ObservableObject {
             try facade.setHostMapping(domain: domain, ip: ip)
             self.lastError = nil
             refreshViews()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// Fake-IP range (M4.10); "" = the profile's, else 198.18.0.0/15.
+    /// Applies at the next connect.
+    func setFakeIpRange(_ cidr: String) {
+        guard let facade else { return }
+        do {
+            try facade.setFakeIpRange(cidr: cidr.trimmingCharacters(in: .whitespacesAndNewlines))
+            self.fakeIpRange = try facade.getFakeIpRange()
+            self.lastError = nil
         } catch {
             self.lastError = describeError(error)
         }

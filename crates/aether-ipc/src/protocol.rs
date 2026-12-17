@@ -179,6 +179,10 @@ pub enum IpcRouteKind {
     ProxyServerBypass,
     /// No generation loaded yet: DIRECT.
     NoProfile,
+    /// Destination is in the Fake-IP range but this tunnel never handed it
+    /// out: an upstream device's Fake-IP (e.g. a soft router), DIRECT
+    /// (IPC v1.3, ADR-0016).
+    UpstreamFakeIp,
 }
 
 /// DNS resolve done at dial time because an IP rule could still win (ARULE_FORMAT §4.2).

@@ -1,28 +1,74 @@
-//! Bidirectional Fake-IP LRU pool (`198.18.0.0/15` & `fc00::/18`, SPEC §5.3.3).
+//! Bidirectional Fake-IP LRU pool (`198.18.0.0/15` by default & `fc00::/18`, SPEC §5.3.3).
 //!
 //! Strictly bounded to [`crate::limits::FAKE_IP_CAPACITY`].
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::limits;
 
-// 198.18.0.0/15: 0xC612_0000 ..= 0xC613_FFFF (skip .0.0 and .255.255)
-const V4_BASE: u32 = 0xC612_0000;
-const V4_MASK: u32 = 0xFFFE_0000;
-const V4_FIRST: u32 = 0xC612_0001;
-const V4_LAST: u32 = 0xC613_FFFE;
+// Default IPv4 pool 198.18.0.0/15 (RFC 2544 benchmarking range). Configurable
+// per generation (`RuntimeDnsConfig::fake_ip_range`, ADR-0016), e.g. when an
+// upstream soft router already hands out Fake-IPs from 198.18.0.0/15.
+const DEFAULT_V4_BASE: u32 = 0xC612_0000;
+const DEFAULT_V4_MASK: u32 = 0xFFFE_0000;
+
+/// Current IPv4 range packed as `base << 32 | mask`.
+static V4_RANGE: AtomicU64 =
+    AtomicU64::new(((DEFAULT_V4_BASE as u64) << 32) | DEFAULT_V4_MASK as u64);
 
 // fc00::/18: top 18 bits == 0b1111_1100_0000_0000_00
 const V6_BASE: u128 = 0xFC00_0000_0000_0000_0000_0000_0000_0000;
 const V6_MASK: u128 = 0xFFFF_C000_0000_0000_0000_0000_0000_0000;
 
-/// Returns `true` if `ip` belongs to the Aether Fake-IP pool (`198.18.0.0/15` or `fc00::/18`).
+fn v4_range() -> (u32, u32) {
+    let packed = V4_RANGE.load(Ordering::Relaxed);
+    ((packed >> 32) as u32, packed as u32)
+}
+
+/// Parses an IPv4 CIDR usable as a Fake-IP pool (prefix /8 to /24).
+#[must_use]
+pub fn parse_fake_ip_range(cidr: &str) -> Option<(u32, u32)> {
+    let (addr, prefix) = cidr.trim().split_once('/')?;
+    let ip: Ipv4Addr = addr.trim().parse().ok()?;
+    let prefix: u32 = prefix.trim().parse().ok()?;
+    if !(8..=24).contains(&prefix) {
+        return None;
+    }
+    let mask = u32::MAX << (32 - prefix);
+    Some((u32::from(ip) & mask, mask))
+}
+
+/// Sets the IPv4 Fake-IP range (`None` or an invalid CIDR = default
+/// 198.18.0.0/15). Returns `true` when the range changed, in which case the
+/// caller MUST clear its [`FakeIpPool`].
+pub fn set_fake_ip_range(cidr: Option<&str>) -> bool {
+    let (base, mask) = cidr
+        .and_then(parse_fake_ip_range)
+        .unwrap_or((DEFAULT_V4_BASE, DEFAULT_V4_MASK));
+    let packed = (u64::from(base) << 32) | u64::from(mask);
+    V4_RANGE.swap(packed, Ordering::Relaxed) != packed
+}
+
+/// The current IPv4 Fake-IP range as `a.b.c.d/len`.
+#[must_use]
+pub fn fake_ip_range() -> String {
+    let (base, mask) = v4_range();
+    format!("{}/{}", Ipv4Addr::from(base), mask.count_ones())
+}
+
+/// Returns `true` if `ip` lies inside the Fake-IP ranges (IPv4 range as
+/// configured, or `fc00::/18`). An address in range is not necessarily one
+/// this tunnel handed out: check [`FakeIpPool::lookup_host`].
 #[must_use]
 pub fn is_fake_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => (u32::from(v4) & V4_MASK) == V4_BASE,
+        IpAddr::V4(v4) => {
+            let (base, mask) = v4_range();
+            (u32::from(v4) & mask) == base
+        }
         IpAddr::V6(v6) => (u128::from(v6) & V6_MASK) == V6_BASE,
     }
 }
@@ -121,17 +167,21 @@ impl FakeIpPool {
         }
     }
 
-    /// Allocates (or reuses) a Fake-IPv4 in `198.18.0.0/15` for `host`.
+    /// Allocates (or reuses) a Fake-IPv4 in the current range for `host`.
     #[must_use]
     pub fn allocate_v4(&self, host: &str) -> Ipv4Addr {
         let norm = host.trim().trim_end_matches('.').to_ascii_lowercase();
-        let span = u64::from(V4_LAST - V4_FIRST + 1);
+        // Skip the network (.0) and broadcast (last) addresses of the range.
+        let (base, mask) = v4_range();
+        let first = base | 1;
+        let last = (base | !mask).saturating_sub(1);
+        let span = u64::from(last.saturating_sub(first)).saturating_add(1);
         match self.v4.lock() {
             Ok(mut guard) => guard.get_or_alloc(&norm, |c| {
-                let addr = V4_FIRST + (c % span) as u32;
+                let addr = first.saturating_add((c % span) as u32);
                 Ipv4Addr::from(addr)
             }),
-            Err(_) => Ipv4Addr::from(V4_FIRST),
+            Err(_) => Ipv4Addr::from(first),
         }
     }
 

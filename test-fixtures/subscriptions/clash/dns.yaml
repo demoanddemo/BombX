@@ -1,0 +1,28 @@
+# M4.10: hosts + dns section (nameserver-policy, fake-ip-range / filter).
+proxies:
+  - { name: "SS A", type: ss, server: ss.example.com, port: 8388, cipher: aes-128-gcm, password: fixture-pass }
+hosts:
+  router.lan: 192.168.5.1
+  "+.nas.lan": [192.168.5.20, 192.168.5.21]
+  alias.lan: other.lan
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 28.0.0.0/8
+  fake-ip-filter:
+    - "*.lan"
+    - "+.msftconnecttest.com"
+    - "geosite:private"
+  nameserver:
+    - 223.5.5.5
+    - https://doh.pub/dns-query
+    - dhcp://en0
+  fallback:
+    - tls://1.1.1.1
+  nameserver-policy:
+    "+.corp.example,intranet.example": [10.0.0.53, "quic://dns.corp.example"]
+    "geosite:cn": 223.5.5.5
+    ".apple.com": system
+rules:
+  - MATCH,DIRECT
