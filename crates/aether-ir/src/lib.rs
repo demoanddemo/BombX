@@ -15,6 +15,7 @@ pub mod dns_parse;
 pub mod export;
 pub mod geo;
 pub mod group_graph;
+pub mod http;
 pub mod loon;
 pub mod model;
 pub mod quanx;

@@ -229,3 +229,120 @@ fn subscription_fixtures_conform_to_manifest() {
         }
     }
 }
+
+fn http_action_kind(a: &aether_ir::http::IrHttpAction) -> &'static str {
+    use aether_ir::http::IrHttpAction as A;
+    match a {
+        A::Reject(_) => "Reject",
+        A::Redirect { .. } => "Redirect",
+        A::UrlRewrite { .. } => "UrlRewrite",
+        A::Header { .. } => "Header",
+        A::Body { .. } => "Body",
+        A::MapLocal(_) => "MapLocal",
+    }
+}
+
+/// M4.15 T1: `test-fixtures/http/` cases parse to the counts, MITM settings
+/// and warnings their manifest lists.
+#[test]
+fn http_fixtures_conform_to_manifest() {
+    use aether_ir::http::{HttpFlavor, parse_http_sections};
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/http");
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("manifest.json")).expect("read http manifest"),
+    )
+    .expect("valid http manifest JSON");
+    let cases = manifest["cases"].as_array().expect("cases array");
+    assert!(!cases.is_empty());
+
+    for case in cases {
+        let rel = case["file"].as_str().expect("case.file");
+        let raw = std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("failed reading fixture {rel}: {e}"));
+        let flavor = match case["flavor"].as_str().expect("case.flavor") {
+            "Surge" => HttpFlavor::Surge,
+            "QuantumultX" => HttpFlavor::QuantumultX,
+            "Loon" => HttpFlavor::Loon,
+            other => panic!("{rel}: unknown flavor {other}"),
+        };
+        let cfg = parse_http_sections(&raw, flavor);
+        let expect = &case["expect"];
+
+        assert_eq!(
+            cfg.rules.len() as u64,
+            expect["rules"].as_u64().expect("expect.rules"),
+            "{rel}: rule count (warnings: {:?})",
+            cfg.warnings
+        );
+
+        let mut actual_kinds: BTreeMap<String, u64> = BTreeMap::new();
+        for r in &cfg.rules {
+            *actual_kinds
+                .entry(http_action_kind(&r.action).to_string())
+                .or_insert(0) += 1;
+        }
+        let expected_kinds: BTreeMap<String, u64> = expect["actions"]
+            .as_object()
+            .expect("expect.actions")
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_u64().expect("count")))
+            .collect();
+        assert_eq!(actual_kinds, expected_kinds, "{rel}: action kinds");
+
+        let m = &expect["mitm"];
+        let strs = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .expect("array")
+                .iter()
+                .map(|s| s.as_str().expect("str").to_string())
+                .collect()
+        };
+        assert_eq!(
+            cfg.mitm.hostnames,
+            strs(&m["hostnames"]),
+            "{rel}: hostnames"
+        );
+        assert_eq!(
+            cfg.mitm.hostnames_disabled,
+            strs(&m["hostnames_disabled"]),
+            "{rel}: hostnames_disabled"
+        );
+        assert_eq!(
+            format!("{:?}", cfg.mitm.hostname_merge),
+            m["hostname_merge"].as_str().expect("hostname_merge"),
+            "{rel}: hostname_merge"
+        );
+        assert_eq!(
+            cfg.mitm.skip_server_cert_verify,
+            m["skip_server_cert_verify"].as_bool().expect("skip"),
+            "{rel}: skip_server_cert_verify"
+        );
+        assert_eq!(
+            cfg.mitm.ca.is_some(),
+            m["has_ca"].as_bool().expect("has_ca"),
+            "{rel}: has_ca"
+        );
+
+        let mut actual_warns: BTreeMap<(String, u32, String), usize> = BTreeMap::new();
+        for w in &cfg.warnings {
+            *actual_warns
+                .entry((w.section.clone(), w.index, format!("{:?}", w.code)))
+                .or_insert(0) += 1;
+        }
+        let mut expected_warns: BTreeMap<(String, u32, String), usize> = BTreeMap::new();
+        for w in expect["warnings"].as_array().expect("expect.warnings") {
+            let key = (
+                w["section"].as_str().expect("section").to_string(),
+                w["index"].as_u64().expect("index") as u32,
+                w["code"].as_str().expect("code").to_string(),
+            );
+            *expected_warns.entry(key).or_insert(0) += 1;
+        }
+        assert_eq!(
+            actual_warns, expected_warns,
+            "{rel}: warnings {:?}",
+            cfg.warnings
+        );
+    }
+}

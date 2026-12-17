@@ -47,3 +47,17 @@
 - `cases`：可选的 `dst_port`（数字）和 `network`（`tcp` / `udp`）填进 `MatchInput`（M4.6，ADR-0012）。`decision` 为 `Decided` 时直接比较 `priority` / `action`；为 `NeedResolve` 时先比较 `priority_before_resolve`，再用 `after_resolve.resolved_ip` 调用 `decide_after_resolve` 比较最终结果。`resolved_ip: null` 表示解析失败。
 
 这些用例已经用两个互相独立的实现交叉验证过：一个按 mihomo 语义逐条求值的朴素实现，一个按 §4 写的编译后算法。验证还包括 3000 组随机规则的差分测试。M1 的 `oracle_equivalence` 测试应该在 Rust 中做同样的事。
+
+## `http/manifest.json`
+
+M4.15 T1（ADR-0022）的 HTTP 改写 / MITM 合成样例，由 `crates/aether-ir/tests/fixtures.rs` 的 `http_fixtures_conform_to_manifest` 读取，用 `aether_ir::http::parse_http_sections` 解析。样例只用 `example.*` 域名和 `fixture-*` 值，CA 字段不是真的 PKCS#12。
+
+每个用例：
+
+- `file`：相对 `http/` 的路径；`flavor`：`Surge`（Shadowrocket 同语法）、`QuantumultX` 或 `Loon`。
+- `expect.rules`：保留下来的规则条数。
+- `expect.actions`：按动作种类（`Reject` / `Redirect` / `UrlRewrite` / `Header` / `Body` / `MapLocal`）计数，必须完全一致。
+- `expect.mitm`：`hostnames`、`hostnames_disabled`（按出现顺序，小写，排除项保留前导 `-`）、`hostname_merge`（`Replace` / `Append` / `Insert`）、`skip_server_cert_verify`、`has_ca`。
+- `expect.warnings`：`(section, index, code)` 的多重集合，顺序无关、必须完全一致。`section` 是小写节名，`index` 是该节内非注释行的 0 起下标。
+
+QX 的 `script-*` 行不在这里处理（M4.15 T10），解析时静默跳过，不产生告警。

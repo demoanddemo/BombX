@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "doc": "HTTP rewrite / MITM fixtures (M4.15 T1). See test-fixtures/README.md. Warnings compare as an order-insensitive exact multiset of (section, index, code).",
+  "cases": [
+    {
+      "file": "surge_basic.conf",
+      "flavor": "Surge",
+      "expect": {
+        "rules": 17,
+        "actions": { "Reject": 3, "Redirect": 2, "UrlRewrite": 1, "Header": 5, "Body": 2, "MapLocal": 4 },
+        "mitm": {
+          "hostnames": ["api.example.com", "*.example.net", "-pinned.example.net"],
+          "hostnames_disabled": ["cdn.example.com"],
+          "hostname_merge": "Replace",
+          "skip_server_cert_verify": true,
+          "has_ca": true
+        },
+        "warnings": []
+      }
+    },
+    {
+      "file": "shadowrocket_mixed.conf",
+      "flavor": "Surge",
+      "expect": {
+        "rules": 3,
+        "actions": { "Reject": 2, "Header": 1 },
+        "mitm": {
+          "hostnames": ["api.example.com", "*.example.org"],
+          "hostnames_disabled": [],
+          "hostname_merge": "Append",
+          "skip_server_cert_verify": false,
+          "has_ca": false
+        },
+        "warnings": [
+          { "section": "url rewrite", "index": 1, "code": "UnsupportedRegex" },
+          { "section": "url rewrite", "index": 2, "code": "UnsupportedRegex" },
+          { "section": "url rewrite", "index": 4, "code": "UnsupportedAction" },
+          { "section": "body rewrite", "index": 0, "code": "UnsupportedAction" },
+          { "section": "body rewrite", "index": 1, "code": "MalformedLine" },
+          { "section": "body rewrite", "index": 2, "code": "UnsupportedRegex" },
+          { "section": "map local", "index": 0, "code": "UnsupportedOption" },
+          { "section": "header rewrite", "index": 0, "code": "MalformedLine" },
+          { "section": "header rewrite", "index": 1, "code": "UnsupportedAction" }
+        ]
+      }
+    },
+    {
+      "file": "quanx_rewrite.conf",
+      "flavor": "QuantumultX",
+      "expect": {
+        "rules": 7,
+        "actions": { "Reject": 3, "Redirect": 1, "Header": 1, "Body": 1, "MapLocal": 1 },
+        "mitm": {
+          "hostnames": ["api.example.com", "*.example.org"],
+          "hostnames_disabled": [],
+          "hostname_merge": "Replace",
+          "skip_server_cert_verify": true,
+          "has_ca": true
+        },
+        "warnings": [
+          { "section": "rewrite_local", "index": 8, "code": "UnsupportedAction" }
+        ]
+      }
+    },
+    {
+      "file": "loon_rewrite.conf",
+      "flavor": "Loon",
+      "expect": {
+        "rules": 9,
+        "actions": { "Reject": 2, "Redirect": 1, "UrlRewrite": 1, "Header": 3, "Body": 1, "MapLocal": 1 },
+        "mitm": {
+          "hostnames": ["api.example.com", "*.example.org"],
+          "hostnames_disabled": [],
+          "hostname_merge": "Replace",
+          "skip_server_cert_verify": false,
+          "has_ca": false
+        },
+        "warnings": [
+          { "section": "rewrite", "index": 9, "code": "UnsupportedAction" },
+          { "section": "rewrite", "index": 10, "code": "UnsupportedAction" }
+        ]
+      }
+    }
+  ]
+}
