@@ -4,13 +4,14 @@
 > Keep it under ~150 lines: roll old session-log entries into one-line summaries.
 
 ## Current
-- **Milestone**: MVP iOS gaps worked through autonomously under the owner's grant (2026-12-17, "自行按推荐的来，最终我检验"); all code complete, every sign-off batched for the owner. **M4.11** subscriptions and **M4.10** DNS: gate proposals self-test PASS (exit 0). **M4.9** Mac paused at the owner's "先完成ios端" (unsigned build only). **M4.8** gate proposal PASS. **M4.7** `m4_7.sh` PASS, **M4.6** `m4_6.sh` INCOMPLETE (skips only). All await `[H]`.
+- **Milestone**: MVP iOS gaps worked through autonomously under the owner's grant (2026-12-17, "自行按推荐的来，最终我检验"); all code complete, every sign-off batched for the owner. **M4.11** subscriptions and **M4.10** DNS: gate proposals self-test PASS (exit 0). **M4.9** Mac: owner said "加进去吧"; Xcode registered the Mac mini (automatic device registration), signed macOS app + `PacketTunnel-macOS` build and launch; gate proposal self-test PASS (exit 0). **M4.8** gate proposal PASS. **M4.7** `m4_7.sh` PASS, **M4.6** `m4_6.sh` INCOMPLETE (skips only). All await `[H]`.
 - **Task**: M4.11 done: `SubscriptionUpdateReport` (added / removed names, duplicates skipped, filtered, renamed, warnings, failure reason) saved per subscription; same URL added again refreshes the existing subscription; same-name nodes get ` 2`, ` 3`; `rename_subscription`; automatic updates (`subscription_auto_update_hours`, default 24, 0 = off, provisional) run by the app on foreground and iOS background refresh (`BGAppRefreshTask`). Facade additions: `rename_subscription`, `get_subscription_report`, `refresh_due_subscriptions`, `get/set_subscription_auto_update_hours` (+ UniFFI / FRB). Next: owner verification pass.
 - **Environment of last session**: macOS (`arm64` Mac mini), Rust `1.100.1`
 
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-17 | `docs/plans/M4.9/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (baseline steps + `m49_takeover_mode` + macOS unsigned build) |
 | 2026-12-17 | `docs/plans/M4.11/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (all baseline steps + `m411_subscriptions` 3/3, `m35_subscription_mode`) |
 | 2026-12-17 | `docs/plans/M4.10/gate_proposal.sh` (scratch copy, absolute `source` paths) | 0 | `RESULT: PASS` (all baseline steps + `dns_m410` 5/5, `dns_config` 4/4, `m410_dns` 2/2) |
 | 2026-12-17 | `scripts/gates/baseline.sh` | 0 | `RESULT: PASS` after M4.10 |
@@ -62,10 +63,10 @@
 
 ## Next step
 Owner verification list (nothing below can be done by the agent):
-- Copy gate proposals into `scripts/gates/`: `docs/plans/M4.8/gate_proposal.sh` → `m4_8.sh`, `M4.10` → `m4_10.sh`, `M4.11` → `m4_11.sh` (M4.9 has none yet: paused).
+- Copy gate proposals into `scripts/gates/`: `docs/plans/M4.8/gate_proposal.sh` → `m4_8.sh`, `M4.9` → `m4_9.sh`, `M4.10` → `m4_10.sh`, `M4.11` → `m4_11.sh`.
 - Review ADRs: 0015 (IPC v1.2 decision trace), 0016 (`runtime.bin` schema v2 + IPC v1.3 `UpstreamFakeIp`).
 - `[H]` M4.6 (2 checks), M4.7 (gRPC / H2 on iPhone incl. speed test; 20 gRPC nodes × 50 streams memory), M4.8 (decision chain within 3 taps; simulator agrees), M4.10 (soft-router fake IPs go direct; Fake-IP range change; `quic://` DNS), M4.11 (rename survives update + report; hourly auto update).
-- M4.9 Mac: register the Mac mini in the developer account so the macOS app + tunnel can be signed and run.
+- `[H]` M4.9: on the Mac, connect once (allow the VPN configuration), then try 系统代理 mode; also 系统代理 on the iPhone.
 - Provisional defaults to confirm: auto update every 24 h; Fake-IP range override in Settings; `UpstreamFakeIp` → DIRECT.
 - Q14 (bench budget key) still open.
 
@@ -82,6 +83,7 @@ Owner verification list (nothing below can be done by the agent):
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-17 — Owner: "加进去吧". `xcodebuild -allowProvisioningDeviceRegistration` registered the Mac mini; signed macOS build SUCCEEDED and the app launches; M4.9 gate proposal written, self-test PASS (exit 0).
 - 2026-12-17 — M4.11 subscriptions (report, rename, URL dedupe, unique names, auto update + background refresh); gate proposal self-test PASS (exit 0); iOS + macOS (unsigned) build; app installed on the iPhone. M4.10 committed `102ba49`.
 - 2026-12-17 — M4.10 DNS gaps code complete (ADR-0016 Proposed, provisional): `runtime.bin` schema v2 (hosts / nameserver_policy / fake_ip_range / fake_ip_filter); engine DoQ (RFC 9250), hosts + fake-ip-filter, per-domain upstream, configurable Fake-IP range, direct resolver uses profile DNS, upstream-device Fake-IPs → DIRECT (IPC v1.3 `IpcRouteKind::UpstreamFakeIp`); parsers for Clash `hosts`/`dns`, Shadowrocket/Surge `[Host]`, sing-box `dns`; facade compiles Settings hosts into the runtime (they were never reaching the data plane) + `get_fake_ip_range` / `set_fake_ip_range` (+ UniFFI / FRB), Settings UI. Gate proposal `docs/plans/M4.10/gate_proposal.sh` self-test PASS (exit 0), `baseline.sh` PASS (exit 0); iOS app built and installed on the iPhone.
 - 2026-12-17 — M4.9 paused at owner's "先完成ios端": macOS app + `PacketTunnel-macOS` build unsigned (Mac not registered in the developer account, signed run is `[H]`); facade `TakeoverMode` (TUN / system proxy via `NEProxySettings`, also on iPhone) with `m49_takeover_mode` 3/3; `baseline.sh` PASS (exit 0). Next: iOS-side MVP gaps.
