@@ -21,6 +21,9 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | M4.15 T5 Apple builds (local Mac mini, at `9639019`): `scripts/build_apple_xcframework.sh` (tunnel now links `flate2`); signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS. Not installed |
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `9639019`) | 0 | `RESULT: PASS` after pulling M4.15 T5 |
+| 2026-12-18 | M4.15 T5 acceptance (local Mac mini, at `9639019`): `cargo test -p aether-engine --test http_engine --test m45_inbound_rewrite`; `cargo test -p aether-engine` | 0 / 0 | `http_engine` 14/14, `m45_inbound_rewrite` 1/1; engine all 189 passed, 8 ignored |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T5; also `cargo test -p aether-engine --test http_engine --test m45_inbound_rewrite` 14/14 + 1/1, `--lib http` 15/15, engine all 189 passed, 8 ignored (as before) |
 | 2026-12-18 | M4.15 T4 Apple builds (local Mac mini, at `e23db5c`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS. Owner then said to install: signed Debug build installed on the iPhone 13 Pro Max via `devicectl` and launched (BombX process running); VPN connect not tried from the Mac (needs a tap on the phone) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `e23db5c`) | 0 | `RESULT: PASS` after pulling M4.15 T4 |
