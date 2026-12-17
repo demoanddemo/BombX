@@ -51,6 +51,18 @@ impl IpcHandler for EchoHandler {
                     handshake_ms: None,
                     full_ms: None,
                 }),
+                IpcRequest::GetHttpRecords { .. } => Ok(IpcResponse::HttpRecords {
+                    records: Vec::new(),
+                }),
+                IpcRequest::GetMitmStatus => Ok(IpcResponse::MitmStatus {
+                    status: aether_ipc::IpcMitmStatus {
+                        ca_loaded: false,
+                        active_hosts: 0,
+                        bypass: Vec::new(),
+                        leaf_cache_len: 0,
+                    },
+                }),
+                IpcRequest::ClearMitmBypass { .. } => Ok(IpcResponse::Ack),
             }
         })
     }

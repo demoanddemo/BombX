@@ -50,6 +50,40 @@ pub enum MitmReason {
     NotTls,
 }
 
+impl MitmReason {
+    /// The decision-record reason; `None` for [`Self::NotTls`], which is not
+    /// recorded (there is no host to show).
+    #[must_use]
+    pub fn to_ipc(self) -> Option<aether_ipc::IpcMitmReason> {
+        use aether_ipc::IpcMitmReason as R;
+        Some(match self {
+            Self::Decrypted => R::Decrypted,
+            Self::NotListed => R::NotListed,
+            Self::Excluded => R::Excluded,
+            Self::NoCa => R::NoCa,
+            Self::Bypassed => R::Bypassed,
+            Self::H2Only => R::H2Only,
+            Self::MemoryPressure => R::MemoryPressure,
+            Self::NotTls => return None,
+        })
+    }
+}
+
+/// Writes the MITM part of the decision record of `conn_id` (IPC v1.5).
+pub(crate) fn record_trace(conn_id: Option<u64>, reason: aether_ipc::IpcMitmReason, host: &str) {
+    let Some(conn_id) = conn_id else {
+        return;
+    };
+    crate::trace::DecisionLog::global().set_mitm(
+        conn_id,
+        aether_ipc::IpcMitmTrace {
+            decrypted: reason == aether_ipc::IpcMitmReason::Decrypted,
+            reason,
+            host: host.to_string(),
+        },
+    );
+}
+
 /// A host the client refused our certificate for (Q41).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MitmBypassEntry {
@@ -231,37 +265,82 @@ impl MitmRuntime {
         host: Option<&str>,
         port: u16,
     ) -> Arc<dyn Outbound> {
+        self.wrap_inner(policy, rules, inner, host, port, None)
+    }
+
+    /// [`Self::wrap_with`] that also writes the MITM part of the decision
+    /// record of `conn_id` (IPC v1.5): here when the verdict is known from
+    /// the host, otherwise in the session once the ClientHello is read.
+    /// Only for destinations the HTTP configuration covers.
+    pub fn wrap_with_trace(
+        self: &Arc<Self>,
+        policy: Option<Arc<MitmPolicy>>,
+        rules: Option<Arc<HttpRules>>,
+        inner: Arc<dyn Outbound>,
+        host: Option<&str>,
+        port: u16,
+        conn_id: Option<u64>,
+    ) -> Arc<dyn Outbound> {
+        self.wrap_inner(policy, rules, inner, host, port, conn_id)
+    }
+
+    fn wrap_inner(
+        self: &Arc<Self>,
+        policy: Option<Arc<MitmPolicy>>,
+        rules: Option<Arc<HttpRules>>,
+        inner: Arc<dyn Outbound>,
+        host: Option<&str>,
+        port: u16,
+        conn_id: Option<u64>,
+    ) -> Arc<dyn Outbound> {
+        use aether_ipc::IpcMitmReason as R;
         if port == 80 {
-            return match rules.filter(|r| !r.is_empty()) {
-                Some(rules) if !self.pressure_critical() => Arc::new(PlainHttpOutbound::new(
-                    rules,
-                    inner,
-                    host.map(str::to_string),
-                )),
-                _ => inner,
+            let Some(rules) = rules.filter(|r| !r.is_empty()) else {
+                return inner;
             };
+            let shown = host.unwrap_or_default();
+            if self.pressure_critical() {
+                record_trace(conn_id, R::MemoryPressure, shown);
+                return inner;
+            }
+            record_trace(conn_id, R::PlainHttp, shown);
+            return Arc::new(
+                PlainHttpOutbound::new(rules, inner, host.map(str::to_string)).traced(conn_id),
+            );
         }
         let Some(policy) = policy.filter(|p| p.enabled) else {
             return inner;
         };
-        if !self.ca_loaded() || self.pressure.load(Ordering::Relaxed) >= PRESSURE_CRITICAL {
+        if let Some(h) = host {
+            let reason = self.decide(&policy, h, port);
+            if reason != MitmReason::Decrypted {
+                // Ports the list does not cover are not HTTP traffic we
+                // would ever decrypt: no MITM segment for them.
+                if policy.covers_port(port)
+                    && let Some(r) = reason.to_ipc()
+                {
+                    record_trace(conn_id, r, h);
+                }
+                return inner;
+            }
+        } else if !policy.covers_port(port)
+            || !self.ca_loaded()
+            || self.pressure.load(Ordering::Relaxed) >= PRESSURE_CRITICAL
+        {
+            // No host to show yet; the SNI is never read on this path.
             return inner;
         }
-        let worth_it = match host {
-            Some(h) => self.decide(&policy, h, port) == MitmReason::Decrypted,
-            None => policy.covers_port(port),
-        };
-        if !worth_it {
-            return inner;
-        }
-        Arc::new(MitmOutbound::new(
-            Arc::clone(self),
-            policy,
-            rules.unwrap_or_default(),
-            inner,
-            host.map(str::to_string),
-            port,
-        ))
+        Arc::new(
+            MitmOutbound::new(
+                Arc::clone(self),
+                policy,
+                rules.unwrap_or_default(),
+                inner,
+                host.map(str::to_string),
+                port,
+            )
+            .traced(conn_id),
+        )
     }
 
     /// [`Self::wrap_with`] with the policy and rules of the generation now in use.
@@ -276,6 +355,38 @@ impl MitmRuntime {
         let policy = loaded.as_ref().and_then(|g| self.policy_for(g));
         let rules = loaded.as_ref().and_then(crate::http::rules_for);
         self.wrap_with(policy, rules, inner, host, port)
+    }
+
+    /// [`Self::wrap_current`] that also writes the decision record of
+    /// `conn_id`; see [`Self::wrap_with_trace`].
+    pub fn wrap_current_traced(
+        self: &Arc<Self>,
+        generations: &GenerationStore,
+        inner: Arc<dyn Outbound>,
+        host: Option<&str>,
+        port: u16,
+        conn_id: Option<u64>,
+    ) -> Arc<dyn Outbound> {
+        let loaded = generations.current();
+        let policy = loaded.as_ref().and_then(|g| self.policy_for(g));
+        let rules = loaded.as_ref().and_then(crate::http::rules_for);
+        self.wrap_inner(policy, rules, inner, host, port, conn_id)
+    }
+
+    /// Host entries of the MITM list now in use (0 when MITM is off).
+    #[must_use]
+    pub fn active_host_count(&self, generations: &GenerationStore) -> u32 {
+        generations
+            .current()
+            .as_ref()
+            .and_then(|g| self.policy_for(g))
+            .map_or(0, |p| u32::try_from(p.host_count()).unwrap_or(u32::MAX))
+    }
+
+    /// Leaf certificates in the cache now.
+    #[must_use]
+    pub fn leaf_cache_len(&self) -> usize {
+        self.issuer().map_or(0, |i| i.cached())
     }
 
     fn is_bypassed(&self, host: &str) -> bool {

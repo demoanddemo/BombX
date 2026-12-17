@@ -71,6 +71,7 @@ impl DecisionLog {
             resolve: None,
             fallback_used: false,
             smart: None,
+            mitm: None,
         });
     }
 
@@ -99,6 +100,11 @@ impl DecisionLog {
     /// Stores how a smart group chose the node (IPC v1.4).
     pub fn set_smart(&self, conn_id: u64, smart: aether_ipc::IpcSmartTrace) {
         self.with_entry(conn_id, |t| t.smart = Some(smart));
+    }
+
+    /// Stores whether the connection was decrypted, and why not (IPC v1.5).
+    pub fn set_mitm(&self, conn_id: u64, mitm: aether_ipc::IpcMitmTrace) {
+        self.with_entry(conn_id, |t| t.mitm = Some(mitm));
     }
 
     /// Marks that a fallback node carried the connection.

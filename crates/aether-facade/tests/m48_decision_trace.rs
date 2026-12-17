@@ -183,6 +183,7 @@ fn fake_ip_trace(
         resolve: None,
         fallback_used: false,
         smart: None,
+        mitm: None,
     }
 }
 

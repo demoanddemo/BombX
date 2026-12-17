@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use aether_ipc::IpcHttpRecord;
 use aether_runtime::{HttpPhase, HttpRejectKind};
 use async_trait::async_trait;
 use regex_lite::Regex;
@@ -55,6 +56,9 @@ pub struct EngineConfig {
     pub mode: Mode,
     /// `skip-server-cert-verify` for TLS the engine opens itself.
     pub skip_verify: bool,
+    /// Decision-log id the request records carry (IPC v1.5); `None` = a
+    /// fresh id is taken on the first record (local proxy).
+    pub conn_id: Option<u64>,
 }
 
 /// What happened on a session.
@@ -104,6 +108,7 @@ where
         dialer,
         client: Conn::new(client, prefix),
         up: None,
+        rec: None,
     };
     if let (Mode::Origin { tls, target, .. }, Some(stream)) = (&session.cfg.mode, initial) {
         session.up = Some(Upstream {
@@ -120,6 +125,9 @@ struct Session<C> {
     dialer: Arc<dyn HttpDialer>,
     client: Conn<C>,
     up: Option<Upstream>,
+    /// The request being handled, for `GetHttpRecords`; `None` when the
+    /// session has no rules (nothing to show, nothing allocated).
+    rec: Option<IpcHttpRecord>,
 }
 
 /// One request after URL and header rules.
@@ -204,6 +212,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
         body: &[u8],
         keep_alive: bool,
     ) -> std::io::Result<()> {
+        self.note_status(status);
         let mut h = Headers::default();
         for (k, v) in headers {
             if !k.eq_ignore_ascii_case("content-length")
@@ -228,7 +237,53 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
         self.client.io.flush().await
     }
 
+    /// Handles one request and records it (IPC v1.5).
     async fn handle(&mut self, req: RequestHead) -> std::io::Result<Next> {
+        let next = self.handle_inner(req).await;
+        self.finish_record();
+        next
+    }
+
+    /// Starts the record of the request now being handled.
+    fn begin_record(&mut self, method: &str, url: &str) {
+        if self.cfg.rules.is_empty() {
+            return;
+        }
+        let conn_id = *self
+            .cfg
+            .conn_id
+            .get_or_insert_with(|| crate::trace::DecisionLog::global().next_conn_id());
+        self.rec = Some(IpcHttpRecord {
+            conn_id,
+            started_at_ms: crate::mitm::now_ms(),
+            method: method.to_string(),
+            url: url.to_string(),
+            status: None,
+            rewrites: Vec::new(),
+            scripts: Vec::new(),
+            decrypted: matches!(self.cfg.mode, Mode::Origin { tls: true, .. }),
+        });
+    }
+
+    fn note_rules<'a>(&mut self, sources: impl IntoIterator<Item = &'a str>) {
+        if let Some(rec) = self.rec.as_mut() {
+            rec.rewrites.extend(sources.into_iter().map(str::to_string));
+        }
+    }
+
+    fn note_status(&mut self, status: u16) {
+        if let Some(rec) = self.rec.as_mut() {
+            rec.status = Some(status);
+        }
+    }
+
+    fn finish_record(&mut self) {
+        if let Some(rec) = self.rec.take() {
+            super::records::HttpRecordLog::global().push(rec);
+        }
+    }
+
+    async fn handle_inner(&mut self, req: RequestHead) -> std::io::Result<Next> {
         if req.method.eq_ignore_ascii_case("CONNECT") {
             self.local(405, "Method Not Allowed", &[], b"", false)
                 .await?;
@@ -242,10 +297,15 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
             self.local(400, "Bad Request", &[], b"", false).await?;
             return Ok(Next::Close);
         };
+        self.begin_record(&p.head.method, &p.url);
 
         // URL-class rule: first match only.
         if let Some(rule) = self.cfg.rules.url_rule(&p.url) {
-            match rule.action.clone() {
+            let source = rule.source.clone();
+            let action = rule.action.clone();
+            let re = rule.re.clone();
+            self.note_rules([source.as_str()]);
+            match action {
                 RuleAction::Reject(kind) => {
                     if kind != HttpRejectKind::RejectDrop {
                         let (status, reason, ctype, body) = reject_response(kind);
@@ -257,7 +317,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
                     return Ok(Next::Close);
                 }
                 RuleAction::Redirect { status, location } => {
-                    let loc = rule.re.replace(&p.url, location.as_str()).into_owned();
+                    let loc = re.replace(&p.url, location.as_str()).into_owned();
                     let headers = vec![("Location".to_string(), loc)];
                     self.local(status, reason_phrase(status), &headers, b"", false)
                         .await?;
@@ -279,7 +339,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
                     // File gone: answer from the server instead.
                 }
                 RuleAction::UrlRewrite { url } => {
-                    let new_url = rule.re.replace(&p.url, url.as_str()).into_owned();
+                    let new_url = re.replace(&p.url, url.as_str()).into_owned();
                     if !self.retarget(&mut p, &new_url) {
                         self.local(400, "Bad Request", &[], b"", false).await?;
                         return Ok(Next::Close);
@@ -289,9 +349,13 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
             }
         }
 
-        for edit in self.cfg.rules.header_edits(&p.url, HttpPhase::Request) {
+        let rules = self.cfg.rules.clone();
+        let mut applied = Vec::new();
+        for (edit, source) in rules.header_rules(&p.url, HttpPhase::Request) {
             edit.apply(&mut p.head.headers);
+            applied.push(source);
         }
+        self.note_rules(applied);
 
         let has_body = !matches!(p.framing, Framing::None);
         if p.head.headers.has_token("expect", "100-continue") {
@@ -333,6 +397,8 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
             held = Some(match r {
                 Ok(body) => match replace_text(&body, &req_bodies) {
                     Some(new) => {
+                        let sources = rules.body_sources(&p.url, HttpPhase::Request);
+                        self.note_rules(sources);
                         p.head.headers.remove("transfer-encoding");
                         p.head.headers.set("Content-Length", &new.len().to_string());
                         p.framing = if new.is_empty() {
@@ -423,6 +489,8 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
             };
             if resp.status == 101 {
                 // Upgrade (WebSocket): from here on bytes pass unchanged.
+                self.note_status(101);
+                self.finish_record();
                 self.client.io.write_all(&resp.to_bytes()).await?;
                 let pending = self.client.take_buffered();
                 up.conn.io.write_all(&pending).await?;
@@ -442,9 +510,14 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
             return Ok(Next::Close);
         };
         let mut resp = resp;
-        for edit in self.cfg.rules.header_edits(url, HttpPhase::Response) {
+        self.note_status(resp.status);
+        let rules = self.cfg.rules.clone();
+        let mut applied = Vec::new();
+        for (edit, source) in rules.header_rules(url, HttpPhase::Response) {
             edit.apply(&mut resp.headers);
+            applied.push(source);
         }
+        self.note_rules(applied);
         let keep = client_keep_alive && resp.keep_alive() && framing != Framing::Close;
 
         let rewrite = !bodies.is_empty() && framing != Framing::None && body_buffering_allowed();
@@ -464,6 +537,8 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
                         .and_then(|text| replace_text(&text, &bodies));
                     match new {
                         Some(new) => {
+                            let sources = rules.body_sources(url, HttpPhase::Response);
+                            self.note_rules(sources);
                             resp.headers.remove("transfer-encoding");
                             resp.headers.remove("content-encoding");
                             resp.headers.set("Content-Length", &new.len().to_string());

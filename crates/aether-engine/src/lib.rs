@@ -243,4 +243,13 @@ pub mod limits {
     pub const HTTP_REGEX_SIZE_MAX: usize = 256 * 1024;
     /// Largest Map Local file served.
     pub const HTTP_MAP_LOCAL_MAX: u64 = 2048 * 1024;
+
+    // IPC v1.5 request records (M4.15 T6, IPC_PROTOCOL §3 / §4).
+    /// Requests kept for `GetHttpRecords`; the oldest is dropped when full.
+    /// Metadata only, about 0.8 KiB each at most.
+    pub const HTTP_RECORD_CAPACITY: usize = 200;
+    /// Longest URL kept in a record (bytes, cut on a character boundary).
+    pub const HTTP_RECORD_URL_MAX: usize = 512;
+    /// Most rule labels kept in a record.
+    pub const HTTP_RECORD_REWRITES_MAX: usize = 16;
 }

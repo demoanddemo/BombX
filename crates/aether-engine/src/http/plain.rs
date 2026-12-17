@@ -34,6 +34,7 @@ pub struct PlainHttpOutbound {
     rules: Arc<HttpRules>,
     inner: Arc<dyn Outbound>,
     host_hint: Option<String>,
+    conn_id: Option<u64>,
 }
 
 impl PlainHttpOutbound {
@@ -43,7 +44,15 @@ impl PlainHttpOutbound {
             rules,
             inner,
             host_hint,
+            conn_id: None,
         }
+    }
+
+    /// Writes request records under `conn_id` (the decision-log id).
+    #[must_use]
+    pub fn traced(mut self, conn_id: Option<u64>) -> Self {
+        self.conn_id = conn_id;
+        self
     }
 }
 
@@ -86,6 +95,7 @@ impl Outbound for PlainHttpOutbound {
                 target: target.clone(),
             },
             skip_verify: false,
+            conn_id: self.conn_id,
         };
         let dialer: Arc<dyn HttpDialer> = Arc::new(InnerDialer(Arc::clone(&self.inner)));
         tokio::spawn(async move {

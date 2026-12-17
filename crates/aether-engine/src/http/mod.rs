@@ -14,6 +14,7 @@
 pub mod engine;
 pub mod message;
 pub mod plain;
+pub mod records;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -25,6 +26,7 @@ use aether_runtime::{
 use regex_lite::{Regex, RegexBuilder};
 
 pub use engine::{EngineConfig, HttpDialer, Mode, SessionStats, serve};
+pub use records::{HttpRecordLog, handle_ipc, redact_url};
 
 use crate::generation::LoadedGeneration;
 use crate::limits;
@@ -377,12 +379,33 @@ impl RuleChain {
         url: &'a str,
         phase: HttpPhase,
     ) -> impl Iterator<Item = &'a HeaderEdit> + 'a {
+        self.header_rules(url, phase).map(|(edit, _)| edit)
+    }
+
+    /// [`Self::header_edits`] with each rule's source label.
+    pub fn header_rules<'a>(
+        &'a self,
+        url: &'a str,
+        phase: HttpPhase,
+    ) -> impl Iterator<Item = (&'a HeaderEdit, &'a str)> + 'a {
         self.iter().filter_map(move |r| match &r.action {
             RuleAction::Header { phase: p, edit } if *p == phase && r.re.is_match(url) => {
-                Some(edit)
+                Some((edit, r.source.as_str()))
             }
             _ => None,
         })
+    }
+
+    /// Source labels of the body rules for `phase` that match `url`.
+    #[must_use]
+    pub fn body_sources(&self, url: &str, phase: HttpPhase) -> Vec<&str> {
+        self.iter()
+            .filter(|r| {
+                matches!(&r.action, RuleAction::Body { phase: p, .. } if *p == phase)
+                    && r.re.is_match(url)
+            })
+            .map(|r| r.source.as_str())
+            .collect()
     }
 
     /// Body replacements for `phase` whose rule matches `url`, in order.

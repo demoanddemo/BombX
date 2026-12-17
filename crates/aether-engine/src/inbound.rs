@@ -306,6 +306,7 @@ async fn handle_http(
         rules: RuleChain(lists),
         mode: Mode::Proxy,
         skip_verify: false,
+        conn_id: None,
     };
     let dialer: Arc<dyn HttpDialer> = Arc::new(ProxyDialer {
         generations,

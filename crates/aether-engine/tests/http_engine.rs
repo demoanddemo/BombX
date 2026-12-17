@@ -217,6 +217,7 @@ fn origin_cfg(rules: RuleChain) -> EngineConfig {
             target: TargetAddr::Domain(HOST.to_string(), 80),
         },
         skip_verify: false,
+        conn_id: None,
     }
 }
 

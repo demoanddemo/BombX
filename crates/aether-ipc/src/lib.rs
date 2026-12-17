@@ -21,7 +21,8 @@ pub use codec::{
 };
 pub use protocol::{
     ClientFrame, IpcConnectionSummary, IpcConnectionTrace, IpcErrorCode, IpcEvent, IpcFailPhase,
-    IpcHostSource, IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, IpcSmartCandidate,
+    IpcHostSource, IpcHttpRecord, IpcMitmBypass, IpcMitmReason, IpcMitmStatus, IpcMitmTrace,
+    IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, IpcScriptExec, IpcSmartCandidate,
     IpcSmartChoice, IpcSmartGroupStatus, IpcSmartNodeStats, IpcSmartReason, IpcSmartRetry,
     IpcSmartTrace, NodeHealthSnapshot, PressureLevel, ServerFrame,
 };

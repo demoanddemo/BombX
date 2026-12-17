@@ -80,6 +80,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `mitm_ca_profile(&self) -> Result<Vec<u8>, AetherError>`
 - `mitm_trust_test_certificate(&self) -> Result<MitmTrustTest, AetherError>`
 - `delete_mitm_ca(&self) -> Result<(), AetherError>`
+- `mitm_status(&self) -> Result<MitmStatus, AetherError>`
+- `clear_mitm_bypass(&self, host: Option<String>) -> Result<(), AetherError>`
+- `http_records(&self, limit: u16) -> Result<Vec<HttpRecordView>, AetherError>`
 - `delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError>`
 - `test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError>`
 - `list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError>`
@@ -193,6 +196,10 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `MitmCaSource` | `Generated`, `Imported` |
 | struct | `MitmCaInfo` | `common_name: String`, `fingerprint_sha256: String`, `not_before_ms: u64`, `not_after_ms: u64`, `source: MitmCaSource`, `key_algorithm: String`, `private_key_available: bool`, `certificate_der: Vec<u8>` |
 | struct | `MitmTrustTest` | `hostname: String`, `leaf_der: Vec<u8>`, `ca_der: Vec<u8>` |
+| struct | `MitmBypassEntry` | `host: String`, `until_ms: u64`, `reason: String` |
+| struct | `MitmStatus` | `ca_loaded: bool`, `active_hosts: u32`, `bypass: Vec<MitmBypassEntry>`, `leaf_cache_len: u32` |
+| struct | `HttpScriptRunView` | `script_name: String`, `phase: String`, `elapsed_ms: u32`, `outcome: String`, `error: Option<String>` |
+| struct | `HttpRecordView` | `conn_id: u64`, `started_at_ms: u64`, `method: String`, `url: String`, `status: Option<u16>`, `rewrites: Vec<String>`, `scripts: Vec<HttpScriptRunView>`, `decrypted: bool` |
 | struct | `ModuleView` | `id: String`, `name: String`, `description: String`, `source_url: Option<String>`, `enabled: bool`, `updated_at_ms: u64` |
 | struct | `ConfigFileView` | `profile_id: String`, `name: String`, `size_bytes: u64`, `updated_at_ms: u64`, `is_active: bool`, `is_default: bool` |
 | struct | `SubscriptionImportOptions` | `url: String`, `name: Option<String>`, `user_agent: Option<String>`, `max_nodes: Option<u32>`, `filter_pattern: Option<String>`, `allow_insecure: Option<bool>`, `udp_relay: Option<bool>`, `tcp_fast_open: Option<bool>` |
@@ -238,7 +245,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `GroupView` | `id: String`, `name: String`, `strategy: GroupStrategy`, `active_node_id: Option<String>`, `member_ids: Vec<String>`, `health_score: u8` |
 | struct | `TrafficTick` | `timestamp_ms: u64`, `upload_bps: u64`, `download_bps: u64`, `total_upload_bytes: u64`, `total_download_bytes: u64`, `active_connections: u32`, `memory_footprint_bytes: u64`, `active_group_score: u8` |
 | struct | `ConnectionSummary` | `conn_id: u64`, `started_at_ms: u64`, `host: String`, `dst_ip: Option<String>`, `dst_port: u16`, `network: TransportKind`, `dns_ms: u32`, `handshake_ms: u32`, `matched_rule: String`, `outbound_chain: Vec<String>`, `upload_bytes: u64`, `download_bytes: u64`, `is_active: bool`, `error_reason: Option<String>` |
-| enum | `TraceStage` | `HostSource`, `Dns`, `RouteOverride`, `Rule`, `PolicyGroup`, `Node`, `Outcome` |
+| enum | `TraceStage` | `HostSource`, `Dns`, `RouteOverride`, `Rule`, `PolicyGroup`, `Node`, `Outcome`, `Mitm` |
 | struct | `TraceStep` | `stage: TraceStage`, `title: String`, `detail: String`, `elapsed_ms: Option<u32>` |
 | struct | `ConnectionTrace` | `connection: ConnectionSummary`, `generation: u64`, `steps: Vec<TraceStep>`, `matched_rule: String`, `matched_source: String`, `matched_index: Option<u32>`, `skipped_rules: Vec<String>`, `skipped_total: u32`, `policy_groups: Vec<String>`, `final_node: String`, `simulator_agrees: Option<bool>`, `simulator_note: String` |
 | enum | `TelemetryEvent` | `Tick { … }`, `Connections { … }`, `MemoryWarning { … }`, `Disconnected { … }` |

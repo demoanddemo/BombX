@@ -233,6 +233,7 @@ pub enum TraceStage {
     PolicyGroup,
     Node,
     Outcome,
+    Mitm,
 }
 
 impl From<aether_facade::TraceStage> for TraceStage {
@@ -245,6 +246,7 @@ impl From<aether_facade::TraceStage> for TraceStage {
             aether_facade::TraceStage::PolicyGroup => Self::PolicyGroup,
             aether_facade::TraceStage::Node => Self::Node,
             aether_facade::TraceStage::Outcome => Self::Outcome,
+            aether_facade::TraceStage::Mitm => Self::Mitm,
         }
     }
 }

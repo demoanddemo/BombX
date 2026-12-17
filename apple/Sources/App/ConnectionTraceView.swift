@@ -107,6 +107,7 @@ private struct TraceStepRow: View {
         case .policyGroup: return "square.stack.3d.up"
         case .node: return "server.rack"
         case .outcome: return "flag.checkered"
+        case .mitm: return "lock.open"
         }
     }
 }

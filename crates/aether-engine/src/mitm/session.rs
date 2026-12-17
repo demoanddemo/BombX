@@ -35,6 +35,7 @@ pub struct MitmOutbound {
     inner: Arc<dyn Outbound>,
     host_hint: Option<String>,
     port: u16,
+    conn_id: Option<u64>,
 }
 
 impl MitmOutbound {
@@ -53,7 +54,15 @@ impl MitmOutbound {
             inner,
             host_hint,
             port,
+            conn_id: None,
         }
+    }
+
+    /// Writes the decision record and request records under `conn_id`.
+    #[must_use]
+    pub(crate) fn traced(mut self, conn_id: Option<u64>) -> Self {
+        self.conn_id = conn_id;
+        self
     }
 }
 
@@ -96,6 +105,7 @@ impl Outbound for MitmOutbound {
             target: target.clone(),
             host_hint: self.host_hint.clone(),
             port: self.port,
+            conn_id: self.conn_id,
         };
         tokio::spawn(session.run(our_end, upstream));
         Ok(Box::new(caller_end))
@@ -117,6 +127,7 @@ struct Session {
     target: TargetAddr,
     host_hint: Option<String>,
     port: u16,
+    conn_id: Option<u64>,
 }
 
 impl Session {
@@ -147,6 +158,9 @@ impl Session {
             },
             _ => MitmReason::NotTls,
         };
+        if let (Some(r), Some(h)) = (reason.to_ipc(), host.as_deref()) {
+            super::record_trace(self.conn_id, r, h);
+        }
         match (reason, host) {
             (MitmReason::Decrypted, Some(host)) => {
                 self.decrypt(host, first, client, upstream).await;
@@ -193,7 +207,16 @@ impl Session {
         let connect = TlsConnector::from(client_cfg).connect(name, upstream);
         let upstream_tls = match tokio::time::timeout(timeout, connect).await {
             Ok(Ok(s)) => s,
-            _ => {
+            other => {
+                if let Ok(Err(e)) = &other
+                    && is_cert_error(e)
+                {
+                    super::record_trace(
+                        self.conn_id,
+                        aether_ipc::IpcMitmReason::UpstreamCertInvalid,
+                        &host,
+                    );
+                }
                 // Upstream unreachable or its certificate failed verification:
                 // never fall back to an unverified connection.
                 let _ = client_tls.shutdown().await;
@@ -209,6 +232,7 @@ impl Session {
                 target: self.target.clone(),
             },
             skip_verify: self.policy.skip_server_cert_verify,
+            conn_id: self.conn_id,
         };
         let dialer: Arc<dyn HttpDialer> = Arc::new(InnerDialer(Arc::clone(&self.inner)));
         let stats = serve(
@@ -228,6 +252,19 @@ impl Session {
             self.rt.note_client_reject(&host);
         }
     }
+}
+
+/// The upstream TLS handshake failed because the server's certificate did
+/// not verify (as opposed to a network error).
+fn is_cert_error(e: &std::io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|re| {
+            matches!(
+                re,
+                rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented
+            )
+        })
 }
 
 /// Reads until the ClientHello is complete, the bytes turn out not to be TLS,

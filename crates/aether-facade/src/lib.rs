@@ -358,6 +358,58 @@ pub struct MitmTrustTest {
     pub ca_der: Vec<u8>,
 }
 
+/// A host the tunnel passes through undecrypted for a while because its
+/// client refused the MITM certificate (certificate pinning, M4.15 §2.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MitmBypassEntry {
+    pub host: String,
+    /// Wall-clock time the bypass ends (ms since the Unix epoch).
+    pub until_ms: u64,
+    pub reason: String,
+}
+
+/// Live MITM state read from the tunnel (`mitm_status`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MitmStatus {
+    /// The tunnel has the CA and its private key loaded.
+    pub ca_loaded: bool,
+    /// Hosts in the active MITM list (user list plus modules).
+    pub active_hosts: u32,
+    pub bypass: Vec<MitmBypassEntry>,
+    /// Leaf certificates currently cached.
+    pub leaf_cache_len: u32,
+}
+
+/// One script run recorded with an HTTP request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpScriptRunView {
+    pub script_name: String,
+    /// `request` / `response`.
+    pub phase: String,
+    pub elapsed_ms: u32,
+    /// `ok` / `timeout` / `error` / `skipped-pressure` / `skipped-busy`.
+    pub outcome: String,
+    pub error: Option<String>,
+}
+
+/// One request that went through the HTTP engine (`http_records`).
+/// The URL is already redacted by the tunnel (credentials and token-like
+/// query values replaced).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpRecordView {
+    /// Matches `ConnectionSummary::conn_id` for connections in the decision log.
+    pub conn_id: u64,
+    pub started_at_ms: u64,
+    pub method: String,
+    pub url: String,
+    pub status: Option<u16>,
+    /// Sources of the rewrite rules that applied.
+    pub rewrites: Vec<String>,
+    pub scripts: Vec<HttpScriptRunView>,
+    /// The request came through a decrypted HTTPS connection.
+    pub decrypted: bool,
+}
+
 /// Shadowrocket/Surge-compatible configuration module (`#!name=`, `#!desc=`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleView {
@@ -929,6 +981,8 @@ pub enum TraceStage {
     Node,
     /// How the connection ended.
     Outcome,
+    /// HTTPS decryption (MITM) verdict for this connection (M4.15).
+    Mitm,
 }
 
 /// One step of a decision chain.
@@ -1756,6 +1810,154 @@ mod control_plane_impl {
         Ok(build_connection_trace(state, trace))
     }
 
+    /// Title and detail of the decision-chain MITM step (M4.15 §2.7).
+    pub(crate) fn mitm_trace_text(m: &aether_ipc::IpcMitmTrace) -> (String, String) {
+        use aether_ipc::IpcMitmReason as R;
+        let host = &m.host;
+        match m.reason {
+            R::Decrypted => (
+                "HTTPS 解密：已解密".to_string(),
+                format!("{host} 在解密列表里，请求和响应可以被改写与记录"),
+            ),
+            R::NotListed => (
+                "HTTPS 解密：不在列表".to_string(),
+                format!("{host} 不在 MITM 主机列表里，原样转发"),
+            ),
+            R::Excluded => (
+                "HTTPS 解密：排除项".to_string(),
+                format!("{host} 命中了排除项（-host），原样转发"),
+            ),
+            R::NoCa => (
+                "HTTPS 解密：没有 CA".to_string(),
+                "还没有可用的 MITM 证书，或钥匙串里没有私钥，原样转发".to_string(),
+            ),
+            R::Bypassed => (
+                "HTTPS 解密：证书固定暂时放行".to_string(),
+                format!("{host} 拒绝了解密证书（可能做了证书固定），1 小时内原样转发"),
+            ),
+            R::H2Only => (
+                "HTTPS 解密：只支持 HTTP/2".to_string(),
+                format!("{host} 只接受 HTTP/2，这一版只解密 HTTP/1.1，原样转发"),
+            ),
+            R::MemoryPressure => (
+                "HTTPS 解密：内存紧张".to_string(),
+                "隧道内存接近上限，暂停解密，原样转发".to_string(),
+            ),
+            R::UpstreamCertInvalid => (
+                "HTTPS 解密：服务器证书没通过校验".to_string(),
+                format!("{host} 的证书没通过校验，连接已关闭"),
+            ),
+            R::PlainHttp => (
+                "明文 HTTP 经过改写".to_string(),
+                format!("{host} 的明文 HTTP 请求经过了 HTTP 规则"),
+            ),
+        }
+    }
+
+    fn ipc_err_for_http(e: AetherError) -> AetherError {
+        if e.code == ErrorCode::IpcDisconnected {
+            AetherError::new(
+                ErrorCode::IpcDisconnected,
+                "the tunnel is not running, so there are no HTTP records or MITM state to read",
+                true,
+            )
+        } else {
+            e
+        }
+    }
+
+    fn unexpected_http(what: &str) -> AetherError {
+        AetherError::new(
+            ErrorCode::IpcProtocolMismatch,
+            format!("unexpected response to {what}"),
+            false,
+        )
+    }
+
+    /// Recent requests that went through the HTTP engine, oldest first (M4.15).
+    pub fn http_records(
+        ipc_endpoint: &str,
+        limit: u16,
+    ) -> Result<Vec<crate::HttpRecordView>, AetherError> {
+        let resp = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::GetHttpRecords {
+                limit: limit.min(aether_ipc::SNAPSHOT_LIMIT_MAX),
+            },
+        )
+        .map_err(ipc_err_for_http)?;
+        let aether_ipc::IpcResponse::HttpRecords { records } = resp else {
+            return Err(unexpected_http("GetHttpRecords"));
+        };
+        Ok(records
+            .into_iter()
+            .map(|r| crate::HttpRecordView {
+                conn_id: r.conn_id,
+                started_at_ms: r.started_at_ms,
+                method: r.method,
+                url: r.url,
+                status: r.status,
+                rewrites: r.rewrites,
+                scripts: r
+                    .scripts
+                    .into_iter()
+                    .map(|x| crate::HttpScriptRunView {
+                        script_name: x.script_name,
+                        phase: x.phase,
+                        elapsed_ms: x.elapsed_ms,
+                        outcome: x.outcome,
+                        error: x.error,
+                    })
+                    .collect(),
+                decrypted: r.decrypted,
+            })
+            .collect())
+    }
+
+    /// Live MITM state from the tunnel (M4.15).
+    pub fn mitm_status(ipc_endpoint: &str) -> Result<crate::MitmStatus, AetherError> {
+        let resp = send_ipc_oneshot(ipc_endpoint, aether_ipc::IpcRequest::GetMitmStatus)
+            .map_err(ipc_err_for_http)?;
+        let aether_ipc::IpcResponse::MitmStatus { status } = resp else {
+            return Err(unexpected_http("GetMitmStatus"));
+        };
+        Ok(crate::MitmStatus {
+            ca_loaded: status.ca_loaded,
+            active_hosts: status.active_hosts,
+            bypass: status
+                .bypass
+                .into_iter()
+                .map(|b| crate::MitmBypassEntry {
+                    host: b.host,
+                    until_ms: b.until_ms,
+                    reason: b.reason,
+                })
+                .collect(),
+            leaf_cache_len: status.leaf_cache_len,
+        })
+    }
+
+    /// Ends the temporary pass-through for `host`, or for every host (`None`).
+    pub fn clear_mitm_bypass(ipc_endpoint: &str, host: Option<String>) -> Result<(), AetherError> {
+        let host = host.map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase());
+        if host.as_deref() == Some("") {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "host must not be empty (pass none to clear every host)",
+                false,
+            ));
+        }
+        let resp = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::ClearMitmBypass { host },
+        )
+        .map_err(ipc_err_for_http)?;
+        match resp {
+            aether_ipc::IpcResponse::Ack => Ok(()),
+            _ => Err(unexpected_http("ClearMitmBypass")),
+        }
+    }
+
     /// Mirrors `aether_engine::limits::DECISION_LOG_CAPACITY` for messages
     /// (the control plane does not link the engine).
     const fn aether_engine_decision_log_capacity() -> usize {
@@ -1979,6 +2181,17 @@ mod control_plane_impl {
             detail: node_detail,
             elapsed_ms: (final_node != "REJECT").then_some(summary.handshake_ms),
         });
+
+        // 5b. HTTPS decryption (MITM), when the connection was considered for it.
+        if let Some(m) = &trace.mitm {
+            let (title, detail) = mitm_trace_text(m);
+            steps.push(TraceStep {
+                stage: TraceStage::Mitm,
+                title,
+                detail,
+                elapsed_ms: None,
+            });
+        }
 
         // 6. Outcome.
         let outcome = match (&summary.error_reason, summary.is_active) {
@@ -8276,6 +8489,25 @@ impl ControlPlaneFacade {
         control_plane_impl::delete_mitm_ca(&guard, self.mitm_keys.as_ref())
     }
 
+    /// Live MITM state from the tunnel: CA loaded, active hosts, the hosts
+    /// passed through for a while after a pinning failure, and the leaf
+    /// certificate cache. `IpcDisconnected` when the tunnel is not running.
+    pub fn mitm_status(&self) -> Result<MitmStatus, AetherError> {
+        control_plane_impl::mitm_status(&self.ipc_endpoint)
+    }
+
+    /// Ends the temporary pass-through for `host`, or for every host.
+    pub fn clear_mitm_bypass(&self, host: Option<String>) -> Result<(), AetherError> {
+        control_plane_impl::clear_mitm_bypass(&self.ipc_endpoint, host)
+    }
+
+    /// Recent requests that went through the HTTP engine (rewrites, scripts,
+    /// status), oldest first; at most `limit`. The tunnel keeps the last 200
+    /// in memory only.
+    pub fn http_records(&self, limit: u16) -> Result<Vec<HttpRecordView>, AetherError> {
+        control_plane_impl::http_records(&self.ipc_endpoint, limit)
+    }
+
     /// Deletes a URL / Header rewrite rule by ID.
     pub fn delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError> {
         let guard = self.state.lock().map_err(|_| {
@@ -9537,6 +9769,18 @@ mod data_plane_impl {
                         Ok(IpcResponse::RecentConnections {
                             traces: aether_engine::DecisionLog::global().recent(limit),
                         })
+                    }
+                    req @ (IpcRequest::GetHttpRecords { .. }
+                    | IpcRequest::GetMitmStatus
+                    | IpcRequest::ClearMitmBypass { .. }) => {
+                        aether_engine::http::handle_ipc(&req, || {
+                            aether_engine::mitm::MitmRuntime::global()
+                                .active_host_count(&self.generations)
+                        })
+                        .ok_or((
+                            IpcErrorCode::Internal,
+                            "HTTP / MITM request not handled".to_string(),
+                        ))
                     }
                     req @ (IpcRequest::GetSmartStatus { .. }
                     | IpcRequest::GetNodeStats { .. }

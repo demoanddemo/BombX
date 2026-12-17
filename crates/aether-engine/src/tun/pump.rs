@@ -750,14 +750,24 @@ pub async fn run_tun_pump_with_tailscale(
                                 // the chosen node still carries the connection.
                                 let mitm = MitmRuntime::global();
                                 let port = flow.dst.port();
-                                let outbound = mitm.wrap_current(
+                                let outbound = mitm.wrap_current_traced(
                                     &generations,
                                     outbound,
                                     domain.as_deref(),
                                     port,
+                                    Some(conn_id),
                                 );
                                 let fallback = fallback.map(|(ob, label)| {
-                                    (mitm.wrap_current(&generations, ob, domain.as_deref(), port), label)
+                                    (
+                                        mitm.wrap_current_traced(
+                                            &generations,
+                                            ob,
+                                            domain.as_deref(),
+                                            port,
+                                            Some(conn_id),
+                                        ),
+                                        label,
+                                    )
                                 });
                                 let (to_remote_tx, mut to_remote_rx) =
                                     mpsc::channel::<Vec<u8>>(FLOW_CHANNEL_CAP);

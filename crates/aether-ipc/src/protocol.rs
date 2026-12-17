@@ -57,6 +57,17 @@ pub enum IpcRequest {
         node_id: String,
         test_url: Option<String>,
     },
+    /// v1.5 (ADR-0022): most recent requests through the HTTP engine, oldest
+    /// first; at most the data plane's record capacity.
+    GetHttpRecords {
+        limit: u16,
+    },
+    /// v1.5: CA loaded, active host count, temporary bypasses.
+    GetMitmStatus,
+    /// v1.5: ends one host's temporary bypass; `None` = all of them.
+    ClearMitmBypass {
+        host: Option<String>,
+    },
 }
 
 /// Frame sent from the data plane to the control plane.
@@ -110,6 +121,14 @@ pub enum IpcResponse {
         node_id: String,
         handshake_ms: Option<u32>,
         full_ms: Option<u32>,
+    },
+    /// v1.5.
+    HttpRecords {
+        records: Vec<IpcHttpRecord>,
+    },
+    /// v1.5.
+    MitmStatus {
+        status: IpcMitmStatus,
     },
 }
 
@@ -268,6 +287,88 @@ pub struct IpcConnectionTrace {
     /// v1.4 (ADR-0017): how a smart group chose the node (`None` = not a smart group).
     /// Appended struct field: app and extension must match (Q18, confirmed).
     pub smart: Option<IpcSmartTrace>,
+    /// v1.5 (ADR-0022): whether the connection was decrypted, and why not.
+    /// Only for destinations the HTTP configuration covers. Appended struct
+    /// field: app and extension must match, as for `smart`.
+    pub mitm: Option<IpcMitmTrace>,
+}
+
+/// v1.5: the MITM part of a decision record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcMitmTrace {
+    pub decrypted: bool,
+    pub reason: IpcMitmReason,
+    /// SNI, or the Fake-IP / proxy-request domain.
+    pub host: String,
+}
+
+/// v1.5: why a connection was or was not decrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IpcMitmReason {
+    Decrypted,
+    NotListed,
+    /// Matched a `-host` exclusion.
+    Excluded,
+    NoCa,
+    /// Temporarily bypassed after the client refused our certificate (Q41).
+    Bypassed,
+    /// The client only offered HTTP/2 (Q40).
+    H2Only,
+    MemoryPressure,
+    /// The server's certificate failed verification; the connection was closed.
+    UpstreamCertInvalid,
+    /// Plaintext HTTP through the engine (port 80, local proxy).
+    PlainHttp,
+}
+
+/// v1.5 (ADR-0022): one request through the HTTP engine. Metadata only: no
+/// body, no `Cookie`, no `Authorization`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcHttpRecord {
+    pub conn_id: u64,
+    pub started_at_ms: u64,
+    pub method: String,
+    /// Credentials in the query replaced, cut to the data plane's URL limit.
+    pub url: String,
+    /// `None` = answered by a rule without a status (dropped) or the upstream failed.
+    pub status: Option<u16>,
+    /// Labels of the rules that applied, in order.
+    pub rewrites: Vec<String>,
+    pub scripts: Vec<IpcScriptExec>,
+    /// `false` = plaintext HTTP.
+    pub decrypted: bool,
+}
+
+/// v1.5 (ADR-0023): one script run inside a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcScriptExec {
+    pub script_name: String,
+    /// `request` / `response`.
+    pub phase: String,
+    pub elapsed_ms: u32,
+    /// `ok` / `timeout` / `error` / `skipped-pressure` / `skipped-busy`.
+    pub outcome: String,
+    /// Redacted, at most 1 KiB.
+    pub error: Option<String>,
+}
+
+/// v1.5: MITM state of the running tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcMitmStatus {
+    pub ca_loaded: bool,
+    /// Host entries in the current generation's MITM list (0 = MITM off).
+    pub active_hosts: u32,
+    /// Temporary bypasses after certificate pinning (Q41), soonest expiry first.
+    pub bypass: Vec<IpcMitmBypass>,
+    pub leaf_cache_len: u32,
+}
+
+/// v1.5: one temporarily bypassed host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcMitmBypass {
+    pub host: String,
+    pub until_ms: u64,
+    pub reason: String,
 }
 
 /// v1.4: the smart-routing part of a decision record (spec S8).

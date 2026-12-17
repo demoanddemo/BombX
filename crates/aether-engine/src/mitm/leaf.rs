@@ -93,7 +93,7 @@ impl LeafIssuer {
         }
     }
 
-    #[cfg(test)]
+    /// Leaves in the cache now (`GetMitmStatus`).
     pub(crate) fn cached(&self) -> usize {
         self.cache.lock().map_or(0, |c| c.map.len())
     }

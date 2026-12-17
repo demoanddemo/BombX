@@ -159,6 +159,7 @@ fn smart_trace(conn_id: u64, hk: &str, sg: &str) -> IpcConnectionTrace {
                 phase: IpcFailPhase::BeforeFirstByte,
             }],
         }),
+        mitm: None,
     }
 }
 

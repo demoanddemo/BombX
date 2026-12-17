@@ -2,7 +2,8 @@
 
 use aether_ipc::{
     ClientFrame, IpcCodecError, IpcConnectionSummary, IpcConnectionTrace, IpcErrorCode, IpcEvent,
-    IpcHostSource, IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, MAX_FRAME_LEN,
+    IpcHostSource, IpcHttpRecord, IpcMitmBypass, IpcMitmReason, IpcMitmStatus, IpcMitmTrace,
+    IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, IpcScriptExec, MAX_FRAME_LEN,
     NodeHealthSnapshot, PROTOCOL_VERSION, PressureLevel, ServerFrame, decode_frame_from_slice,
     encode_frame, encode_frame_with_version, read_frame, write_frame,
 };
@@ -78,6 +79,24 @@ fn roundtrip_every_client_and_server_message_variant() {
                 node_id: "node-hk-01".to_string(),
                 test_url: None,
             },
+        },
+        ClientFrame::Request {
+            id: 14,
+            body: IpcRequest::GetHttpRecords { limit: 100 },
+        },
+        ClientFrame::Request {
+            id: 15,
+            body: IpcRequest::GetMitmStatus,
+        },
+        ClientFrame::Request {
+            id: 16,
+            body: IpcRequest::ClearMitmBypass {
+                host: Some("bank.example.com".to_string()),
+            },
+        },
+        ClientFrame::Request {
+            id: 17,
+            body: IpcRequest::ClearMitmBypass { host: None },
         },
     ];
 
@@ -165,6 +184,11 @@ fn roundtrip_every_client_and_server_message_variant() {
                             phase: aether_ipc::IpcFailPhase::BeforeFirstByte,
                         }],
                     }),
+                    mitm: Some(IpcMitmTrace {
+                        decrypted: false,
+                        reason: IpcMitmReason::H2Only,
+                        host: "example.org".to_string(),
+                    }),
                 }],
             },
         },
@@ -200,6 +224,42 @@ fn roundtrip_every_client_and_server_message_variant() {
                 node_id: "node-hk-01".to_string(),
                 handshake_ms: Some(20),
                 full_ms: None,
+            },
+        },
+        ServerFrame::Response {
+            id: 10,
+            body: IpcResponse::HttpRecords {
+                records: vec![IpcHttpRecord {
+                    conn_id: 8,
+                    started_at_ms: 1_700_000_000_789,
+                    method: "GET".to_string(),
+                    url: "https://example.org/api?token=***".to_string(),
+                    status: Some(200),
+                    rewrites: vec!["配置文件 #3".to_string()],
+                    scripts: vec![IpcScriptExec {
+                        script_name: "fix".to_string(),
+                        phase: "response".to_string(),
+                        elapsed_ms: 12,
+                        outcome: "error".to_string(),
+                        error: Some("TypeError".to_string()),
+                    }],
+                    decrypted: true,
+                }],
+            },
+        },
+        ServerFrame::Response {
+            id: 11,
+            body: IpcResponse::MitmStatus {
+                status: IpcMitmStatus {
+                    ca_loaded: true,
+                    active_hosts: 5,
+                    bypass: vec![IpcMitmBypass {
+                        host: "bank.example.com".to_string(),
+                        until_ms: 1_700_003_600_000,
+                        reason: "证书固定".to_string(),
+                    }],
+                    leaf_cache_len: 2,
+                },
             },
         },
         ServerFrame::Event {
@@ -266,6 +326,47 @@ fn roundtrip_every_client_and_server_message_variant() {
         assert_eq!(consumed, bytes.len());
         assert_eq!(&decoded, frame);
     }
+}
+
+/// v1.5 variants are appended: every earlier message keeps its encoding.
+#[test]
+fn v15_variants_are_appended_at_the_end() {
+    let body_tag = |frame: &ClientFrame| -> u8 {
+        let bytes = encode_frame(frame).unwrap();
+        // [len u32][version][Request = 0][id varint (< 128)][body variant]
+        *bytes.get(aether_ipc::FRAME_HEADER_LEN + 2).unwrap()
+    };
+    let req = |body| ClientFrame::Request { id: 1, body };
+    assert_eq!(
+        body_tag(&req(IpcRequest::ProbeNode {
+            node_id: String::new(),
+            test_url: None,
+        })),
+        11
+    );
+    assert_eq!(body_tag(&req(IpcRequest::GetHttpRecords { limit: 1 })), 12);
+    assert_eq!(body_tag(&req(IpcRequest::GetMitmStatus)), 13);
+    assert_eq!(
+        body_tag(&req(IpcRequest::ClearMitmBypass { host: None })),
+        14
+    );
+
+    let resp_tag = |body| -> u8 {
+        let bytes = encode_frame(&ServerFrame::Response { id: 1, body }).unwrap();
+        *bytes.get(aether_ipc::FRAME_HEADER_LEN + 2).unwrap()
+    };
+    assert_eq!(resp_tag(IpcResponse::HttpRecords { records: vec![] }), 9);
+    assert_eq!(
+        resp_tag(IpcResponse::MitmStatus {
+            status: IpcMitmStatus {
+                ca_loaded: false,
+                active_hosts: 0,
+                bypass: vec![],
+                leaf_cache_len: 0,
+            }
+        }),
+        10
+    );
 }
 
 #[test]
