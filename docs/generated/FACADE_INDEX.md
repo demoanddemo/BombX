@@ -102,6 +102,15 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError>`
 - `run_throughput_speedtest(&self) -> Result<SpeedtestResult, AetherError>`
 - `simulate_rule(&self, url_or_domain: String, ip: Option<String>, port: Option<u16>) -> Result<RuleSimulationReport, AetherError>`
+- `list_protected_services(&self) -> Result<Vec<ProtectedService>, AetherError>`
+- `save_protected_service(&self, service: ProtectedService) -> Result<ProtectedService, AetherError>`
+- `delete_protected_service(&self, id: String) -> Result<(), AetherError>`
+- `check_protected_services(&self) -> Result<ProtectionReport, AetherError>`
+- `list_pending_updates(&self) -> Result<Vec<PendingUpdate>, AetherError>`
+- `apply_pending_update(&self, id: String, override_block: bool) -> Result<CompileSummary, AetherError>`
+- `discard_pending_update(&self, id: String) -> Result<(), AetherError>`
+- `list_config_versions(&self) -> Result<Vec<ConfigVersionView>, AetherError>`
+- `restore_config_version(&self, id: String) -> Result<RestoreResult, AetherError>`
 - `get_connection_trace(&self, conn_id: u64) -> Result<ConnectionTrace, AetherError>`
 - `list_recent_connections(&self, limit: u16) -> Result<Vec<ConnectionSummary>, AetherError>`
 - `audit_rules(&self) -> Result<RuleAuditReport, AetherError>`
@@ -149,7 +158,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `TransportKind` | `Tcp`, `Udp` |
 | enum | `RoutingMode` | `Rule`, `Global`, `Direct` |
 | struct | `SubscriptionView` | `profile_id: String`, `name: String`, `source_url: Option<String>`, `node_count: u32`, `updated_at_ms: u64`, `upload_bytes: Option<u64>`, `download_bytes: Option<u64>`, `total_bytes: Option<u64>`, `expire_unix: Option<u64>` |
-| struct | `SubscriptionUpdateReport` | `profile_id: String`, `name: String`, `updated_at_ms: u64`, `error: Option<String>`, `node_count: u32`, `added_nodes: Vec<String>`, `removed_nodes: Vec<String>`, `added_total: u32`, `removed_total: u32`, `duplicates_skipped: u32`, `filtered_out: u32`, `renamed_duplicates: u32`, `warnings: Vec<ParseWarning>` |
+| struct | `SubscriptionUpdateReport` | `profile_id: String`, `name: String`, `updated_at_ms: u64`, `error: Option<String>`, `node_count: u32`, `added_nodes: Vec<String>`, `removed_nodes: Vec<String>`, `added_total: u32`, `removed_total: u32`, `duplicates_skipped: u32`, `filtered_out: u32`, `renamed_duplicates: u32`, `warnings: Vec<ParseWarning>`, `pending_update_id: Option<String>` |
 | struct | `RuleView` | `id: String`, `match_kind: String`, `pattern: String`, `target: String`, `is_user_override: bool` |
 | struct | `RuleTestResult` | `domain: String`, `matched_rule: String`, `action: String`, `rule_priority: Option<u32>` |
 | struct | `HostMappingView` | `domain: String`, `ip: String` |
@@ -178,6 +187,15 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet`, `ApproximateMatch` |
 | struct | `CompileWarning` | `rule_index: u32`, `code: CompileWarningCode`, `detail: String` |
 | struct | `CompileSummary` | `generation: u64`, `runtime_bytes: u64`, `rule_blob_bytes: u64`, `rule_count: u32`, `compile_ms: u32`, `warnings: Vec<CompileWarning>` |
+| struct | `NodeRef` | `profile_id: String`, `node_name: String` |
+| struct | `ProtectedService` | `id: String`, `name: String`, `target: String`, `ip: Option<String>`, `port: Option<u16>`, `udp: bool`, `allowed_targets: Vec<String>`, `pinned_node: Option<NodeRef>`, `allowed_dns: Vec<String>` |
+| enum | `ProtectionStatus` | `Block`, `Unknown`, `Changed`, `Unchanged` |
+| struct | `RouteOutcome` | `target: Option<String>`, `rule: Option<String>`, `node: Option<String>`, `dns: Option<String>` |
+| struct | `ProtectionItem` | `service_id: String`, `service_name: String`, `status: ProtectionStatus`, `before: RouteOutcome`, `after: RouteOutcome`, `reasons: Vec<String>`, `missing: Vec<String>` |
+| struct | `ProtectionReport` | `overall: ProtectionStatus`, `items: Vec<ProtectionItem>` |
+| struct | `PendingUpdate` | `id: String`, `source_kind: String`, `source_name: String`, `created_at_ms: u64`, `base_version_id: String`, `report: ProtectionReport` |
+| struct | `ConfigVersionView` | `id: String`, `created_at_ms: u64`, `reason: String`, `summary: String`, `is_active: bool` |
+| struct | `RestoreResult` | `summary: CompileSummary`, `report: ProtectionReport` |
 | struct | `NodeView` | `id: String`, `name: String`, `protocol: ProxyProtocol`, `server: String`, `port: u16`, `region_tag: Option<String>`, `detour_node_id: Option<String>`, `health_score: u8`, `rtt_ms: Option<u32>` |
 | struct | `GroupView` | `id: String`, `name: String`, `strategy: GroupStrategy`, `active_node_id: Option<String>`, `member_ids: Vec<String>`, `health_score: u8` |
 | struct | `TrafficTick` | `timestamp_ms: u64`, `upload_bps: u64`, `download_bps: u64`, `total_upload_bytes: u64`, `total_download_bytes: u64`, `active_connections: u32`, `memory_footprint_bytes: u64`, `active_group_score: u8` |

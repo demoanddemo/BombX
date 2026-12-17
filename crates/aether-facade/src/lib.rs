@@ -28,6 +28,8 @@ mod dns_tool;
 #[cfg(feature = "control-plane")]
 mod geo_data;
 #[cfg(feature = "control-plane")]
+mod guard;
+#[cfg(feature = "control-plane")]
 mod module_audit;
 #[cfg(feature = "control-plane")]
 mod rule_debug;
@@ -194,6 +196,10 @@ pub struct SubscriptionUpdateReport {
     /// Nodes renamed because another node already had their name.
     pub renamed_duplicates: u32,
     pub warnings: Vec<ParseWarning>,
+    /// Set when the update was held back by protected services (M4.13);
+    /// see `list_pending_updates`.
+    #[serde(default)]
+    pub pending_update_id: Option<String>,
 }
 
 /// Read-only view of a routing rule (user override or subscription rule).
@@ -518,6 +524,111 @@ pub struct CompileSummary {
     pub rule_count: u32,
     pub compile_ms: u32,
     pub warnings: Vec<CompileWarning>,
+}
+
+/// A node named by the subscription it comes from, so two subscriptions'
+/// nodes with the same name are never confused (M4.13, ADR-0018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeRef {
+    pub profile_id: String,
+    pub node_name: String,
+}
+
+/// A service the user cares about and the exits it may use (M4.13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedService {
+    /// Empty when creating; assigned by `save_protected_service`.
+    pub id: String,
+    pub name: String,
+    /// Domain or URL, as typed into the rule simulator.
+    pub target: String,
+    /// Known address, for IP rules; `None` = not known.
+    pub ip: Option<String>,
+    /// `None` = 80 for `http://`, else 443.
+    pub port: Option<u16>,
+    pub udp: bool,
+    /// Policy group names, `DIRECT` or `REJECT`; empty = any exit.
+    pub allowed_targets: Vec<String>,
+    /// When set, this exact node must stay in use (strict pin).
+    pub pinned_node: Option<NodeRef>,
+    /// Allowed DNS upstreams (as the DNS policy names them); empty = any.
+    pub allowed_dns: Vec<String>,
+}
+
+/// Verdict of comparing two config versions for protected services,
+/// most severe first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ProtectionStatus {
+    /// A protected service would use an exit, node or DNS it may not use.
+    Block,
+    /// No known violation, but the outcome depends on missing information.
+    Unknown,
+    /// The exit, node or DNS changes, within what is allowed.
+    Changed,
+    /// Nothing that matters changes.
+    Unchanged,
+}
+
+/// Where one service goes under one config version; `None` = not known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteOutcome {
+    pub target: Option<String>,
+    pub rule: Option<String>,
+    pub node: Option<String>,
+    pub dns: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectionItem {
+    pub service_id: String,
+    pub service_name: String,
+    pub status: ProtectionStatus,
+    pub before: RouteOutcome,
+    pub after: RouteOutcome,
+    /// Why, in plain words (failed constraints, what changed).
+    pub reasons: Vec<String>,
+    /// Information that was missing (only for `Unknown`).
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectionReport {
+    /// Most severe item status; `Unchanged` when there are no services.
+    pub overall: ProtectionStatus,
+    pub items: Vec<ProtectionItem>,
+}
+
+/// A change that was held back because of its protection report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingUpdate {
+    pub id: String,
+    /// `subscription`, `config`, `ai` or `smart`.
+    pub source_kind: String,
+    pub source_name: String,
+    pub created_at_ms: u64,
+    /// The version this was previewed against; applying after the active
+    /// version changed is refused.
+    pub base_version_id: String,
+    pub report: ProtectionReport,
+}
+
+/// One entry of the config history (newest first in lists).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigVersionView {
+    pub id: String,
+    pub created_at_ms: u64,
+    /// `subscription`, `config`, `ai`, `smart`, `rules`, `selection`,
+    /// `restore` or `other`.
+    pub reason: String,
+    pub summary: String,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreResult {
+    pub summary: CompileSummary,
+    /// Protected services checked against the restored version.
+    pub report: ProtectionReport,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -977,6 +1088,13 @@ mod control_plane_impl {
         /// Ordered rule lists of the last compiled generations, newest last
         /// (decision chain: `generation + rule_priority` -> rule text, ADR-0015).
         pub rule_tables: Arc<StdMutex<std::collections::VecDeque<RuleTable>>>,
+        /// Why the next successful compile happens; recorded in the config
+        /// history (M4.13, ADR-0018). `None` = other.
+        pub version_reason: Option<crate::guard::VersionReason>,
+        /// Set while a held update is being applied: entries skip the guard.
+        pub guard_bypass: bool,
+        /// Summary of the most recent successful compile.
+        pub last_compile: Option<CompileSummary>,
     }
 
     /// Generations whose rule table stays resolvable after a recompile.
@@ -1809,6 +1927,7 @@ mod control_plane_impl {
         })?;
         crate::smart_explain::upsert_domain_pin(store, domain, node_name)?;
         if let Some(pid) = state.active_profile_id.clone() {
+            state.version_reason = Some(crate::guard::VersionReason::Rules);
             compile_and_activate(state, shared_dir, ipc_endpoint, &pid)
         } else {
             Ok(CompileSummary {
@@ -1833,6 +1952,7 @@ mod control_plane_impl {
         })?;
         crate::smart_explain::remove_domain_pin(store, domain)?;
         if let Some(pid) = state.active_profile_id.clone() {
+            state.version_reason = Some(crate::guard::VersionReason::Rules);
             compile_and_activate(state, shared_dir, ipc_endpoint, &pid)
         } else {
             Ok(CompileSummary {
@@ -2028,6 +2148,49 @@ mod control_plane_impl {
         ipc_endpoint: &str,
         added_rules: &[String],
     ) -> Result<crate::AiApplyResult, AetherError> {
+        // M4.13: preview the AI rules (placed after the stored user rules,
+        // where they will be inserted) against the protected services.
+        if !state.guard_bypass {
+            let preview_rules: Vec<SourceRule> = added_rules
+                .iter()
+                .filter_map(|line| {
+                    let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+                    let kind = match parts.first()?.to_ascii_uppercase().as_str() {
+                        "DOMAIN" => "DomainExact",
+                        "DOMAIN-SUFFIX" => "DomainSuffix",
+                        "DOMAIN-KEYWORD" => "DomainKeyword",
+                        "IP-CIDR" | "IP-CIDR6" => "IpCidr",
+                        _ => return None,
+                    };
+                    let pattern = parts.get(1)?;
+                    let target = parts.get(2).filter(|t| !t.is_empty())?;
+                    user_override_to_source_rule(&UserOverrideRule {
+                        id: String::new(),
+                        match_kind: kind.to_string(),
+                        pattern: (*pattern).to_string(),
+                        action_json: (*target).to_string(),
+                        created_at_ms: 0,
+                    })
+                })
+                .collect();
+            if !preview_rules.is_empty() {
+                let report = crate::guard::preview(state, &preview_rules, |_| {})?;
+                if let Some(report) = report.filter(crate::guard::is_held) {
+                    let pending = crate::guard::hold(
+                        state,
+                        "ai",
+                        "ai",
+                        "AI 规则修改",
+                        report,
+                        crate::guard::PendingChange::AiRules {
+                            rules: added_rules.to_vec(),
+                        },
+                    )?;
+                    return Err(crate::guard::held_error(&pending));
+                }
+            }
+        }
+        state.version_reason = Some(crate::guard::VersionReason::Ai);
         let store = state.storage.as_ref().ok_or_else(|| {
             AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
         })?;
@@ -2121,6 +2284,7 @@ mod control_plane_impl {
             .map_err(map_storage_err)?;
 
         if let Some(pid) = state.active_profile_id.clone() {
+            state.version_reason = Some(crate::guard::VersionReason::Ai);
             compile_and_activate(state, shared_dir, ipc_endpoint, &pid)
         } else {
             Ok(CompileSummary {
@@ -2380,6 +2544,10 @@ mod control_plane_impl {
             StorageError::Crypto(msg) => AetherError::new(ErrorCode::SyncCryptoFailed, msg, false),
             other => AetherError::new(ErrorCode::StorageError, other.to_string(), true),
         }
+    }
+
+    pub fn now_ms_pub() -> i64 {
+        now_ms()
     }
 
     fn now_ms() -> i64 {
@@ -2796,21 +2964,18 @@ mod control_plane_impl {
         Ok((profile, pin_rules, orig_has_nodes))
     }
 
-    pub fn compile_and_activate(
-        state: &mut ControlPlaneState,
-        shared_dir: &str,
-        ipc_endpoint: &str,
+    /// The ordered, source-tagged rule list for `profile` (the effective
+    /// profile of `profile_id`), as compiled into `rules.arule`.
+    /// `extra_rules` are previewed user rules placed after the stored ones
+    /// (M4.13 preview of an AI change).
+    pub fn build_tagged_rules(
+        state: &ControlPlaneState,
+        profile: &ProfileIR,
         profile_id: &str,
-    ) -> Result<CompileSummary, AetherError> {
-        let (profile, pin_rules, orig_has_nodes) = build_effective_profile(state, profile_id)?;
-
-        let start = Instant::now();
-        let disk_max = scan_max_generation(shared_dir);
-        let generation = state.next_generation.max(disk_max).saturating_add(1);
-
-        let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
-
-        let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
+        pin_rules: Vec<SourceRule>,
+        groups: &[String],
+        extra_rules: &[SourceRule],
+    ) -> Result<Vec<crate::rule_debug::TaggedRule>, AetherError> {
         // One ordered, source-tagged list: compiled into `rules.arule` here and
         // kept as this generation's rule table, so the simulator, the audit and
         // the decision chain all see exactly what the data plane matches
@@ -2848,6 +3013,7 @@ mod control_plane_impl {
                             rules.push(tag("用户规则", sr));
                         }
                     }
+                    rules.extend(extra_rules.iter().cloned().map(|r| tag("待应用的修改", r)));
                     rules.extend(
                         collect_enabled_module_rules(store)?
                             .into_iter()
@@ -2885,6 +3051,17 @@ mod control_plane_impl {
                 rules
             }
         };
+        Ok(tagged_rules)
+    }
+
+    /// Compiles a tagged rule list the way the data plane receives it
+    /// (cached RULE-SETs hydrated, GEO expanded).
+    pub fn compile_tagged_rules(
+        state: &mut ControlPlaneState,
+        tagged_rules: &[crate::rule_debug::TaggedRule],
+        groups: Vec<String>,
+        generation: u64,
+    ) -> Result<(aether_rules::CompileOutput, u32), AetherError> {
         let source_rules: Vec<SourceRule> = tagged_rules.iter().map(|t| t.rule.clone()).collect();
 
         // Hydrate any cached `RULE-SET` entries from SQLite for URLs/names referenced by rules.
@@ -2924,6 +3101,34 @@ mod control_plane_impl {
         )
         .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
 
+        Ok((compiled_rules, rule_count))
+    }
+
+    pub fn compile_and_activate(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        profile_id: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        // Taken first so a failed compile never leaves a stale reason behind.
+        let reason = state
+            .version_reason
+            .take()
+            .unwrap_or(crate::guard::VersionReason::Other);
+        let (profile, pin_rules, orig_has_nodes) = build_effective_profile(state, profile_id)?;
+
+        let start = Instant::now();
+        let disk_max = scan_max_generation(shared_dir);
+        let generation = state.next_generation.max(disk_max).saturating_add(1);
+
+        let runtime_bytes = compile_runtime_bin(&profile, generation).map_err(map_ir_err)?;
+
+        let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
+        let tagged_rules =
+            build_tagged_rules(state, &profile, profile_id, pin_rules, &groups, &[])?;
+        let (compiled_rules, rule_count) =
+            compile_tagged_rules(state, &tagged_rules, groups, generation)?;
+
         publish_generation(
             shared_dir,
             generation,
@@ -2951,6 +3156,8 @@ mod control_plane_impl {
             aether_ipc::IpcRequest::ReloadRuntime { generation },
         );
 
+        crate::guard::record_version(state, reason);
+
         let compile_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
         let warnings = compiled_rules
             .warnings
@@ -2962,14 +3169,16 @@ mod control_plane_impl {
             })
             .collect();
 
-        Ok(CompileSummary {
+        let summary = CompileSummary {
             generation,
             runtime_bytes: runtime_bytes.len() as u64,
             rule_blob_bytes: compiled_rules.bytes.len() as u64,
             rule_count,
             compile_ms,
             warnings,
-        })
+        };
+        state.last_compile = Some(summary.clone());
+        Ok(summary)
     }
 
     pub fn select_node(
@@ -2992,6 +3201,22 @@ mod control_plane_impl {
                 .set_selection(&group_id, &node_id, now_ms())
                 .map_err(map_storage_err)?;
         }
+        crate::guard::record_version(state, crate::guard::VersionReason::Selection);
+        write_selection_state(state, shared_dir)?;
+
+        let _ = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::SelectNode { group_id, node_id },
+        );
+        Ok(())
+    }
+
+    /// Publishes the current selections to `shared/state/selection.bin`
+    /// (write-temp + rename).
+    pub fn write_selection_state(
+        state: &ControlPlaneState,
+        shared_dir: &str,
+    ) -> Result<(), AetherError> {
         let sel = aether_runtime::SelectionState {
             generation: state.next_generation,
             selections: state
@@ -3012,12 +3237,132 @@ mod control_plane_impl {
             let _ = std::fs::remove_file(&final_path);
         }
         std::fs::rename(&tmp_path, &final_path).map_err(map_io_err)?;
-
-        let _ = send_ipc_oneshot(
-            ipc_endpoint,
-            aether_ipc::IpcRequest::SelectNode { group_id, node_id },
-        );
         Ok(())
+    }
+
+    /// Rebuilds the in-memory state from storage (after a restore wrote the
+    /// inputs back), keeping runtime-only parts such as telemetry
+    /// subscribers, the decision-chain tables and the generation counter.
+    fn reload_from_storage(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+    ) -> Result<(), AetherError> {
+        state.profiles.clear();
+        state.subscription_views.clear();
+        state.active_profile_id = None;
+        state.active_config_id = None;
+        state.routing_mode = RoutingMode::default();
+        state.rule_sets.clear();
+        state.geo_cache = Default::default();
+        state.selections = match &state.storage {
+            Some(store) => store.list_selections().map_err(map_storage_err)?,
+            None => HashMap::new(),
+        };
+        hydrate_from_storage(state, shared_dir)
+    }
+
+    /// Restores config version `id` without network: inputs are written
+    /// back, the state is rebuilt, and a new generation is compiled and
+    /// published (published generations are never touched).
+    pub fn restore_config_version(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        id: &str,
+    ) -> Result<crate::RestoreResult, AetherError> {
+        crate::guard::write_back_version(state, id)?;
+        reload_from_storage(state, shared_dir)?;
+        write_selection_state(state, shared_dir)?;
+        let Some(pid) = state
+            .active_profile_id
+            .clone()
+            .or_else(|| state.active_config_id.clone())
+        else {
+            crate::guard::record_version(state, crate::guard::VersionReason::Restore);
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "这一版没有任何订阅或配置，已恢复但无法生效",
+                false,
+            ));
+        };
+        state.version_reason = Some(crate::guard::VersionReason::Restore);
+        let summary = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
+        let report = crate::guard::check_protected(state)?;
+        Ok(crate::RestoreResult { summary, report })
+    }
+
+    /// Applies held update `id` (M4.13). Refused when the version in
+    /// effect changed since the preview, or when it is blocked and
+    /// `override_block` is false (Q19 (a): the UI asks twice).
+    pub fn apply_pending_update(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        id: &str,
+        override_block: bool,
+    ) -> Result<CompileSummary, AetherError> {
+        use crate::guard::PendingChange;
+        let change = crate::guard::pending_change(state, id, override_block)?;
+        state.last_compile = None;
+        state.guard_bypass = true;
+        let result: Result<(), AetherError> = match change {
+            PendingChange::Subscription {
+                existing_profile_id,
+                url,
+                name_override,
+                user_agent,
+                body,
+                suggested_name,
+                upload_bytes,
+                download_bytes,
+                total_bytes,
+                expire_unix,
+                options,
+            } => {
+                let opts = options.as_deref().map(decode_sub_options);
+                save_fetched_subscription_with_options(
+                    state,
+                    shared_dir,
+                    ipc_endpoint,
+                    existing_profile_id.as_deref(),
+                    &url,
+                    name_override.as_deref(),
+                    user_agent.as_deref(),
+                    crate::sub_fetch::FetchedSubscription {
+                        body,
+                        user_info: crate::sub_fetch::SubscriptionUserInfo {
+                            upload_bytes,
+                            download_bytes,
+                            total_bytes,
+                            expire_unix,
+                        },
+                        suggested_name,
+                    },
+                    opts.as_ref(),
+                )
+                .map(|_| ())
+            }
+            PendingChange::ConfigRaw { profile_id, raw } => {
+                save_config_raw_content(state, shared_dir, ipc_endpoint, &profile_id, raw)
+                    .map(|_| ())
+            }
+            PendingChange::ActivateConfig { profile_id } => {
+                activate_config_file(state, shared_dir, ipc_endpoint, &profile_id).map(|_| ())
+            }
+            PendingChange::AiRules { rules } => {
+                apply_ai_rule_proposal(state, shared_dir, ipc_endpoint, &rules).map(|_| ())
+            }
+        };
+        state.guard_bypass = false;
+        result?;
+        let _ = crate::guard::discard_pending(state, id);
+        state.last_compile.clone().ok_or_else(|| {
+            AetherError::new(
+                ErrorCode::InvalidArgument,
+                "已应用，但没有可编译的订阅或配置",
+                false,
+            )
+        })
     }
 
     pub fn subscribe_telemetry(
@@ -3231,7 +3576,7 @@ mod control_plane_impl {
         )
     }
 
-    fn map_ir_err(err: IrError) -> AetherError {
+    pub(crate) fn map_ir_err(err: IrError) -> AetherError {
         match err {
             IrError::ParseFailed(msg) => AetherError::new(ErrorCode::ParseFailed, msg, false),
             IrError::CircularDetour { cycle } => AetherError::new(
@@ -3510,6 +3855,7 @@ mod control_plane_impl {
         }
 
         // Recompile (with user override prepended), publish atomically, and IPC hot-reload.
+        state.version_reason = Some(crate::guard::VersionReason::Rules);
         let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &profile_id)?;
         Ok(rule_id)
     }
@@ -3701,6 +4047,84 @@ mod control_plane_impl {
             .map(|p| p.nodes.iter().map(|n| n.name.clone()).collect())
             .unwrap_or_default();
 
+        // M4.13: an update of an existing subscription is previewed against
+        // the protected services first; block / unknown is held, not applied.
+        if !state.guard_bypass && state.profiles.contains_key(&profile_id) {
+            let candidate = outcome.profile.clone();
+            let pid = profile_id.clone();
+            let report = crate::guard::preview(state, &[], move |s| {
+                s.profiles.insert(pid.clone(), candidate);
+                s.active_profile_id = Some(pid);
+            })?;
+            if let Some(report) = report.filter(crate::guard::is_held) {
+                let existing_view = state.subscription_views.get(&profile_id).cloned();
+                let display_name = existing_view
+                    .as_ref()
+                    .map(|v| v.name.clone())
+                    .or_else(|| name_override.map(str::to_string))
+                    .unwrap_or_else(|| profile_id.clone());
+                let change = crate::guard::PendingChange::Subscription {
+                    existing_profile_id: Some(profile_id.clone()),
+                    url: url.to_string(),
+                    name_override: name_override.map(str::to_string),
+                    user_agent: user_agent.map(str::to_string),
+                    body: fetched.body.clone(),
+                    suggested_name: fetched.suggested_name.clone(),
+                    upload_bytes: fetched.user_info.upload_bytes,
+                    download_bytes: fetched.user_info.download_bytes,
+                    total_bytes: fetched.user_info.total_bytes,
+                    expire_unix: fetched.user_info.expire_unix,
+                    options: options.map(encode_sub_options),
+                };
+                let pending = crate::guard::hold(
+                    state,
+                    "subscription",
+                    &format!("subscription:{profile_id}"),
+                    &display_name,
+                    report,
+                    change,
+                )?;
+                let new_names: Vec<String> = outcome
+                    .profile
+                    .nodes
+                    .iter()
+                    .map(|n| n.name.clone())
+                    .collect();
+                let added: Vec<String> = new_names
+                    .iter()
+                    .filter(|n| !previous_names.contains(n))
+                    .cloned()
+                    .collect();
+                let removed: Vec<String> = previous_names
+                    .iter()
+                    .filter(|n| !new_names.contains(n))
+                    .cloned()
+                    .collect();
+                let report = SubscriptionUpdateReport {
+                    profile_id: profile_id.clone(),
+                    name: display_name,
+                    updated_at_ms: now_ms().max(0) as u64,
+                    error: None,
+                    node_count: new_names.len() as u32,
+                    added_total: added.len() as u32,
+                    removed_total: removed.len() as u32,
+                    added_nodes: added.into_iter().take(REPORT_NAME_LIMIT).collect(),
+                    removed_nodes: removed.into_iter().take(REPORT_NAME_LIMIT).collect(),
+                    duplicates_skipped: 0,
+                    filtered_out: filtered_out as u32,
+                    renamed_duplicates,
+                    warnings: Vec::new(),
+                    pending_update_id: Some(pending.id.clone()),
+                };
+                save_subscription_report(state, &report);
+                if let Some(view) = existing_view {
+                    return Ok(view);
+                }
+                return Err(crate::guard::held_error(&pending));
+            }
+        }
+        state.version_reason = Some(crate::guard::VersionReason::Subscription);
+
         if let Some(store) = &state.storage
             && let Some(opts) = options
         {
@@ -3800,6 +4224,7 @@ mod control_plane_impl {
             filtered_out: filtered_out as u32,
             renamed_duplicates,
             warnings: map_parse_warnings(std::mem::take(&mut outcome.warnings)),
+            pending_update_id: None,
         };
         save_subscription_report(state, &report);
 
@@ -3916,6 +4341,7 @@ mod control_plane_impl {
             filtered_out: 0,
             renamed_duplicates: 0,
             warnings: Vec::new(),
+            pending_update_id: None,
         };
         save_subscription_report(state, &report);
     }
@@ -4476,6 +4902,7 @@ mod control_plane_impl {
                 .map_err(map_storage_err)?;
         }
         if let Some(pid) = state.active_profile_id.clone() {
+            state.version_reason = Some(crate::guard::VersionReason::Rules);
             let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
         }
         Ok(rule_id)
@@ -4500,6 +4927,7 @@ mod control_plane_impl {
             }
         }
         if let Some(pid) = state.active_profile_id.clone() {
+            state.version_reason = Some(crate::guard::VersionReason::Rules);
             let _ = compile_and_activate(state, shared_dir, ipc_endpoint, &pid)?;
         }
         Ok(())
@@ -5490,7 +5918,101 @@ mod control_plane_impl {
             .collect())
     }
 
+    /// In-memory effect of activating config `profile_id` (what
+    /// `activate_config_file` does before compiling), for previews.
+    fn activate_config_mem(state: &mut ControlPlaneState, profile_id: &str) {
+        let Some(p) = state.profiles.get(profile_id) else {
+            return;
+        };
+        if p.nodes.is_empty() {
+            state.active_config_id = Some(profile_id.to_string());
+        } else {
+            let has_rules = !p.rules.is_empty();
+            state.active_profile_id = Some(profile_id.to_string());
+            if has_rules {
+                state.active_config_id = Some(profile_id.to_string());
+            }
+        }
+    }
+
+    /// Previews activating / editing config `profile_id` (its new parsed
+    /// profile in `candidate`, if edited) and holds it when protected
+    /// services are blocked or unknown.
+    fn guard_config_change(
+        state: &mut ControlPlaneState,
+        profile_id: &str,
+        candidate: Option<ProfileIR>,
+        change: crate::guard::PendingChange,
+    ) -> Result<(), AetherError> {
+        if state.guard_bypass {
+            return Ok(());
+        }
+        let pid = profile_id.to_string();
+        let report = crate::guard::preview(state, &[], move |s| {
+            if let Some(c) = candidate {
+                s.profiles.insert(pid.clone(), c);
+            }
+            activate_config_mem(s, &pid);
+        })?;
+        if let Some(report) = report.filter(crate::guard::is_held) {
+            let name = state
+                .subscription_views
+                .get(profile_id)
+                .map_or_else(|| profile_id.to_string(), |v| v.name.clone());
+            let pending = crate::guard::hold(
+                state,
+                "config",
+                &format!("config:{profile_id}"),
+                &name,
+                report,
+                change,
+            )?;
+            return Err(crate::guard::held_error(&pending));
+        }
+        Ok(())
+    }
+
+    fn load_config_profile(
+        state: &mut ControlPlaneState,
+        profile_id: &str,
+    ) -> Result<(), AetherError> {
+        if !state.profiles.contains_key(profile_id)
+            && let Some(store) = &state.storage
+            && let Some(sub) = store
+                .load_subscription(profile_id)
+                .map_err(map_storage_err)?
+            && !sub.raw_content.trim().is_empty()
+        {
+            let mut outcome = parse_subscription(&sub.raw_content).map_err(map_ir_err)?;
+            outcome.profile.profile_id = profile_id.to_string();
+            ensure_default_group(&mut outcome.profile);
+            state
+                .profiles
+                .insert(profile_id.to_string(), outcome.profile);
+        }
+        Ok(())
+    }
+
     pub fn activate_config_file(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        profile_id: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        load_config_profile(state, profile_id)?;
+        guard_config_change(
+            state,
+            profile_id,
+            None,
+            crate::guard::PendingChange::ActivateConfig {
+                profile_id: profile_id.to_string(),
+            },
+        )?;
+        state.version_reason = Some(crate::guard::VersionReason::Config);
+        activate_config_file_unguarded(state, shared_dir, ipc_endpoint, profile_id)
+    }
+
+    fn activate_config_file_unguarded(
         state: &mut ControlPlaneState,
         shared_dir: &str,
         ipc_endpoint: &str,
@@ -5592,6 +6114,16 @@ mod control_plane_impl {
         let mut outcome = parse_subscription(&raw_content).map_err(map_ir_err)?;
         outcome.profile.profile_id = profile_id.to_string();
         ensure_default_group(&mut outcome.profile);
+        guard_config_change(
+            state,
+            profile_id,
+            Some(outcome.profile.clone()),
+            crate::guard::PendingChange::ConfigRaw {
+                profile_id: profile_id.to_string(),
+                raw: raw_content.clone(),
+            },
+        )?;
+        state.version_reason = Some(crate::guard::VersionReason::Config);
 
         let updated_at_ms = now_ms();
         let node_count = outcome.profile.nodes.len() as u32;
@@ -5627,7 +6159,7 @@ mod control_plane_impl {
             view.updated_at_ms = updated_at_ms.max(0) as u64;
         }
 
-        activate_config_file(state, shared_dir, ipc_endpoint, profile_id)
+        activate_config_file_unguarded(state, shared_dir, ipc_endpoint, profile_id)
     }
 
     pub fn reset_default_config(
@@ -6841,26 +7373,20 @@ impl ControlPlaneFacade {
     /// (M4.12, spec S9). Takes effect at the next compile; survives
     /// subscription updates. Returns the group name.
     pub fn upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError> {
-        let guard = self.state.lock().map_err(|_| {
-            AetherError::new(
-                ErrorCode::InternalError,
-                "control-plane state lock poisoned",
-                false,
-            )
-        })?;
-        control_plane_impl::upgrade_group_to_smart(&guard, &group)
+        let mut guard = self.lock_cp()?;
+        let out = control_plane_impl::upgrade_group_to_smart(&guard, &group)?;
+        // Versioned at the next compile (M4.13); not guarded (plan deviation).
+        guard.version_reason = Some(crate::guard::VersionReason::Smart);
+        Ok(out)
     }
 
     /// Undoes [`Self::upgrade_group_to_smart`].
     pub fn revert_smart_group(&self, group: String) -> Result<(), AetherError> {
-        let guard = self.state.lock().map_err(|_| {
-            AetherError::new(
-                ErrorCode::InternalError,
-                "control-plane state lock poisoned",
-                false,
-            )
-        })?;
-        control_plane_impl::revert_smart_group(&guard, &group)
+        let mut guard = self.lock_cp()?;
+        control_plane_impl::revert_smart_group(&guard, &group)?;
+        // Versioned at the next compile (M4.13); not guarded (plan deviation).
+        guard.version_reason = Some(crate::guard::VersionReason::Smart);
+        Ok(())
     }
 
     /// Automatic groups of the active profile that can be upgraded to smart.
@@ -7597,6 +8123,92 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::simulate_rule(&guard, &url_or_domain, ip.as_deref(), port)
+    }
+
+    fn lock_cp(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, control_plane_impl::ControlPlaneState>, AetherError> {
+        self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })
+    }
+
+    /// Services whose exit, node and DNS updates must not change silently
+    /// (M4.13, ADR-0018).
+    pub fn list_protected_services(&self) -> Result<Vec<ProtectedService>, AetherError> {
+        let guard = self.lock_cp()?;
+        crate::guard::list_services(&guard)
+    }
+
+    /// Creates (empty `id`) or replaces a protected service; at most 50.
+    pub fn save_protected_service(
+        &self,
+        service: ProtectedService,
+    ) -> Result<ProtectedService, AetherError> {
+        let guard = self.lock_cp()?;
+        crate::guard::save_service(&guard, service)
+    }
+
+    pub fn delete_protected_service(&self, id: String) -> Result<(), AetherError> {
+        let guard = self.lock_cp()?;
+        crate::guard::delete_service(&guard, &id)
+    }
+
+    /// Checks every protected service against the version in effect.
+    pub fn check_protected_services(&self) -> Result<ProtectionReport, AetherError> {
+        let mut guard = self.lock_cp()?;
+        crate::guard::check_protected(&mut guard)
+    }
+
+    /// Updates held back by the guardrails that are still valid, newest
+    /// first (ones previewed against an older version are dropped).
+    pub fn list_pending_updates(&self) -> Result<Vec<PendingUpdate>, AetherError> {
+        let guard = self.lock_cp()?;
+        crate::guard::list_pending(&guard)
+    }
+
+    /// Applies a held update; a blocked one needs `override_block`.
+    pub fn apply_pending_update(
+        &self,
+        id: String,
+        override_block: bool,
+    ) -> Result<CompileSummary, AetherError> {
+        let mut guard = self.lock_cp()?;
+        control_plane_impl::apply_pending_update(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &id,
+            override_block,
+        )
+    }
+
+    pub fn discard_pending_update(&self, id: String) -> Result<(), AetherError> {
+        let guard = self.lock_cp()?;
+        crate::guard::discard_pending(&guard, &id)
+    }
+
+    /// Config history, newest first (10 versions / 8 MiB; the version in
+    /// effect is never pruned).
+    pub fn list_config_versions(&self) -> Result<Vec<ConfigVersionView>, AetherError> {
+        let guard = self.lock_cp()?;
+        crate::guard::list_versions(&guard)
+    }
+
+    /// Restores a config version without network: compiles and publishes a
+    /// new generation from the stored inputs, then re-checks protections.
+    pub fn restore_config_version(&self, id: String) -> Result<RestoreResult, AetherError> {
+        let mut guard = self.lock_cp()?;
+        control_plane_impl::restore_config_version(
+            &mut guard,
+            &self.shared_dir,
+            &self.ipc_endpoint,
+            &id,
+        )
     }
 
     /// Full decision chain of one connection from the data-plane decision log:

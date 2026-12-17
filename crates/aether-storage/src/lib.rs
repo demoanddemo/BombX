@@ -7,6 +7,7 @@
 pub mod db;
 pub mod redactor;
 pub mod sync;
+pub mod versions;
 
 pub use db::{
     DailyTraffic, Storage, StorageError, StoredModule, StoredRewriteRule, StoredSubscription,
@@ -14,3 +15,4 @@ pub use db::{
 };
 pub use redactor::{LogRedactor, REDACTED_PLACEHOLDER};
 pub use sync::{SyncSnapshot, SyncSubscription, decrypt_snapshot, encrypt_snapshot};
+pub use versions::{CONFIG_SNAPSHOT_VERSION, ConfigSnapshot, ConfigVersionRow};

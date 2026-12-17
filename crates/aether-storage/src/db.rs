@@ -25,10 +25,12 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("sync crypto error: {0}")]
     Crypto(String),
+    #[error("corrupt data: {0}")]
+    Corrupt(String),
 }
 
 /// Persisted subscription snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSubscription {
     pub profile_id: String,
     pub name: String,
@@ -84,7 +86,7 @@ pub struct StoredModule {
 
 /// Control-plane SQLite store.
 pub struct Storage {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Storage {
@@ -188,6 +190,7 @@ impl Storage {
         ] {
             let _ = self.conn.execute(ddl, []);
         }
+        crate::versions::init_schema(&self.conn)?;
         Ok(())
     }
 
