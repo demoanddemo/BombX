@@ -26,6 +26,7 @@ pub enum ErrorCode {
     MemoryLimitExceeded,
     SyncCryptoFailed,
     InternalError,
+    Unsupported,
 }
 
 impl From<aether_facade::ErrorCode> for ErrorCode {
@@ -43,6 +44,7 @@ impl From<aether_facade::ErrorCode> for ErrorCode {
             aether_facade::ErrorCode::MemoryLimitExceeded => Self::MemoryLimitExceeded,
             aether_facade::ErrorCode::SyncCryptoFailed => Self::SyncCryptoFailed,
             aether_facade::ErrorCode::InternalError => Self::InternalError,
+            aether_facade::ErrorCode::Unsupported => Self::Unsupported,
         }
     }
 }

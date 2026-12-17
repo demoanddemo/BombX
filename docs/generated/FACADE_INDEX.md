@@ -74,6 +74,12 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_takeover_mode(&self) -> Result<TakeoverMode, AetherError>`
 - `list_rewrite_rules(&self) -> Result<Vec<RewriteRuleView>, AetherError>`
 - `add_rewrite_rule(&self, pattern: String, action: String, replacement: Option<String>) -> Result<String, AetherError>`
+- `generate_mitm_ca(&self) -> Result<MitmCaInfo, AetherError>`
+- `import_mitm_ca_p12(&self, p12: Vec<u8>, passphrase: String) -> Result<MitmCaInfo, AetherError>`
+- `mitm_ca_info(&self) -> Result<Option<MitmCaInfo>, AetherError>`
+- `mitm_ca_profile(&self) -> Result<Vec<u8>, AetherError>`
+- `mitm_trust_test_certificate(&self) -> Result<MitmTrustTest, AetherError>`
+- `delete_mitm_ca(&self) -> Result<(), AetherError>`
 - `delete_rewrite_rule(&self, rule_id: String) -> Result<(), AetherError>`
 - `test_rewrite_url(&self, url: String) -> Result<RewriteTestResult, AetherError>`
 - `list_config_files(&self) -> Result<Vec<ConfigFileView>, AetherError>`
@@ -162,7 +168,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 
 | kind | name | fields / variants |
 |---|---|---|
-| enum | `ErrorCode` | `InvalidArgument`, `StorageError`, `ParseFailed`, `CircularDetour`, `CompileFailed`, `IpcDisconnected`, `IpcTimeout`, `IpcProtocolMismatch`, `EngineStartFailed`, `MemoryLimitExceeded`, `SyncCryptoFailed`, `InternalError` |
+| enum | `ErrorCode` | `InvalidArgument`, `StorageError`, `ParseFailed`, `CircularDetour`, `CompileFailed`, `IpcDisconnected`, `IpcTimeout`, `IpcProtocolMismatch`, `EngineStartFailed`, `MemoryLimitExceeded`, `SyncCryptoFailed`, `InternalError`, `Unsupported` |
 | struct | `AetherError` | `code: ErrorCode`, `message: String`, `recoverable: bool` |
 | enum | `ProxyProtocol` | `Vless`, `Vmess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `Tuic`, `WireGuard`, `Socks5`, `Http`, `AnyTls` |
 | enum | `GroupStrategy` | `Manual`, `SmartAuto`, `Fallback`, `LoadBalance`, `Smart` |
@@ -184,6 +190,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `LocalProxyConfig` | `enabled: bool`, `port: u16`, `allow_lan: bool` |
 | struct | `RewriteRuleView` | `id: String`, `pattern: String`, `action: String`, `replacement: Option<String>`, `enabled: bool` |
 | struct | `RewriteTestResult` | `matched: bool`, `rule_id: Option<String>`, `action: String`, `output: String` |
+| enum | `MitmCaSource` | `Generated`, `Imported` |
+| struct | `MitmCaInfo` | `common_name: String`, `fingerprint_sha256: String`, `not_before_ms: u64`, `not_after_ms: u64`, `source: MitmCaSource`, `key_algorithm: String`, `private_key_available: bool`, `certificate_der: Vec<u8>` |
+| struct | `MitmTrustTest` | `hostname: String`, `leaf_der: Vec<u8>`, `ca_der: Vec<u8>` |
 | struct | `ModuleView` | `id: String`, `name: String`, `description: String`, `source_url: Option<String>`, `enabled: bool`, `updated_at_ms: u64` |
 | struct | `ConfigFileView` | `profile_id: String`, `name: String`, `size_bytes: u64`, `updated_at_ms: u64`, `is_active: bool`, `is_default: bool` |
 | struct | `SubscriptionImportOptions` | `url: String`, `name: Option<String>`, `user_agent: Option<String>`, `max_nodes: Option<u32>`, `filter_pattern: Option<String>`, `allow_insecure: Option<bool>`, `udp_relay: Option<bool>`, `tcp_fast_open: Option<bool>` |

@@ -64,6 +64,7 @@
 
 - 所有可能失败的入口都返回 `Result<_, AetherError>`；`message` 必须已脱敏；`recoverable` 决定 UI 显示重试按钮还是阻断提示。
 - 尚未实现的方法返回 `AetherError::not_yet(...)`（`InternalError`，消息中带里程碑编号），**禁止**使用 `todo!()`（lint 会拒绝）。
+- 当前平台做不了的操作返回 `ErrorCode::Unsupported`（例如在没有 Apple Keychain 的平台上生成或导入 MITM CA，M4.15 T3）。它表示“这台设备上永远做不了”，UI 不显示重试按钮。
 - 主 App 使用 `panic = "unwind"`，让绑定层能把意外 panic 转成错误；隧道使用 `panic = "abort"`（SPEC §7）。
 
 ---

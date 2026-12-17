@@ -275,3 +275,15 @@
 - **阻塞**：不阻塞；按推荐先实现，标 provisional。
 - **推荐**：只在要处理 body 的 URL 上把请求的 `Accept-Encoding` 改成 `gzip, deflate`，用 `flate2`（`miniz_oxide`，纯 Rust）解压；服务端仍回 `br` 等时跳过 body 处理并记录。不加 brotli 解码器（体积与内存）。
 - **状态**：已决（2026-12-18，维护者"都按推荐来"：按推荐：只解 gzip / deflate，`br` 等跳过 body 处理并记录）
+
+### Q45 MITM CA 的实现细节（M4.15 T3）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **背景**：ADR-0022 定了算法、有效期、私钥只进 Keychain，但没定用哪些 crate、Keychain 条目里放什么、没有 Keychain 的平台和测试怎么办。
+- **做法**：
+  - crate：`rcgen 0.14` 生成 CA 与叶子证书，`p12-keystore 0.2` 解 PKCS#12（同时支持 openssl `-legacy` 的 RC2/3DES + SHA1 MAC 和 PBES2/AES），`x509-parser 0.18` 解析证书，`security-framework 3.7` 读写 Keychain。前三个都是纯 Rust，`rcgen` 与 `p12-keystore` 共用同一份 `x509-parser`。
+  - Keychain 条目：一个 generic password（service `BombX MITM CA`），值里同时放证书 DER 和 PKCS#8 私钥，这样隧道读一次就能拿到配对的两样。证书按 SPEC §5.8 另存一份在 SQLite `settings`（`mitm_ca.certificate`、`mitm_ca.source`），供 UI 展示；`mitm_ca.*` 不在 `is_config_setting` 白名单里，不随快照与同步走。
+  - 访问组：不显式写组名，用 entitlements 里 `keychain-access-groups` 的第一项（`$(AppIdentifierPrefix)com.X7C6U5RBVY.bombx.shared`），App 与 PacketTunnel 的四份 entitlements 都已加上。
+  - 没有 Keychain 的平台（Linux、Windows、Android）：生成与导入返回新的 `ErrorCode::Unsupported`，删除是空操作。
+  - 测试：`aether-facade` 新增仅供测试的 `test-memory-keystore` 特性，把私钥放进进程内存，只通过 facade 自己的 dev-dependency 打开，App 构建不启用。
+- **推荐**：按上面实现；维护者如果要把证书和私钥拆成两个 Keychain 条目，或要显式写组名，改动只在 `mitm_keystore.rs`。
+- **状态**：待决（provisional，已按推荐实现）

@@ -25,7 +25,17 @@ control-plane = [
     # The rule simulator evaluates complex rules with the compiled matcher (M4.6 T5).
     "aether-rules/mmap-reader",
     "aether-ipc/client",
+    "dep:rcgen",
+    "dep:x509-parser",
+    "dep:p12-keystore",
+    "dep:base64",
+    "dep:time",
 ]
+# Tests only: keep the MITM CA private key in process memory instead of the
+# Apple Keychain, so the CA flow runs in `cargo test` on every platform
+# (enabled for this crate's own tests through the dev-dependency below).
+# Never enable it in an app build: the CA key would be lost on exit.
+test-memory-keystore = []
 # Background tunnel / daemon (iOS PacketTunnel / Android :vpn / Windows & Linux daemon).
 # MUST NOT pull aether-ir, aether-storage, rusqlite or any YAML crate.
 # Enforced by scripts/check_feature_isolation.sh (part of every gate).
@@ -50,7 +60,19 @@ tokio-rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+x509-parser = { workspace = true, optional = true }
+p12-keystore = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+zeroize.workspace = true
+
+# CA private key in the shared Keychain access group (ADR-0022, Q37): the
+# control plane writes it, the tunnel reads it.
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+security-framework.workspace = true
 
 [dev-dependencies]
+aether-facade = { path = ".", default-features = false, features = ["test-memory-keystore"] }
 aether-rules = { workspace = true, features = ["compiler", "mmap-reader"] }
 aether-ipc = { workspace = true, features = ["client", "server"] }

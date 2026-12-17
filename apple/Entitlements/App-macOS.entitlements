@@ -16,5 +16,9 @@
 	<array>
 		<string>group.com.X7C6U5RBVY.bombx.shared</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.X7C6U5RBVY.bombx.shared</string>
+	</array>
 </dict>
 </plist>

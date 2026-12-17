@@ -67,6 +67,15 @@ blake3 = "1.6"
 # Linear-time regex for COMPLEX rule leaves (ADR-0012, Q12)
 regex-lite = "0.1"
 
+# MITM CA (ADR-0022, M4.15 T3): certificates, PKCS#12 import, Apple Keychain
+rcgen = { version = "0.14", default-features = false, features = ["ring", "x509-parser", "zeroize"] }
+x509-parser = "0.18"
+p12-keystore = "0.2"
+security-framework = { version = "3.7", default-features = false, features = ["OSX_10_15"] }
+base64 = "0.22"
+time = "0.3"
+zeroize = "1"
+
 # Error & Observability
 thiserror = "2.0"
 tracing = "0.1"

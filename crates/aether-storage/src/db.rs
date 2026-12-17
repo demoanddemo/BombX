@@ -349,6 +349,13 @@ impl Storage {
         Ok(())
     }
 
+    /// Removes a key-value setting (no-op when absent).
+    pub fn delete_setting(&self, key: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     /// Inserts a user override rule into the independent `user_override_rules` table.
     pub fn insert_user_override_rule(&self, rule: &UserOverrideRule) -> Result<(), StorageError> {
         self.conn.execute(

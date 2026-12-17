@@ -34,6 +34,9 @@ mod guard;
 #[cfg(feature = "control-plane")]
 mod logs;
 #[cfg(feature = "control-plane")]
+mod mitm_ca;
+mod mitm_keystore;
+#[cfg(feature = "control-plane")]
 mod module_audit;
 #[cfg(feature = "control-plane")]
 mod network_policy;
@@ -71,6 +74,9 @@ pub enum ErrorCode {
     MemoryLimitExceeded,
     SyncCryptoFailed,
     InternalError,
+    /// The feature cannot work on this platform (e.g. the MITM CA needs the
+    /// Apple Keychain, M4.15 T3). UI hides or disables the feature.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Error, Serialize, Deserialize)]
@@ -313,6 +319,43 @@ pub struct RewriteTestResult {
     pub rule_id: Option<String>,
     pub action: String,
     pub output: String,
+}
+
+/// Where the MITM CA came from (ADR-0022).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MitmCaSource {
+    Generated,
+    /// From a `.p12` (pasted, or `ca-p12` in an imported configuration).
+    Imported,
+}
+
+/// The MITM CA certificate as the UI shows it. Never carries the private key,
+/// which lives only in the Keychain (ADR-0022 §3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MitmCaInfo {
+    pub common_name: String,
+    /// SHA-256 of the certificate, `AB:CD:…` like iOS Settings shows it.
+    pub fingerprint_sha256: String,
+    pub not_before_ms: u64,
+    pub not_after_ms: u64,
+    pub source: MitmCaSource,
+    /// e.g. `ECDSA P-256`, `RSA 2048`.
+    pub key_algorithm: String,
+    /// The Keychain holds the private key for this certificate; without it
+    /// the tunnel cannot decrypt (generate or import again).
+    pub private_key_available: bool,
+    /// Public certificate (DER).
+    pub certificate_der: Vec<u8>,
+}
+
+/// Certificate signed by the MITM CA for the trust check: the App evaluates
+/// `leaf_der` (+ `ca_der`) with `SecTrustEvaluateWithError` and an SSL policy
+/// for `hostname`; success means the user turned on full trust for the CA.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MitmTrustTest {
+    pub hostname: String,
+    pub leaf_der: Vec<u8>,
+    pub ca_der: Vec<u8>,
 }
 
 /// Shadowrocket/Surge-compatible configuration module (`#!name=`, `#!desc=`).
@@ -1218,6 +1261,8 @@ pub struct ControlPlaneFacade {
     shared_dir: String,
     ipc_endpoint: String,
     state: std::sync::Arc<std::sync::Mutex<control_plane_impl::ControlPlaneState>>,
+    /// MITM CA private key store (Keychain on Apple, ADR-0022 §3).
+    mitm_keys: std::sync::Arc<dyn mitm_keystore::CaKeyStore>,
 }
 
 #[cfg(feature = "control-plane")]
@@ -2939,6 +2984,126 @@ mod control_plane_impl {
                 first_node_profile.or_else(|| state.profiles.keys().next().cloned());
         }
         Ok(())
+    }
+
+    // -- MITM CA (M4.15 T3) --------------------------------------------------
+
+    /// SQLite keys for the CA certificate (public) and its source. Not config
+    /// settings: they never travel with snapshots (guard::is_config_setting).
+    const MITM_CA_CERT_KEY: &str = "mitm_ca.certificate";
+    const MITM_CA_SOURCE_KEY: &str = "mitm_ca.source";
+
+    fn mitm_store(state: &ControlPlaneState) -> Result<&Storage, AetherError> {
+        state.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage not initialized", true)
+        })
+    }
+
+    /// Stored certificate (DER) and source, if any.
+    pub fn stored_mitm_ca_cert(
+        state: &ControlPlaneState,
+    ) -> Result<Option<(Vec<u8>, crate::MitmCaSource)>, AetherError> {
+        use base64::Engine as _;
+        let store = mitm_store(state)?;
+        let Some(b64) = store
+            .get_setting(MITM_CA_CERT_KEY)
+            .map_err(map_storage_err)?
+        else {
+            return Ok(None);
+        };
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|_| {
+                AetherError::new(ErrorCode::StorageError, "stored MITM CA is corrupt", false)
+            })?;
+        let source = match store
+            .get_setting(MITM_CA_SOURCE_KEY)
+            .map_err(map_storage_err)?
+            .as_deref()
+        {
+            Some("imported") => crate::MitmCaSource::Imported,
+            _ => crate::MitmCaSource::Generated,
+        };
+        Ok(Some((der, source)))
+    }
+
+    /// Key first (Keychain), then the certificate (SQLite); if SQLite fails
+    /// the Keychain item is removed again so the two never disagree.
+    pub fn save_mitm_ca(
+        state: &ControlPlaneState,
+        keys: &dyn crate::mitm_keystore::CaKeyStore,
+        material: &crate::mitm_keystore::CaMaterial,
+        source: crate::MitmCaSource,
+    ) -> Result<crate::MitmCaInfo, AetherError> {
+        use base64::Engine as _;
+        let store = mitm_store(state)?;
+        keys.store(material)?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&material.cert_der);
+        let src = match source {
+            crate::MitmCaSource::Generated => "generated",
+            crate::MitmCaSource::Imported => "imported",
+        };
+        let written = store
+            .set_setting(MITM_CA_CERT_KEY, &b64)
+            .and_then(|()| store.set_setting(MITM_CA_SOURCE_KEY, src));
+        if let Err(e) = written {
+            let _ = keys.delete();
+            return Err(map_storage_err(e));
+        }
+        crate::mitm_ca::info(&material.cert_der, source, true)
+    }
+
+    pub fn mitm_ca_info(
+        state: &ControlPlaneState,
+        keys: &dyn crate::mitm_keystore::CaKeyStore,
+    ) -> Result<Option<crate::MitmCaInfo>, AetherError> {
+        let Some((cert, source)) = stored_mitm_ca_cert(state)? else {
+            return Ok(None);
+        };
+        // A Keychain that cannot be read right now (locked since boot, or no
+        // Keychain on this platform) shows as "key not available".
+        let key_ok = matches!(
+            keys.load(),
+            Ok(Some(m)) if crate::mitm_ca::material_matches(&m, &cert)
+        );
+        crate::mitm_ca::info(&cert, source, key_ok).map(Some)
+    }
+
+    /// The stored CA with its key; errors when either half is missing or
+    /// they do not belong together.
+    pub fn load_mitm_ca(
+        state: &ControlPlaneState,
+        keys: &dyn crate::mitm_keystore::CaKeyStore,
+    ) -> Result<crate::mitm_keystore::CaMaterial, AetherError> {
+        let (cert, _) = stored_mitm_ca_cert(state)?
+            .ok_or_else(|| AetherError::new(ErrorCode::InvalidArgument, "no MITM CA yet", false))?;
+        let material = keys.load()?.ok_or_else(|| {
+            AetherError::new(
+                ErrorCode::InvalidArgument,
+                "the MITM CA private key is missing from the Keychain; generate or import the CA again",
+                false,
+            )
+        })?;
+        if !crate::mitm_ca::material_matches(&material, &cert) {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "the Keychain holds a different MITM CA; generate or import the CA again",
+                false,
+            ));
+        }
+        Ok(material)
+    }
+
+    pub fn delete_mitm_ca(
+        state: &ControlPlaneState,
+        keys: &dyn crate::mitm_keystore::CaKeyStore,
+    ) -> Result<(), AetherError> {
+        let store = mitm_store(state)?;
+        keys.delete()?;
+        store
+            .delete_setting(MITM_CA_CERT_KEY)
+            .and_then(|()| store.delete_setting(MITM_CA_SOURCE_KEY))
+            .map_err(map_storage_err)
     }
 
     pub fn map_storage_err(e: StorageError) -> AetherError {
@@ -7196,6 +7361,7 @@ impl ControlPlaneFacade {
             shared_dir,
             ipc_endpoint,
             state: std::sync::Arc::new(std::sync::Mutex::new(state)),
+            mitm_keys: mitm_keystore::platform_store(),
         })
     }
 
@@ -8042,6 +8208,72 @@ impl ControlPlaneFacade {
             action,
             replacement,
         )
+    }
+
+    // -----------------------------------------------------------------------
+    // MITM CA (M4.15 T3, ADR-0022 §3)
+    // -----------------------------------------------------------------------
+
+    /// Generates a new MITM CA (ECDSA P-256, 10 years). The private key goes
+    /// only to the Keychain; the certificate is also kept in SQLite. Replaces
+    /// any existing CA, so certificates the old one signed stop being trusted
+    /// (the UI says so). `Unsupported` off Apple platforms.
+    pub fn generate_mitm_ca(&self) -> Result<MitmCaInfo, AetherError> {
+        let material = mitm_ca::generate()?;
+        let guard = self.lock_state()?;
+        control_plane_impl::save_mitm_ca(
+            &guard,
+            self.mitm_keys.as_ref(),
+            &material,
+            MitmCaSource::Generated,
+        )
+    }
+
+    /// Imports a CA from a PKCS#12 file (`ca-p12` + `ca-passphrase` of a
+    /// Surge / Quantumult X configuration, or a pasted `.p12`). The UI asks
+    /// for a separate confirmation first: this key can decrypt traffic.
+    /// The file must hold a CA certificate and its private key.
+    pub fn import_mitm_ca_p12(
+        &self,
+        p12: Vec<u8>,
+        passphrase: String,
+    ) -> Result<MitmCaInfo, AetherError> {
+        let material = mitm_ca::import_p12(&p12, &passphrase)?;
+        let guard = self.lock_state()?;
+        control_plane_impl::save_mitm_ca(
+            &guard,
+            self.mitm_keys.as_ref(),
+            &material,
+            MitmCaSource::Imported,
+        )
+    }
+
+    /// The current MITM CA, or `None` when there is none.
+    pub fn mitm_ca_info(&self) -> Result<Option<MitmCaInfo>, AetherError> {
+        let guard = self.lock_state()?;
+        control_plane_impl::mitm_ca_info(&guard, self.mitm_keys.as_ref())
+    }
+
+    /// `.mobileconfig` that installs the CA certificate (public part only).
+    pub fn mitm_ca_profile(&self) -> Result<Vec<u8>, AetherError> {
+        let guard = self.lock_state()?;
+        let (cert, _) = control_plane_impl::stored_mitm_ca_cert(&guard)?
+            .ok_or_else(|| AetherError::new(ErrorCode::InvalidArgument, "no MITM CA yet", false))?;
+        mitm_ca::mobileconfig(&cert)
+    }
+
+    /// A fresh certificate signed by the CA for the trust check (see
+    /// [`MitmTrustTest`]). Needs the private key from the Keychain.
+    pub fn mitm_trust_test_certificate(&self) -> Result<MitmTrustTest, AetherError> {
+        let guard = self.lock_state()?;
+        let material = control_plane_impl::load_mitm_ca(&guard, self.mitm_keys.as_ref())?;
+        mitm_ca::trust_test(&material)
+    }
+
+    /// Removes the CA: the Keychain item and the certificate in SQLite.
+    pub fn delete_mitm_ca(&self) -> Result<(), AetherError> {
+        let guard = self.lock_state()?;
+        control_plane_impl::delete_mitm_ca(&guard, self.mitm_keys.as_ref())
     }
 
     /// Deletes a URL / Header rewrite rule by ID.
