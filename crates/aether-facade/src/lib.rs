@@ -9424,6 +9424,7 @@ impl DataPlaneFacade {
             *last = Some(interface_name.clone());
             changed
         });
+        aether_engine::netpolicy::NetworkPolicyState::global().set_cellular(is_cellular);
         let rt = aether_engine::smart::runtime::SmartRuntime::global();
         let low_data = interface_name.ends_with("|1") || interface_name.ends_with("|true");
         rt.with_core(|c| c.set_low_data(low_data));
@@ -9437,6 +9438,13 @@ impl DataPlaneFacade {
             rt.network_changed(kind);
         }
         Ok(())
+    }
+
+    /// The current Wi-Fi name (`NEHotspotNetwork.fetchCurrent`), `None` when
+    /// not on Wi-Fi or the name is unavailable. Per-network rules
+    /// (ADR-0019) are re-evaluated for new connections; existing ones stay.
+    pub fn notify_wifi(&self, ssid: Option<String>) {
+        aether_engine::netpolicy::NetworkPolicyState::global().set_wifi(ssid);
     }
 
     pub fn notify_power_state(&self, _is_screen_on: bool, is_low_power_mode: bool) {

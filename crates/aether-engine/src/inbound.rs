@@ -408,6 +408,23 @@ fn pick_outbound(
         TargetAddr::Domain(h, p) => (Some(h.as_str()), None, *p),
         TargetAddr::Ip(sa) => (None, Some(sa.ip()), sa.port()),
     };
+    // Per-network override (ADR-0019): new connections only.
+    if let Some(ov) = crate::netpolicy::NetworkPolicyState::global().apply(&loaded, selections)
+        && let Some(mode) = ov.mode
+    {
+        return match mode {
+            crate::netpolicy::ModeOverride::Direct => Some(Arc::new(DirectOutbound)),
+            crate::netpolicy::ModeOverride::Global(idx) => outbound_for_hit(
+                &loaded,
+                selections,
+                MatchHit {
+                    priority: aether_rules::format::NO_PRIORITY,
+                    action_id: 0,
+                    action: Action::ProxyGroup(idx),
+                },
+            ),
+        };
+    }
     let mut meta = ConnMeta::new(port, Network::Tcp);
     meta.user_agent = user_agent.map(str::to_string);
     match loaded.matcher.decide_input(&meta.input(host, ip)) {

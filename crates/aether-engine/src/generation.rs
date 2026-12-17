@@ -94,10 +94,17 @@ pub fn load_generation_from_dir(
     })
 }
 
+/// `(generation, network epoch)` and the selections computed for it.
+type Overlay = (Option<(u64, u64)>, HashMap<String, String>);
+
 /// In-memory manual selection map restored from `shared/state/selection.bin` (SPEC §5.8).
 #[derive(Debug, Default)]
 pub struct SelectionStore {
     selections: RwLock<HashMap<String, String>>,
+    /// Selections forced by the current network policy (ADR-0019), consulted
+    /// before the manual ones; tagged with the `(generation, network epoch)`
+    /// they were computed for.
+    overlay: RwLock<Overlay>,
 }
 
 impl SelectionStore {
@@ -139,12 +146,31 @@ impl SelectionStore {
         }
     }
 
-    /// Returns the manually selected node ID for `group_id`, if any.
+    /// Returns the selected member for `group_id`: the network policy's
+    /// choice first, then the manual one.
     #[must_use]
     pub fn selected(&self, group_id: &str) -> Option<String> {
+        if let Ok(o) = self.overlay.read()
+            && let Some(id) = o.1.get(group_id)
+        {
+            return Some(id.clone());
+        }
         self.selections
             .read()
             .ok()
             .and_then(|g| g.get(group_id).cloned())
+    }
+
+    /// Replaces the network-policy overlay (M4.14, ADR-0019).
+    pub fn set_overlay(&self, key: (u64, u64), overlay: HashMap<String, String>) {
+        if let Ok(mut o) = self.overlay.write() {
+            *o = (Some(key), overlay);
+        }
+    }
+
+    /// The `(generation, network epoch)` the overlay was computed for.
+    #[must_use]
+    pub fn overlay_key(&self) -> Option<(u64, u64)> {
+        self.overlay.read().ok().and_then(|o| o.0)
     }
 }

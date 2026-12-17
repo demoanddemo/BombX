@@ -10,6 +10,7 @@ pub mod error;
 pub mod generation;
 pub mod hysteria2;
 pub mod inbound;
+pub mod netpolicy;
 pub mod outbound;
 pub mod proxy_basic;
 pub mod rewrite;

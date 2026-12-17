@@ -314,6 +314,45 @@ fn decide_route(
         );
     }
 
+    // Per-network override (ADR-0019): new connections only.
+    if let Some(ov) = crate::netpolicy::NetworkPolicyState::global().apply(&loaded, selections)
+        && let Some(mode) = &ov.mode
+    {
+        let routed = match mode {
+            crate::netpolicy::ModeOverride::Direct => RoutedOutbound {
+                outbound: Arc::new(DirectOutbound),
+                chain: vec!["DIRECT".to_string()],
+                fallback: None,
+            },
+            crate::netpolicy::ModeOverride::Global(idx) => {
+                let reg = resolve_registry(&loaded, registry_cache);
+                let (outbound, chain) = pick_group_outbound(&loaded, selections, &reg, *idx);
+                let fallback = if outbound.is_smart_group() {
+                    None
+                } else {
+                    pick_fallback_outbound(&loaded, &reg, &chain)
+                };
+                RoutedOutbound {
+                    outbound,
+                    chain,
+                    fallback,
+                }
+            }
+        };
+        let mut chain = vec![ov.label()];
+        chain.extend(routed.chain);
+        return (
+            loaded.generation,
+            RouteDecision::Outbound {
+                outbound: routed.outbound,
+                fallback: routed.fallback,
+                chain,
+                rule_priority: None,
+            },
+            IpcRouteKind::Rules,
+        );
+    }
+
     let ip_for_match = if is_fake_ip(dst_ip) {
         None
     } else {
