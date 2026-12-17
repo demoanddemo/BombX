@@ -628,6 +628,52 @@ pub trait TelemetrySink: Send + Sync {
     fn on_disconnected(&self, reason: String);
 }
 
+/// Statistics of one node in a smart group (M4.12, spec `node_stats`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartNodeStats {
+    pub node_id: String,
+    pub node_name: String,
+    /// `healthy` / `suspect` / `dead` / `probing`.
+    pub health: String,
+    /// Expected cost in ms (`None` = not selectable).
+    pub cost_ms: Option<u32>,
+    pub connect_ms: Option<u32>,
+    pub ttfb_ms: Option<u32>,
+    /// Laplace-smoothed success rate, 0.0–1.0.
+    pub success_rate: f64,
+    pub samples: u32,
+    /// Unix ms of the last sample (0 = never).
+    pub last_sample_ms: u64,
+}
+
+/// The node a smart group uses for a site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartSiteChoice {
+    /// eTLD+1, service group (`@youtube`) or `*`.
+    pub site: String,
+    pub node_id: String,
+    pub node_name: String,
+}
+
+/// State of one smart group (M4.12, spec `smart_status`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartGroupStatus {
+    pub group_id: String,
+    pub group_name: String,
+    pub choices: Vec<SmartSiteChoice>,
+    pub nodes: Vec<SmartNodeStats>,
+}
+
+/// Result of a manual probe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartProbeResult {
+    pub node_id: String,
+    /// TCP handshake to the proxy server (`None` = unreachable).
+    pub handshake_ms: Option<u32>,
+    /// Test URL through the proxy (`None` = failed).
+    pub full_ms: Option<u32>,
+}
+
 /// A site pinned to a node inside a smart group (M4.12, spec S5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmartSitePin {
@@ -838,6 +884,8 @@ pub struct ControlPlaneFacade {
 #[cfg(feature = "control-plane")]
 mod control_plane_impl {
     use std::collections::HashMap;
+
+    use crate::{SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSiteChoice};
     use std::fs::File;
     use std::io::Write;
     use std::path::Path;
@@ -4894,6 +4942,137 @@ mod control_plane_impl {
             .collect())
     }
 
+    fn group_display_name(state: &ControlPlaneState, id: &str) -> String {
+        state
+            .active_profile_id
+            .as_deref()
+            .and_then(|p| state.profiles.get(p))
+            .and_then(|p| p.groups.iter().find(|g| g.id == id))
+            .map_or_else(|| id.to_string(), |g| g.name.clone())
+    }
+
+    fn opt_ms(v: u32) -> Option<u32> {
+        (v != u32::MAX).then_some(v)
+    }
+
+    fn map_node_stats(
+        state: &ControlPlaneState,
+        n: aether_ipc::IpcSmartNodeStats,
+    ) -> SmartNodeStats {
+        SmartNodeStats {
+            node_name: node_display_name(state, &n.node_id),
+            node_id: n.node_id,
+            health: n.health,
+            cost_ms: opt_ms(n.cost),
+            connect_ms: opt_ms(n.connect_ms),
+            ttfb_ms: opt_ms(n.ttfb_ms),
+            success_rate: f64::from(n.success_permille) / 1000.0,
+            samples: n.samples,
+            last_sample_ms: n.last_sample_ms,
+        }
+    }
+
+    fn unexpected(what: &str) -> AetherError {
+        AetherError::new(
+            ErrorCode::IpcProtocolMismatch,
+            format!("unexpected response to {what}"),
+            false,
+        )
+    }
+
+    fn ipc_err_for_smart(e: AetherError) -> AetherError {
+        if e.code == ErrorCode::IpcDisconnected {
+            AetherError::new(
+                ErrorCode::IpcDisconnected,
+                "the tunnel is not running, so there are no smart routing statistics yet",
+                true,
+            )
+        } else {
+            e
+        }
+    }
+
+    pub fn smart_status(
+        state: &ControlPlaneState,
+        ipc_endpoint: &str,
+        group_id: Option<String>,
+    ) -> Result<Vec<SmartGroupStatus>, AetherError> {
+        let resp = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::GetSmartStatus { group_id },
+        )
+        .map_err(ipc_err_for_smart)?;
+        let aether_ipc::IpcResponse::SmartStatus { groups } = resp else {
+            return Err(unexpected("GetSmartStatus"));
+        };
+        Ok(groups
+            .into_iter()
+            .map(|g| SmartGroupStatus {
+                group_name: group_display_name(state, &g.group_id),
+                group_id: g.group_id,
+                choices: g
+                    .choices
+                    .into_iter()
+                    .map(|c| SmartSiteChoice {
+                        node_name: node_display_name(state, &c.node_id),
+                        site: c.site_key,
+                        node_id: c.node_id,
+                    })
+                    .collect(),
+                nodes: g
+                    .nodes
+                    .into_iter()
+                    .map(|n| map_node_stats(state, n))
+                    .collect(),
+            })
+            .collect())
+    }
+
+    pub fn smart_node_stats(
+        state: &ControlPlaneState,
+        ipc_endpoint: &str,
+        node_id: String,
+        site: Option<String>,
+    ) -> Result<Option<SmartNodeStats>, AetherError> {
+        let site = site
+            .map(|s| crate::smart_config::normalize_site(&s))
+            .filter(|s| !s.is_empty());
+        let resp = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::GetNodeStats { node_id, site },
+        )
+        .map_err(ipc_err_for_smart)?;
+        let aether_ipc::IpcResponse::NodeStats { stats } = resp else {
+            return Err(unexpected("GetNodeStats"));
+        };
+        Ok(stats.map(|n| map_node_stats(state, n)))
+    }
+
+    pub fn probe_smart_node(
+        ipc_endpoint: &str,
+        node_id: String,
+        test_url: Option<String>,
+    ) -> Result<SmartProbeResult, AetherError> {
+        let resp = send_ipc_oneshot(
+            ipc_endpoint,
+            aether_ipc::IpcRequest::ProbeNode { node_id, test_url },
+        )
+        .map_err(ipc_err_for_smart)?;
+        let aether_ipc::IpcResponse::ProbeResult {
+            node_id,
+            handshake_ms,
+            full_ms,
+        } = resp
+        else {
+            return Err(unexpected("ProbeNode"));
+        };
+        Ok(SmartProbeResult {
+            node_id,
+            handshake_ms,
+            full_ms,
+        })
+    }
+
     fn valid_fake_ip_range(cidr: &str) -> bool {
         let Some((addr, prefix)) = cidr.split_once('/') else {
             return false;
@@ -6530,6 +6709,48 @@ impl ControlPlaneFacade {
         control_plane_impl::set_fake_ip_range(&guard, &cidr)
     }
 
+    /// Live state of the smart groups from the tunnel (M4.12, spec
+    /// `smart_status`): the node chosen per site and each node's health and
+    /// statistics. `None` = every smart group.
+    pub fn smart_status(
+        &self,
+        group_id: Option<String>,
+    ) -> Result<Vec<SmartGroupStatus>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::smart_status(&guard, &self.ipc_endpoint, group_id)
+    }
+
+    /// Statistics of one node, for `site` or node-wide (spec `node_stats`).
+    pub fn smart_node_stats(
+        &self,
+        node_id: String,
+        site: Option<String>,
+    ) -> Result<Option<SmartNodeStats>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        control_plane_impl::smart_node_stats(&guard, &self.ipc_endpoint, node_id, site)
+    }
+
+    /// Probes one node now through the tunnel (handshake and test URL).
+    pub fn probe_smart_node(
+        &self,
+        node_id: String,
+        test_url: Option<String>,
+    ) -> Result<SmartProbeResult, AetherError> {
+        control_plane_impl::probe_smart_node(&self.ipc_endpoint, node_id, test_url)
+    }
+
     /// Upgrades an imported `url-test` / `fallback` group to a smart group
     /// (M4.12, spec S9). Takes effect at the next compile; survives
     /// subscription updates. Returns the group name.
@@ -7657,6 +7878,17 @@ mod data_plane_impl {
                         Ok(IpcResponse::RecentConnections {
                             traces: aether_engine::DecisionLog::global().recent(limit),
                         })
+                    }
+                    req @ (IpcRequest::GetSmartStatus { .. }
+                    | IpcRequest::GetNodeStats { .. }
+                    | IpcRequest::ProbeNode { .. }) => {
+                        aether_engine::smart::runtime::SmartRuntime::global()
+                            .handle_ipc(&req)
+                            .await
+                            .ok_or((
+                                IpcErrorCode::Internal,
+                                "smart request not handled".to_string(),
+                            ))
                     }
                     IpcRequest::GetHealthSnapshot => {
                         let Some(loaded) = self.generations.current() else {

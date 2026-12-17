@@ -43,6 +43,20 @@ pub enum IpcRequest {
     GetRecentConnections {
         limit: u16,
     },
+    /// v1.4 (ADR-0017): smart group state; `None` = every smart group.
+    GetSmartStatus {
+        group_id: Option<String>,
+    },
+    /// v1.4: statistics of one node for `site` (`None` = node-wide).
+    GetNodeStats {
+        node_id: String,
+        site: Option<String>,
+    },
+    /// v1.4: probe one node now (manual test; not limited by the scheduler).
+    ProbeNode {
+        node_id: String,
+        test_url: Option<String>,
+    },
 }
 
 /// Frame sent from the data plane to the control plane.
@@ -83,6 +97,51 @@ pub enum IpcResponse {
     RecentConnections {
         traces: Vec<IpcConnectionTrace>,
     },
+    /// v1.4.
+    SmartStatus {
+        groups: Vec<IpcSmartGroupStatus>,
+    },
+    /// v1.4; `None` when the node is unknown to the data plane.
+    NodeStats {
+        stats: Option<IpcSmartNodeStats>,
+    },
+    /// v1.4; `None` latencies = that measurement failed.
+    ProbeResult {
+        node_id: String,
+        handshake_ms: Option<u32>,
+        full_ms: Option<u32>,
+    },
+}
+
+/// v1.4: one smart group (spec `smart_status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcSmartGroupStatus {
+    pub group_id: String,
+    /// Remembered `(site key, node)` choices, at most `SMART_STATUS_CHOICES_MAX`.
+    pub choices: Vec<IpcSmartChoice>,
+    pub nodes: Vec<IpcSmartNodeStats>,
+}
+
+/// v1.4: the node a smart group currently uses for a site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcSmartChoice {
+    pub site_key: String,
+    pub node_id: String,
+}
+
+/// v1.4: statistics summary of one node (spec `node_stats`). Latencies and
+/// cost are whole ms, `u32::MAX` = unknown / not selectable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcSmartNodeStats {
+    pub node_id: String,
+    pub health: String,
+    pub cost: u32,
+    pub connect_ms: u32,
+    pub ttfb_ms: u32,
+    pub success_permille: u16,
+    pub samples: u32,
+    /// Unix ms of the last sample (0 = never).
+    pub last_sample_ms: u64,
 }
 
 /// Aggregated, droppable telemetry pushed from the data plane (IPC_PROTOCOL §4).

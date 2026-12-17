@@ -852,6 +852,65 @@ mod tests {
         assert_eq!(st.samples, 1, "first byte counted as one success");
     }
 
+    #[tokio::test]
+    async fn ipc_status_and_node_stats_reflect_the_core() {
+        let _g = SERIAL.lock().await;
+        install("g-ipc", &[("ipc-a", Mode::Serve), ("ipc-b", Mode::Serve)]);
+        let ob = SmartGroupOutbound::new("g-ipc".into(), vec![]);
+        let mut s = ob.dial_tcp(&target("www.ipc.example"), None).await.unwrap();
+        s.write_all(b"x").await.unwrap();
+        let mut buf = [0u8; 8];
+        let _ = s.read(&mut buf).await.unwrap();
+        let chosen = ob.trace().unwrap().chosen.unwrap();
+
+        let rt = SmartRuntime::global();
+        let resp = rt
+            .handle_ipc(&aether_ipc::IpcRequest::GetSmartStatus {
+                group_id: Some("g-ipc".into()),
+            })
+            .await
+            .unwrap();
+        let aether_ipc::IpcResponse::SmartStatus { groups } = resp else {
+            panic!("{resp:?}")
+        };
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].nodes.len(), 2);
+        assert!(
+            groups[0]
+                .choices
+                .iter()
+                .any(|c| c.site_key == "ipc.example" && c.node_id == chosen)
+        );
+
+        let resp = rt
+            .handle_ipc(&aether_ipc::IpcRequest::GetNodeStats {
+                node_id: chosen.clone(),
+                site: Some("ipc.example".into()),
+            })
+            .await
+            .unwrap();
+        let aether_ipc::IpcResponse::NodeStats { stats: Some(st) } = resp else {
+            panic!("{resp:?}")
+        };
+        assert_eq!(st.samples, 1);
+        assert_ne!(st.connect_ms, u32::MAX);
+        let unknown = rt
+            .handle_ipc(&aether_ipc::IpcRequest::GetNodeStats {
+                node_id: "nope".into(),
+                site: None,
+            })
+            .await;
+        assert_eq!(
+            unknown,
+            Some(aether_ipc::IpcResponse::NodeStats { stats: None })
+        );
+        assert!(
+            rt.handle_ipc(&aether_ipc::IpcRequest::Ping { seq: 1 })
+                .await
+                .is_none()
+        );
+    }
+
     #[test]
     fn trace_converts_to_wire_form() {
         let t = SmartTrace {

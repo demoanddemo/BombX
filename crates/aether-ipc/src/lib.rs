@@ -22,7 +22,8 @@ pub use codec::{
 pub use protocol::{
     ClientFrame, IpcConnectionSummary, IpcConnectionTrace, IpcErrorCode, IpcEvent, IpcFailPhase,
     IpcHostSource, IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, IpcSmartCandidate,
-    IpcSmartReason, IpcSmartRetry, IpcSmartTrace, NodeHealthSnapshot, PressureLevel, ServerFrame,
+    IpcSmartChoice, IpcSmartGroupStatus, IpcSmartNodeStats, IpcSmartReason, IpcSmartRetry,
+    IpcSmartTrace, NodeHealthSnapshot, PressureLevel, ServerFrame,
 };
 
 /// Wire protocol version carried in byte 4 of every frame.
@@ -38,6 +39,10 @@ pub const MAX_FRAME_LEN: u32 = 256 * 1024;
 /// Server -> client telemetry queue depth; when full, the oldest telemetry
 /// frame is dropped. Never blocks the forwarding path.
 pub const TELEMETRY_QUEUE_FRAMES: usize = 16;
+
+/// Most site choices per group in a `SmartStatus` response (keeps frames
+/// well under `MAX_FRAME_LEN`).
+pub const SMART_STATUS_CHOICES_MAX: usize = 200;
 
 /// Upper bound for `SubscribeTelemetry.snapshot_limit`.
 pub const SNAPSHOT_LIMIT_MAX: u16 = 500;

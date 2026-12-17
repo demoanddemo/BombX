@@ -270,6 +270,65 @@ impl SmartRuntime {
         self.maybe_flush(false);
     }
 
+    // --- Control-plane requests (IPC v1.4) ---
+
+    /// Answers the smart-routing IPC requests; `None` for any other request.
+    pub async fn handle_ipc(
+        &'static self,
+        req: &aether_ipc::IpcRequest,
+    ) -> Option<aether_ipc::IpcResponse> {
+        use aether_ipc::{IpcRequest, IpcResponse, IpcSmartChoice, IpcSmartGroupStatus};
+        match req {
+            IpcRequest::GetSmartStatus { group_id } => {
+                let now = self.now_ms();
+                let groups = self
+                    .with_core(|c| {
+                        c.group_ids()
+                            .into_iter()
+                            .filter(|g| group_id.as_ref().is_none_or(|want| want == g))
+                            .filter_map(|g| c.group_status(&g, now))
+                            .map(|st| IpcSmartGroupStatus {
+                                group_id: st.group,
+                                choices: st
+                                    .choices
+                                    .into_iter()
+                                    .take(aether_ipc::SMART_STATUS_CHOICES_MAX)
+                                    .map(|(site_key, node_id)| IpcSmartChoice { site_key, node_id })
+                                    .collect(),
+                                nodes: st.nodes.iter().map(node_stats_to_ipc).collect(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(IpcResponse::SmartStatus { groups })
+            }
+            IpcRequest::GetNodeStats { node_id, site } => {
+                let now = self.now_ms();
+                let known = self.outbound(node_id).is_some();
+                let stats = known
+                    .then(|| {
+                        self.with_core(|c| {
+                            node_stats_to_ipc(&c.node_summary(node_id, site.as_deref(), now))
+                        })
+                    })
+                    .flatten();
+                Some(IpcResponse::NodeStats { stats })
+            }
+            IpcRequest::ProbeNode { node_id, test_url } => {
+                let r = self
+                    .probe_node(node_id, test_url.as_deref())
+                    .await
+                    .unwrap_or_default();
+                Some(IpcResponse::ProbeResult {
+                    node_id: node_id.clone(),
+                    handshake_ms: r.handshake_ms,
+                    full_ms: r.full_ms,
+                })
+            }
+            _ => None,
+        }
+    }
+
     // --- Platform events (S7) ---
 
     pub fn network_changed(&'static self, net: NetKind) {
@@ -298,6 +357,31 @@ impl SmartRuntime {
 
     pub fn set_power(&self, low_power: bool, low_data: bool) {
         self.with_core(|c| c.set_power(low_power, low_data));
+    }
+}
+
+/// Wire form of a node summary.
+#[must_use]
+pub fn node_stats_to_ipc(n: &super::core::NodeSummary) -> aether_ipc::IpcSmartNodeStats {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ms = |v: f64| {
+        if v.is_finite() {
+            v.clamp(0.0, f64::from(u32::MAX - 1)).round() as u32
+        } else {
+            u32::MAX
+        }
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let permille = (n.success_rate.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    aether_ipc::IpcSmartNodeStats {
+        node_id: n.node.clone(),
+        health: n.health.as_str().to_string(),
+        cost: ms(n.cost),
+        connect_ms: n.connect_ms.map_or(u32::MAX, ms),
+        ttfb_ms: n.ttfb_ms.map_or(u32::MAX, ms),
+        success_permille: permille,
+        samples: n.samples,
+        last_sample_ms: n.last_sample_ms,
     }
 }
 

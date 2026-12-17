@@ -1100,6 +1100,86 @@ impl From<aether_facade::ConnectionSummary> for ConnectionSummary {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct SmartNodeStats {
+    pub node_id: String,
+    pub node_name: String,
+    pub health: String,
+    pub cost_ms: Option<u32>,
+    pub connect_ms: Option<u32>,
+    pub ttfb_ms: Option<u32>,
+    pub success_rate: f64,
+    pub samples: u32,
+    pub last_sample_ms: u64,
+}
+
+impl From<aether_facade::SmartNodeStats> for SmartNodeStats {
+    fn from(v: aether_facade::SmartNodeStats) -> Self {
+        Self {
+            node_id: v.node_id,
+            node_name: v.node_name,
+            health: v.health,
+            cost_ms: v.cost_ms,
+            connect_ms: v.connect_ms,
+            ttfb_ms: v.ttfb_ms,
+            success_rate: v.success_rate,
+            samples: v.samples,
+            last_sample_ms: v.last_sample_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SmartSiteChoice {
+    pub site: String,
+    pub node_id: String,
+    pub node_name: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SmartGroupStatus {
+    pub group_id: String,
+    pub group_name: String,
+    pub choices: Vec<SmartSiteChoice>,
+    pub nodes: Vec<SmartNodeStats>,
+}
+
+impl From<aether_facade::SmartGroupStatus> for SmartGroupStatus {
+    fn from(v: aether_facade::SmartGroupStatus) -> Self {
+        Self {
+            group_id: v.group_id,
+            group_name: v.group_name,
+            choices: v
+                .choices
+                .into_iter()
+                .map(|c| SmartSiteChoice {
+                    site: c.site,
+                    node_id: c.node_id,
+                    node_name: c.node_name,
+                })
+                .collect(),
+            nodes: v.nodes.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SmartProbeResult {
+    pub node_id: String,
+    pub handshake_ms: Option<u32>,
+    pub full_ms: Option<u32>,
+}
+
+impl From<aether_facade::SmartProbeResult> for SmartProbeResult {
+    fn from(v: aether_facade::SmartProbeResult) -> Self {
+        Self {
+            node_id: v.node_id,
+            handshake_ms: v.handshake_ms,
+            full_ms: v.full_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct SmartSitePin {
     pub group: String,
     pub site: String,
@@ -1719,6 +1799,38 @@ impl ControlPlaneFacade {
 
     pub fn set_fake_ip_range(&self, cidr: String) -> Result<(), AetherError> {
         self.inner.set_fake_ip_range(cidr).map_err(Into::into)
+    }
+
+    pub fn smart_status(
+        &self,
+        group_id: Option<String>,
+    ) -> Result<Vec<SmartGroupStatus>, AetherError> {
+        self.inner
+            .smart_status(group_id)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn smart_node_stats(
+        &self,
+        node_id: String,
+        site: Option<String>,
+    ) -> Result<Option<SmartNodeStats>, AetherError> {
+        self.inner
+            .smart_node_stats(node_id, site)
+            .map(|v| v.map(Into::into))
+            .map_err(Into::into)
+    }
+
+    pub fn probe_smart_node(
+        &self,
+        node_id: String,
+        test_url: Option<String>,
+    ) -> Result<SmartProbeResult, AetherError> {
+        self.inner
+            .probe_smart_node(node_id, test_url)
+            .map(Into::into)
+            .map_err(Into::into)
     }
 
     pub fn upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError> {

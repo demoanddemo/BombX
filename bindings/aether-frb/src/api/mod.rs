@@ -7,9 +7,9 @@ use aether_facade::{
     GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
     ModuleAuditReport, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
     RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
-    SmartSitePin, SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport,
-    SubscriptionView, TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink,
-    TrafficTick, UnlockCheckReport,
+    SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin, SpeedtestResult,
+    SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView, TailscaleStatusView,
+    TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -215,6 +215,29 @@ impl FrbControlPlane {
 
     pub fn get_takeover_mode(&self) -> Result<TakeoverMode, AetherError> {
         self.inner.get_takeover_mode()
+    }
+
+    pub fn smart_status(
+        &self,
+        group_id: Option<String>,
+    ) -> Result<Vec<SmartGroupStatus>, AetherError> {
+        self.inner.smart_status(group_id)
+    }
+
+    pub fn smart_node_stats(
+        &self,
+        node_id: String,
+        site: Option<String>,
+    ) -> Result<Option<SmartNodeStats>, AetherError> {
+        self.inner.smart_node_stats(node_id, site)
+    }
+
+    pub fn probe_smart_node(
+        &self,
+        node_id: String,
+        test_url: Option<String>,
+    ) -> Result<SmartProbeResult, AetherError> {
+        self.inner.probe_smart_node(node_id, test_url)
     }
 
     pub fn upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError> {

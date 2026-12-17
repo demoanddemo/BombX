@@ -59,6 +59,26 @@ fn roundtrip_every_client_and_server_message_variant() {
             id: 10,
             body: IpcRequest::GetRecentConnections { limit: 50 },
         },
+        ClientFrame::Request {
+            id: 11,
+            body: IpcRequest::GetSmartStatus {
+                group_id: Some("Smart".to_string()),
+            },
+        },
+        ClientFrame::Request {
+            id: 12,
+            body: IpcRequest::GetNodeStats {
+                node_id: "node-hk-01".to_string(),
+                site: Some("youtube.com".to_string()),
+            },
+        },
+        ClientFrame::Request {
+            id: 13,
+            body: IpcRequest::ProbeNode {
+                node_id: "node-hk-01".to_string(),
+                test_url: None,
+            },
+        },
     ];
 
     for frame in &client_frames {
@@ -127,8 +147,59 @@ fn roundtrip_every_client_and_server_message_variant() {
                         error: None,
                     }),
                     fallback_used: false,
-                    smart: None,
+                    smart: Some(aether_ipc::IpcSmartTrace {
+                        group_id: "Smart".to_string(),
+                        site_key: "@youtube".to_string(),
+                        reason: aether_ipc::IpcSmartReason::Failover,
+                        candidates: vec![aether_ipc::IpcSmartCandidate {
+                            node_id: "node-hk-01".to_string(),
+                            cost: 120,
+                            latency_ms: 80,
+                            success_permille: 990,
+                            samples: 40,
+                            health: "healthy".to_string(),
+                        }],
+                        chosen_node: Some("node-hk-01".to_string()),
+                        retries: vec![aether_ipc::IpcSmartRetry {
+                            node_id: "node-sg-01".to_string(),
+                            phase: aether_ipc::IpcFailPhase::BeforeFirstByte,
+                        }],
+                    }),
                 }],
+            },
+        },
+        ServerFrame::Response {
+            id: 7,
+            body: IpcResponse::SmartStatus {
+                groups: vec![aether_ipc::IpcSmartGroupStatus {
+                    group_id: "Smart".to_string(),
+                    choices: vec![aether_ipc::IpcSmartChoice {
+                        site_key: "example.org".to_string(),
+                        node_id: "node-hk-01".to_string(),
+                    }],
+                    nodes: vec![aether_ipc::IpcSmartNodeStats {
+                        node_id: "node-hk-01".to_string(),
+                        health: "suspect".to_string(),
+                        cost: u32::MAX,
+                        connect_ms: 40,
+                        ttfb_ms: u32::MAX,
+                        success_permille: 500,
+                        samples: 0,
+                        last_sample_ms: 0,
+                    }],
+                }],
+            },
+        },
+        ServerFrame::Response {
+            id: 8,
+            body: IpcResponse::NodeStats { stats: None },
+        },
+        ServerFrame::Response {
+            id: 9,
+            body: IpcResponse::ProbeResult {
+                node_id: "node-hk-01".to_string(),
+                handshake_ms: Some(20),
+                full_ms: None,
             },
         },
         ServerFrame::Event {

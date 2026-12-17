@@ -206,6 +206,25 @@ struct HomeDashboardView: View {
                     }
 
                     NavigationLink {
+                        SmartGroupsView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("智能选路", systemImage: "point.3.filled.connected.trianglepath.dotted")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if !vm.smartUpgradeCandidates.isEmpty {
+                                Text("\(vm.smartUpgradeCandidates.count) 个组可升级")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.orange.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+
+                    NavigationLink {
                         NetworkLabView(vm: vm)
                     } label: {
                         HStack {

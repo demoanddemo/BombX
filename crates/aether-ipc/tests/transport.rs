@@ -42,6 +42,15 @@ impl IpcHandler for EchoHandler {
                 IpcRequest::GetRecentConnections { .. } => {
                     Ok(IpcResponse::RecentConnections { traces: Vec::new() })
                 }
+                IpcRequest::GetSmartStatus { .. } => {
+                    Ok(IpcResponse::SmartStatus { groups: Vec::new() })
+                }
+                IpcRequest::GetNodeStats { .. } => Ok(IpcResponse::NodeStats { stats: None }),
+                IpcRequest::ProbeNode { node_id, .. } => Ok(IpcResponse::ProbeResult {
+                    node_id,
+                    handshake_ms: None,
+                    full_ms: None,
+                }),
             }
         })
     }

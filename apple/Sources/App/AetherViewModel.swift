@@ -23,6 +23,13 @@ final class AetherViewModel: ObservableObject {
     @Published var routingMode: RoutingMode = .rule
     @Published var subscriptions: [SubscriptionView] = []
     @Published var groups: [GroupView] = []
+    // Smart routing (M4.12)
+    @Published var smartGroups: [SmartGroupStatus] = []
+    @Published var smartPins: [SmartSitePin] = []
+    @Published var smartUpgradeCandidates: [String] = []
+    @Published var smartStatusError: String? = nil
+    @Published var isLoadingSmartStatus = false
+    @Published var smartProbeResults: [String: SmartProbeResult] = [:]
     @Published var nodes: [NodeView] = []
     @Published var isBusy: Bool = false
     @Published var isProbing: Bool = false
@@ -134,6 +141,7 @@ final class AetherViewModel: ObservableObject {
             self.subscriptions = try facade.listSubscriptions()
             self.routingMode = try facade.getRoutingMode()
             self.groups = try facade.listGroups()
+            self.smartUpgradeCandidates = (try? facade.smartUpgradeCandidates()) ?? []
             self.nodes = try facade.listNodes(groupId: nil)
             self.rules = try facade.listRules()
             self.hostMappings = try facade.listHostMappings()
@@ -520,6 +528,105 @@ final class AetherViewModel: ObservableObject {
                 case .failure(let err):
                     self.lastError = describeError(err)
                     self.loadGeoDataStatus()
+                }
+            }
+        }
+    }
+
+    // MARK: - Smart routing (M4.12)
+
+    /// Upgrades, pins and the live per-group state. The live state comes from
+    /// the tunnel over IPC (up to 2 s), so it is read off the main thread.
+    func refreshSmartRouting() {
+        guard let facade else { return }
+        self.smartPins = (try? facade.listSmartPins()) ?? []
+        self.smartUpgradeCandidates = (try? facade.smartUpgradeCandidates()) ?? []
+        self.isLoadingSmartStatus = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try facade.smartStatus(groupId: nil) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isLoadingSmartStatus = false
+                switch result {
+                case .success(let groups):
+                    self.smartGroups = groups
+                    self.smartStatusError = nil
+                case .failure(let err):
+                    self.smartGroups = []
+                    self.smartStatusError = describeError(err)
+                }
+            }
+        }
+    }
+
+    private func recompileActive() throws {
+        guard let facade, let profileId = activeProfileId else { return }
+        let _ = try facade.compileAndActivate(profileId: profileId)
+    }
+
+    func upgradeGroupToSmart(_ group: String) {
+        guard let facade else { return }
+        do {
+            _ = try facade.upgradeGroupToSmart(group: group)
+            try recompileActive()
+            self.lastError = nil
+            refreshViews()
+            refreshSmartRouting()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func revertSmartGroup(_ group: String) {
+        guard let facade else { return }
+        do {
+            try facade.revertSmartGroup(group: group)
+            try recompileActive()
+            self.lastError = nil
+            refreshViews()
+            refreshSmartRouting()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func pinSmartSite(group: String, site: String, nodeName: String, strict: Bool) {
+        guard let facade else { return }
+        do {
+            _ = try facade.pinSmartSite(group: group, site: site, nodeName: nodeName, strict: strict)
+            try recompileActive()
+            self.lastError = nil
+            refreshSmartRouting()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func unpinSmartSite(group: String, site: String) {
+        guard let facade else { return }
+        do {
+            try facade.unpinSmartSite(group: group, site: site)
+            try recompileActive()
+            self.lastError = nil
+            refreshSmartRouting()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func probeSmartNode(nodeId: String) {
+        guard let facade else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try facade.probeSmartNode(nodeId: nodeId, testUrl: nil) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                switch result {
+                case .success(let r):
+                    self.smartProbeResults[nodeId] = r
+                    self.lastError = nil
+                    self.refreshSmartRouting()
+                case .failure(let err):
+                    self.lastError = describeError(err)
                 }
             }
         }

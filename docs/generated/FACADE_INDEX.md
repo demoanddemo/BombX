@@ -62,6 +62,9 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `set_takeover_mode(&self, mode: TakeoverMode) -> Result<(), AetherError>`
 - `get_fake_ip_range(&self) -> Result<String, AetherError>`
 - `set_fake_ip_range(&self, cidr: String) -> Result<(), AetherError>`
+- `smart_status(&self, group_id: Option<String>) -> Result<Vec<SmartGroupStatus>, AetherError>`
+- `smart_node_stats(&self, node_id: String, site: Option<String>) -> Result<Option<SmartNodeStats>, AetherError>`
+- `probe_smart_node(&self, node_id: String, test_url: Option<String>) -> Result<SmartProbeResult, AetherError>`
 - `upgrade_group_to_smart(&self, group: String) -> Result<String, AetherError>`
 - `revert_smart_group(&self, group: String) -> Result<(), AetherError>`
 - `smart_upgrade_candidates(&self) -> Result<Vec<String>, AetherError>`
@@ -180,6 +183,10 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `TraceStep` | `stage: TraceStage`, `title: String`, `detail: String`, `elapsed_ms: Option<u32>` |
 | struct | `ConnectionTrace` | `connection: ConnectionSummary`, `generation: u64`, `steps: Vec<TraceStep>`, `matched_rule: String`, `matched_source: String`, `matched_index: Option<u32>`, `skipped_rules: Vec<String>`, `skipped_total: u32`, `policy_groups: Vec<String>`, `final_node: String`, `simulator_agrees: Option<bool>`, `simulator_note: String` |
 | enum | `TelemetryEvent` | `Tick { … }`, `Connections { … }`, `MemoryWarning { … }`, `Disconnected { … }` |
+| struct | `SmartNodeStats` | `node_id: String`, `node_name: String`, `health: String`, `cost_ms: Option<u32>`, `connect_ms: Option<u32>`, `ttfb_ms: Option<u32>`, `success_rate: f64`, `samples: u32`, `last_sample_ms: u64` |
+| struct | `SmartSiteChoice` | `site: String`, `node_id: String`, `node_name: String` |
+| struct | `SmartGroupStatus` | `group_id: String`, `group_name: String`, `choices: Vec<SmartSiteChoice>`, `nodes: Vec<SmartNodeStats>` |
+| struct | `SmartProbeResult` | `node_id: String`, `handshake_ms: Option<u32>`, `full_ms: Option<u32>` |
 | struct | `SmartSitePin` | `group: String`, `site: String`, `node_name: String`, `strict: bool` |
 | struct | `DomainPinEntry` | `domain: String`, `node_name: String`, `updated_at_ms: u64` |
 | struct | `NodeRouteCandidate` | `node_id: String`, `node_name: String`, `latency_ms: Option<u32>`, `score: u8`, `status: String`, `summary: String` |
