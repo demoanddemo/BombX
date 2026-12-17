@@ -1177,7 +1177,8 @@ pub fn spawn_tun_fd_pump(
                 // on a Darwin `utun` / Linux `tun` fd is kernel-safe.
                 #[allow(unsafe_code)]
                 let mut file = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(tun_fd) });
-                let mut frame = Vec::with_capacity(2048);
+                #[cfg(any(target_os = "ios", target_os = "macos"))]
+                let mut frame: Vec<u8> = Vec::with_capacity(2048);
                 while let Some(pkt) = tx_rx.blocking_recv() {
                     if pkt.is_empty() {
                         continue;
