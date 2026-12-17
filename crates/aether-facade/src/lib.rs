@@ -3645,6 +3645,20 @@ mod control_plane_impl {
             apply_subscription_options(&mut outcome.profile, opts);
         }
         let filtered_out = parsed_nodes.saturating_sub(outcome.profile.nodes.len());
+        // A refresh that brings back no usable node (empty list, error page,
+        // only broken entries) never replaces a subscription that had nodes.
+        let previous_node_count = state.profiles.get(&profile_id).map_or(0, |p| p.nodes.len());
+        if outcome.profile.nodes.is_empty() && previous_node_count > 0 {
+            let err = AetherError::new(
+                ErrorCode::ParseFailed,
+                format!(
+                    "subscription update returned 0 usable nodes; kept the previous {previous_node_count}"
+                ),
+                true,
+            );
+            record_subscription_failure(state, &profile_id, &err);
+            return Err(err);
+        }
         let renamed_duplicates = make_node_names_unique(&mut outcome.profile);
         ensure_default_group(&mut outcome.profile);
         let previous_names: Vec<String> = state

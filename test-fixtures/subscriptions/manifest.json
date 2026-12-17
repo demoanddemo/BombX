@@ -1067,6 +1067,76 @@
         "warnings": []
       },
       "note": "M4.12: Surge smart group"
+    },
+    {
+      "file": "regression/empty-proxies.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 0,
+        "groups": 0,
+        "rules": 1,
+        "warnings": []
+      }
+    },
+    {
+      "file": "regression/error-page-with-link.html",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 0,
+        "groups": 0,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 0,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 1,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 3,
+            "code": "UnknownScheme"
+          }
+        ]
+      }
+    },
+    {
+      "file": "regression/all-broken-uris.txt",
+      "detected_format": "UriList",
+      "expect": {
+        "result": "ok",
+        "nodes": 0,
+        "groups": 0,
+        "rules": 0,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 0,
+            "code": "MissingField"
+          },
+          {
+            "scope": "Node",
+            "index": 1,
+            "code": "InvalidBase64"
+          },
+          {
+            "scope": "Node",
+            "index": 2,
+            "code": "InvalidBase64"
+          }
+        ]
+      }
     }
   ]
 }
