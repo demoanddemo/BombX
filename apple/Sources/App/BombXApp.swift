@@ -9,7 +9,11 @@ struct BombXApp: App {
     @StateObject private var vm = AetherViewModel()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("app_appearance") private var appearance: Int = 0
-    @AppStorage("app_beginner_mode") private var isBeginnerMode: Bool = false
+    @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
+
+    init() {
+        InterfaceMode.migrateIfNeeded()
+    }
 
     private var colorScheme: ColorScheme? {
         switch appearance {

@@ -166,11 +166,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     // "<status>|<cellular>|<constrained>": the core treats a
                     // different value as a network change (smart routing).
                     let pathKey = "\(path?.status.rawValue ?? 0)|\(cellular ? 1 : 0)|\(constrained ? 1 : 0)"
+                    #if os(iOS)
+                    // M4.14 (ADR-0019): the Wi-Fi name drives per-network rules;
+                    // all matching happens in the core. The name also joins the
+                    // key so moving between two Wi-Fi networks counts as a change.
+                    Self.fetchWifiName(cellular: cellular) { ssid in
+                        dp.notifyWifi(ssid: ssid)
+                        try? dp.notifyNetworkChanged(
+                            interfaceName: pathKey + "|" + (ssid ?? ""),
+                            isCellular: cellular,
+                            mtu: newMtu
+                        )
+                    }
+                    #else
                     try? dp.notifyNetworkChanged(
                         interfaceName: pathKey,
                         isCellular: cellular,
                         mtu: newMtu
                     )
+                    #endif
                 }
 
                 self.powerObserver = NotificationCenter.default.addObserver(
@@ -254,6 +268,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.readNextPacketsFromFlow()
         }
     }
+
+    #if os(iOS)
+    /// Current Wi-Fi name, or nil on cellular / no Wi-Fi. A tunnel provider
+    /// may read it with the Access Wi-Fi Information entitlement.
+    private static func fetchWifiName(cellular: Bool, _ done: @escaping (String?) -> Void) {
+        if cellular {
+            done(nil)
+            return
+        }
+        NEHotspotNetwork.fetchCurrent { network in
+            let ssid = network?.ssid
+            done((ssid?.isEmpty ?? true) ? nil : ssid)
+        }
+    }
+    #endif
 
     private static func parseIpv4CidrRoute(_ cidr: String) -> NEIPv4Route? {
         let parts = cidr.trimmingCharacters(in: .whitespaces).split(separator: "/")

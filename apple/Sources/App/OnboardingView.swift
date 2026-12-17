@@ -7,6 +7,7 @@ struct OnboardingView: View {
     @ObservedObject var vm: AetherViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var step = 1
+    @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
     @State private var input = ""
     @State private var showScanner = false
     @State private var submitted = false
@@ -125,6 +126,28 @@ struct OnboardingView: View {
                         if r.duplicatesSkipped > 0 { row("跳过的重复节点", "\(r.duplicatesSkipped) 个") }
                         if !r.warnings.isEmpty { row("提示", "\(r.warnings.count) 条，可在订阅卡片里查看") }
                     }
+                    if let ir = vm.lastImportReport,
+                       !ir.skippedSections.isEmpty || ir.remoteListsTotal > 0
+                    {
+                        Divider()
+                        ImportReportSummary(report: ir)
+                    }
+                }
+            }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("你更想要哪种界面？")
+                        .font(.subheadline.weight(.semibold))
+                    Picker("界面", selection: $isBeginnerMode) {
+                        Text("新手").tag(true)
+                        Text("专家").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    Text(isBeginnerMode
+                         ? "只留下开关、节点和订阅，以及智能选路。随时可以在设置里切换。"
+                         : "显示全部页面：规则、配置文件、DNS、Tailscale、日志等。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             if !vm.smartUpgradeCandidates.isEmpty {

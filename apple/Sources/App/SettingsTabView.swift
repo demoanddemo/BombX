@@ -13,7 +13,7 @@ struct SettingsTabView: View {
 
     @AppStorage("app_language") private var language: String = "zh-Hans"
     @AppStorage("app_appearance") private var appearance: Int = 0 // 0=System, 1=Light, 2=Dark
-    @AppStorage("app_beginner_mode") private var isBeginnerMode: Bool = false
+    @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
     @AppStorage("app_haptics") private var hapticsEnabled: Bool = true
     @AppStorage("clipboard_auto_detect") private var clipboardAutoDetect: Bool = true
     @AppStorage("vpn_alert_enabled") private var vpnAlertEnabled: Bool = false
@@ -40,7 +40,7 @@ struct SettingsTabView: View {
                 Section {
                     Picker(selection: $isBeginnerMode) {
                         Text("专家模式").tag(false)
-                        Text("新手极简模式").tag(true)
+                        Text("新手模式").tag(true)
                     } label: {
                         Label("界面模式", systemImage: "sparkles.rectangle.stack")
                     }
@@ -52,11 +52,12 @@ struct SettingsTabView: View {
                         Label("语言", systemImage: "globe")
                     }
                 } footer: {
-                    Text(isBeginnerMode ? "新手模式仅保留总开关、智能选优与节点列表；切换专家模式可解锁全部规则、调试器与模块。" : "专家模式开放完整规则调试器、.conf 编辑器、模块与流量统计。")
+                    Text(isBeginnerMode ? "新手模式只留下总开关、节点与订阅、智能选路和常用设置。规则、配置文件、DNS、Tailscale、日志、网络实验室和模块在专家模式里。" : "专家模式显示全部页面：配置文件与规则、调试器、DNS、Tailscale、日志、Wi-Fi 规则、模块与流量统计。")
                 }
 
                 // 2. Advanced
-                Section("高级") {
+                Section(isBeginnerMode ? "外观" : "高级") {
+                    if !isBeginnerMode {
                     NavigationLink {
                         LatencyMethodSubView(vm: vm)
                     } label: {
@@ -80,6 +81,13 @@ struct SettingsTabView: View {
                         Label("诊断", systemImage: "ladybug")
                     }
 
+                    NavigationLink {
+                        PersistentLogView(vm: vm)
+                    } label: {
+                        Label("日志", systemImage: "doc.text.magnifyingglass")
+                    }
+                    }
+
                     Picker(selection: $appearance) {
                         Text("跟随系统").tag(0)
                         Text("浅色").tag(1)
@@ -91,10 +99,12 @@ struct SettingsTabView: View {
 
                 // Update guardrails (M4.13)
                 Section {
-                    NavigationLink {
-                        ProtectedServicesView(vm: vm)
-                    } label: {
-                        Label("保护清单", systemImage: "lock.shield")
+                    if !isBeginnerMode {
+                        NavigationLink {
+                            ProtectedServicesView(vm: vm)
+                        } label: {
+                            Label("保护清单", systemImage: "lock.shield")
+                        }
                     }
                     NavigationLink {
                         PendingUpdatesView(vm: vm)
@@ -121,6 +131,7 @@ struct SettingsTabView: View {
                 }
 
                 // 3. Tunnel
+                if !isBeginnerMode {
                 Section("隧道") {
                     NavigationLink {
                         OnDemandSettingsSubView(vm: vm)
@@ -161,6 +172,7 @@ struct SettingsTabView: View {
                     } label: {
                         Label("GEO 数据（GEOIP / GEOSITE / ASN）", systemImage: "globe.asia.australia")
                     }
+                }
                 }
 
                 // 4. Permissions
@@ -203,14 +215,17 @@ struct SettingsTabView: View {
                         Label("自动更新订阅", systemImage: "clock.arrow.circlepath")
                     }
 
-                    NavigationLink {
-                        ModulesSubView(vm: vm)
-                    } label: {
-                        Label("模块", systemImage: "chevron.left.forwardslash.chevron.right")
+                    if !isBeginnerMode {
+                        NavigationLink {
+                            ModulesSubView(vm: vm)
+                        } label: {
+                            Label("模块", systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
                     }
                 }
 
                 // 6. Misc (matching Screenshot 9)
+                if !isBeginnerMode {
                 Section("其它") {
                     Toggle(isOn: $vpnAlertEnabled) {
                         Label("VPN 提醒", systemImage: "arrow.right.square")
@@ -238,6 +253,7 @@ struct SettingsTabView: View {
                         Label("灵动岛与锁屏实时活动", systemImage: "capsule.portrait")
                     }
                     #endif
+                }
                 }
 
                 // 7. Reset
@@ -542,29 +558,19 @@ private struct ShortcutsSettingsSubView: View {
 
 private struct DiagnosticsSettingsSubView: View {
     @ObservedObject var vm: AetherViewModel
-    @AppStorage("diag_logging_enabled") private var loggingEnabled: Bool = false
-    @AppStorage("diag_roll_freq") private var rollFrequency: Int = 1
-    @AppStorage("diag_allow_lan_log") private var allowLanLog: Bool = false
     @AppStorage("diag_memory_monitor", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var memoryMonitorEnabled: Bool = true
 
     var body: some View {
         List {
             Section {
-                Toggle("启用日志记录", isOn: $loggingEnabled)
-                Picker("滚动频率", selection: $rollFrequency) {
-                    Text("1").tag(1)
-                    Text("3").tag(3)
-                    Text("7").tag(7)
-                }
                 NavigationLink {
-                    DetourAndDiagnosticsView(vm: vm)
+                    PersistentLogView(vm: vm)
                 } label: {
-                    Text("VPN 日志")
+                    Text("日志")
                 }
-                Toggle("允许访问", isOn: $allowLanLog)
             } footer: {
-                Text("http://127.0.0.1:\(vm.localProxyConfig.port)/api/log")
+                Text("隧道把事件（和你打开的连接日志）存在本机，可以按天查看、搜索和导出。")
             }
 
             Section("诊断") {
@@ -761,6 +767,22 @@ private struct TailscaleSettingsSubView: View {
     @State private var showResetAlert = false
     @State private var savedNotice = false
 
+    static func pathLine(_ peer: TailscalePeerView) -> String {
+        var line = peer.path == "direct" ? "直连 \(peer.endpoint ?? "")" : "DERP 中继"
+        if let rtt = peer.rttMs { line += " · \(rtt) ms" }
+        let reason: String
+        switch peer.lastChangeReason {
+        case "pong", "inbound": reason = "打洞成功"
+        case "faster": reason = "换到更快的路径"
+        case "missed-pings": reason = "直连没有回应"
+        case "idle": reason = "直连空闲"
+        case "network-change": reason = "网络切换，重新打洞"
+        default: reason = ""
+        }
+        if !reason.isEmpty { line += " · \(reason)" }
+        return line
+    }
+
     private func syncToEngine() {
         vm.saveTailscaleConfig(
             enabled: enabled,
@@ -839,6 +861,11 @@ private struct TailscaleSettingsSubView: View {
                                 Text(peer.tailscaleIp)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                            }
+                            if !peer.path.isEmpty {
+                                Text(Self.pathLine(peer))
+                                    .font(.caption2)
+                                    .foregroundStyle(peer.path == "direct" ? Color.green : Color.secondary)
                             }
                             if !peer.subnets.isEmpty {
                                 Text("子网：\(peer.subnets.joined(separator: ", "))")

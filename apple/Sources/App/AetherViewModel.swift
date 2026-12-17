@@ -99,6 +99,11 @@ final class AetherViewModel: ObservableObject {
     @Published var pendingUpdates: [PendingUpdate] = []
     @Published var configVersions: [ConfigVersionView] = []
     @Published var guardMessage: String? = nil
+    // M4.14
+    @Published var lastImportReport: ImportReport? = nil
+    @Published var networkPolicies: [NetworkPolicy] = []
+    @Published var logSettings: LogSettings? = nil
+    @Published var logDays: [LogDay] = []
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
@@ -161,6 +166,7 @@ final class AetherViewModel: ObservableObject {
         do {
             self.subscriptions = try facade.listSubscriptions()
             self.routingMode = try facade.getRoutingMode()
+            self.networkPolicies = (try? facade.listNetworkPolicies()) ?? self.networkPolicies
             self.groups = try facade.listGroups()
             self.smartUpgradeCandidates = (try? facade.smartUpgradeCandidates()) ?? []
             self.nodes = try facade.listNodes(groupId: nil)
@@ -480,6 +486,8 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return false }
         do {
             let report = try facade.importSubscription(rawContent: rawContent, sourceUrl: sourceUrl)
+            self.lastImportReport = report
+            if report.networkPoliciesAdded > 0 { reapplyOnDemandRules() }
             if report.importedNodes > 0 {
                 self.activeProfileId = report.profileId
                 let _ = try facade.compileAndActivate(profileId: report.profileId)
@@ -1194,10 +1202,14 @@ final class AetherViewModel: ObservableObject {
                 mgr.protocolConfiguration = proto
             }
             var rules: [NEOnDemandRule] = []
-            let ssids = excludedSsidsRaw
+            var ssids = excludedSsidsRaw
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
+            // M4.14 (Q26): "turn VPN off on this Wi-Fi" policies come from the core.
+            for name in (try? facade?.vpnOffWifiNames()) ?? [] where !ssids.contains(name) {
+                ssids.append(name)
+            }
             if !ssids.isEmpty {
                 let disconnectRule = NEOnDemandRuleDisconnect()
                 disconnectRule.interfaceTypeMatch = .wiFi
@@ -1316,6 +1328,195 @@ final class AetherViewModel: ObservableObject {
         } catch {
             self.lastError = describeError(error)
             return nil
+        }
+    }
+
+    // MARK: - M4.14 export
+
+    func exportProfile(format: ExportFormat, includeSecrets: Bool) -> ExportResult? {
+        guard let facade else { return nil }
+        do {
+            let out = try facade.exportProfile(format: format, includeSecrets: includeSecrets)
+            self.lastError = nil
+            return out
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    // MARK: - M4.14 per-network policies (rules live in the core, ADR-0019)
+
+    func loadNetworkPolicies() {
+        guard let facade else { return }
+        do {
+            self.networkPolicies = try facade.listNetworkPolicies()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    @discardableResult
+    func saveNetworkPolicy(_ policy: NetworkPolicy) -> Bool {
+        guard let facade else { return false }
+        do {
+            _ = try facade.saveNetworkPolicy(policy: policy)
+            self.lastError = nil
+            loadNetworkPolicies()
+            reapplyOnDemandRules()
+            return true
+        } catch {
+            self.lastError = describeError(error)
+            return false
+        }
+    }
+
+    func deleteNetworkPolicy(id: String) {
+        guard let facade else { return }
+        do {
+            try facade.deleteNetworkPolicy(id: id)
+            loadNetworkPolicies()
+            reapplyOnDemandRules()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func moveNetworkPolicy(id: String, to index: Int) {
+        guard let facade else { return }
+        do {
+            try facade.moveNetworkPolicy(id: id, toIndex: UInt32(max(index, 0)))
+            loadNetworkPolicies()
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    /// One-time move of the old Swift-only "scenes" into core policies.
+    func migrateLegacyScenesIfNeeded() {
+        guard let facade else { return }
+        let defaults = UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier) ?? .standard
+        let doneKey = "bombx_routing_scenes_migrated_v1"
+        guard !defaults.bool(forKey: doneKey) else { return }
+        let scenes = RoutingPreferencesStore.loadScenes()
+        let firstGroup = groups.first?.name
+        for scene in scenes {
+            let matcher: NetworkMatch
+            switch scene.networkKind {
+            case .wifi:
+                matcher = scene.ssid.isEmpty ? .anyWifi : .wifi(ssid: scene.ssid)
+            case .cellular:
+                matcher = .cellular
+            case .default:
+                continue
+            }
+            var mode: NetworkRouteMode?
+            var selections: [NetworkSelection] = []
+            switch scene.routeKind {
+            case .config:
+                mode = nil
+            case .direct:
+                mode = .direct
+            case .proxy:
+                if scene.targetType == .group,
+                   let g = groups.first(where: { $0.id == scene.targetId })
+                {
+                    mode = .global(group: g.name)
+                } else if let g = firstGroup {
+                    mode = .global(group: g)
+                    if scene.targetType == .node,
+                       let n = nodes.first(where: { $0.id == scene.targetId })
+                    {
+                        selections = [NetworkSelection(group: g, target: n.name)]
+                    }
+                }
+            }
+            let policy = NetworkPolicy(
+                id: "",
+                name: scene.remark,
+                enabled: true,
+                matcher: matcher,
+                mode: mode,
+                selections: selections,
+                disconnectVpn: false,
+                issues: []
+            )
+            _ = try? facade.saveNetworkPolicy(policy: policy)
+        }
+        defaults.set(true, forKey: doneKey)
+        loadNetworkPolicies()
+    }
+
+    /// Re-installs the system on-demand rules with the settings the user saved,
+    /// so "turn VPN off on this Wi-Fi" policies from the core take effect.
+    func reapplyOnDemandRules() {
+        let d = UserDefaults.standard
+        let alwaysOn = d.bool(forKey: "ondemand_always_on")
+        let enabled = d.bool(forKey: "ondemand_enabled")
+        let wifi = d.object(forKey: "ondemand_wifi") as? Bool ?? true
+        let cellular = d.object(forKey: "ondemand_cellular") as? Bool ?? true
+        let excluded = d.string(forKey: "ondemand_excluded_ssids") ?? ""
+        let vpnOff = (try? facade?.vpnOffWifiNames()) ?? []
+        // Nothing to install and nothing installed: leave the VPN profile alone.
+        guard alwaysOn || enabled || !vpnOff.isEmpty else { return }
+        applyOnDemandRules(
+            enabled: alwaysOn || enabled || !vpnOff.isEmpty,
+            wifi: alwaysOn ? true : wifi,
+            cellular: alwaysOn ? true : cellular,
+            excludedSsidsRaw: alwaysOn ? "" : excluded,
+            disconnectOnSleep: d.bool(forKey: "ondemand_disconnect_sleep")
+        )
+    }
+
+    // MARK: - M4.14 persistent log (ADR-0020)
+
+    func loadLogs() {
+        guard let facade else { return }
+        self.logSettings = facade.getLogSettings()
+        self.logDays = facade.listLogDays()
+    }
+
+    func updateLogSettings(_ change: (inout LogSettings) -> Void) {
+        guard let facade else { return }
+        var s = logSettings ?? facade.getLogSettings()
+        change(&s)
+        s.utcOffsetMinutes = Int32(TimeZone.current.secondsFromGMT() / 60)
+        do {
+            try facade.setLogSettings(settings: s)
+            self.logSettings = s
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func readLog(day: String, kind: LogKind?, keyword: String?, offset: UInt32, limit: UInt32) -> LogPage? {
+        guard let facade else { return nil }
+        do {
+            return try facade.readLog(day: day, kind: kind, keyword: keyword, offset: offset, limit: limit)
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    func exportLog(day: String?) -> String? {
+        guard let facade else { return nil }
+        do {
+            return try facade.exportLog(day: day)
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    func deleteLogs() {
+        guard let facade else { return }
+        do {
+            _ = try facade.deleteLogs()
+            loadLogs()
+        } catch {
+            self.lastError = describeError(error)
         }
     }
 

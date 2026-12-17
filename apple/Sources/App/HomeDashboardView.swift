@@ -14,6 +14,7 @@ struct HomeDashboardView: View {
 
     @AppStorage("routing_scene_mode_active", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var sceneModeActive: Bool = false
+    @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
     @AppStorage("haptic_feedback_enabled")
     private var hapticEnabled: Bool = true
 
@@ -232,6 +233,7 @@ struct HomeDashboardView: View {
                             .foregroundStyle(.primary)
                     }
 
+                    if !isBeginnerMode {
                     NavigationLink {
                         NetworkLabView(vm: vm)
                     } label: {
@@ -247,6 +249,7 @@ struct HomeDashboardView: View {
                                 .background(Color.purple.opacity(0.12))
                                 .clipShape(Capsule())
                         }
+                    }
                     }
                 }
 

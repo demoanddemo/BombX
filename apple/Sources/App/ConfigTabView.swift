@@ -54,6 +54,13 @@ struct ConfigTabView: View {
                     }
 
                     NavigationLink {
+                        ExportProfileView(vm: vm)
+                    } label: {
+                        Label("导出配置", systemImage: "square.and.arrow.up")
+                            .foregroundStyle(.primary)
+                    }
+
+                    NavigationLink {
                         WifiUploadSubView(vm: vm)
                     } label: {
                         HStack {
@@ -119,6 +126,18 @@ struct ConfigTabView: View {
                         RulesAndToolsView(vm: vm)
                     } label: {
                         Label("规则 / 重写 / DNS 工具箱", systemImage: "slider.horizontal.3")
+                    }
+                }
+
+                if let report = vm.lastImportReport,
+                   !report.skippedSections.isEmpty || report.remoteListsTotal > 0 || report.networkPoliciesAdded > 0
+                {
+                    Section {
+                        ImportReportSummary(report: report)
+                        Button("知道了") { vm.lastImportReport = nil }
+                            .font(.footnote)
+                    } header: {
+                        Text("上次导入")
                     }
                 }
 

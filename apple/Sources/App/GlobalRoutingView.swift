@@ -16,7 +16,7 @@ enum GlobalRoutingSelection: String, CaseIterable, Identifiable {
         case .config: return "根据配置文件规则转发流量。"
         case .proxy: return "通过代理转发流量。"
         case .direct: return "不使用代理转发流量。"
-        case .scene: return "根据场景转发流量。"
+        case .scene: return "按配置规则转发；「Wi-Fi 规则」在任何模式下都会按网络自动切换。"
         }
     }
 
@@ -281,9 +281,17 @@ struct GlobalRoutingView: View {
                 }
 
                 NavigationLink {
-                    ScenesListView(vm: vm)
+                    NetworkPoliciesView(vm: vm)
                 } label: {
-                    Text("场景")
+                    HStack {
+                        Text("Wi-Fi 规则")
+                        Spacer()
+                        if !vm.networkPolicies.isEmpty {
+                            Text("\(vm.networkPolicies.filter(\.enabled).count) 条生效")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
         }

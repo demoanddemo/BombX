@@ -426,8 +426,14 @@ struct PendingUpdateDetailView: View {
             }
 
             if !affected.isEmpty {
-                Section("受影响的服务（\(affected.count)）") {
+                Section {
                     ForEach(affected, id: \.serviceId) { ProtectionItemView(item: $0) }
+                } header: {
+                    Text("受影响的服务（\(affected.count)）")
+                } footer: {
+                    // Beginners can't see the protected list or the rules it
+                    // points at; offer the switch instead of a dead end.
+                    SwitchToExpertButton()
                 }
             }
             let others = pending.report.items.filter { $0.status != .block && $0.status != .unknown }
