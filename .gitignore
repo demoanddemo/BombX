@@ -24,6 +24,8 @@ flutter_app/pubspec.lock
 .env
 .env.*
 *.p12
+# Throwaway test-only PKCS#12 files (passphrase in the folder's README); never real keys
+!crates/aether-facade/tests/data/mitm/*.p12
 *.mobileprovision
 
 # XcodeGen / UniFFI output (generated, never commit)
