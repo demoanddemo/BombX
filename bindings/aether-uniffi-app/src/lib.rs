@@ -372,6 +372,8 @@ pub struct SubscriptionUpdateReport {
     pub filtered_out: u32,
     pub renamed_duplicates: u32,
     pub warnings: Vec<ParseWarning>,
+    /// Set when the update was held by the guardrails (M4.13).
+    pub pending_update_id: Option<String>,
 }
 
 impl From<aether_facade::SubscriptionUpdateReport> for SubscriptionUpdateReport {
@@ -390,6 +392,7 @@ impl From<aether_facade::SubscriptionUpdateReport> for SubscriptionUpdateReport 
             filtered_out: r.filtered_out,
             renamed_duplicates: r.renamed_duplicates,
             warnings: r.warnings.into_iter().map(Into::into).collect(),
+            pending_update_id: r.pending_update_id,
         }
     }
 }
@@ -1177,6 +1180,214 @@ impl From<aether_facade::SmartProbeResult> for SmartProbeResult {
             node_id: v.node_id,
             handshake_ms: v.handshake_ms,
             full_ms: v.full_ms,
+        }
+    }
+}
+
+// --- M4.13 update guardrails (ADR-0018) ---
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NodeRef {
+    pub profile_id: String,
+    pub node_name: String,
+}
+
+impl From<aether_facade::NodeRef> for NodeRef {
+    fn from(v: aether_facade::NodeRef) -> Self {
+        Self {
+            profile_id: v.profile_id,
+            node_name: v.node_name,
+        }
+    }
+}
+
+impl From<NodeRef> for aether_facade::NodeRef {
+    fn from(v: NodeRef) -> Self {
+        Self {
+            profile_id: v.profile_id,
+            node_name: v.node_name,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ProtectedService {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    pub ip: Option<String>,
+    pub port: Option<u16>,
+    pub udp: bool,
+    pub allowed_targets: Vec<String>,
+    pub pinned_node: Option<NodeRef>,
+    pub allowed_dns: Vec<String>,
+}
+
+impl From<aether_facade::ProtectedService> for ProtectedService {
+    fn from(v: aether_facade::ProtectedService) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            target: v.target,
+            ip: v.ip,
+            port: v.port,
+            udp: v.udp,
+            allowed_targets: v.allowed_targets,
+            pinned_node: v.pinned_node.map(Into::into),
+            allowed_dns: v.allowed_dns,
+        }
+    }
+}
+
+impl From<ProtectedService> for aether_facade::ProtectedService {
+    fn from(v: ProtectedService) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            target: v.target,
+            ip: v.ip,
+            port: v.port,
+            udp: v.udp,
+            allowed_targets: v.allowed_targets,
+            pinned_node: v.pinned_node.map(Into::into),
+            allowed_dns: v.allowed_dns,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ProtectionStatus {
+    Block,
+    Unknown,
+    Changed,
+    Unchanged,
+}
+
+impl From<aether_facade::ProtectionStatus> for ProtectionStatus {
+    fn from(v: aether_facade::ProtectionStatus) -> Self {
+        match v {
+            aether_facade::ProtectionStatus::Block => Self::Block,
+            aether_facade::ProtectionStatus::Unknown => Self::Unknown,
+            aether_facade::ProtectionStatus::Changed => Self::Changed,
+            aether_facade::ProtectionStatus::Unchanged => Self::Unchanged,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RouteOutcome {
+    pub target: Option<String>,
+    pub rule: Option<String>,
+    pub node: Option<String>,
+    pub dns: Option<String>,
+}
+
+impl From<aether_facade::RouteOutcome> for RouteOutcome {
+    fn from(v: aether_facade::RouteOutcome) -> Self {
+        Self {
+            target: v.target,
+            rule: v.rule,
+            node: v.node,
+            dns: v.dns,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ProtectionItem {
+    pub service_id: String,
+    pub service_name: String,
+    pub status: ProtectionStatus,
+    pub before: RouteOutcome,
+    pub after: RouteOutcome,
+    pub reasons: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+impl From<aether_facade::ProtectionItem> for ProtectionItem {
+    fn from(v: aether_facade::ProtectionItem) -> Self {
+        Self {
+            service_id: v.service_id,
+            service_name: v.service_name,
+            status: v.status.into(),
+            before: v.before.into(),
+            after: v.after.into(),
+            reasons: v.reasons,
+            missing: v.missing,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ProtectionReport {
+    pub overall: ProtectionStatus,
+    pub items: Vec<ProtectionItem>,
+}
+
+impl From<aether_facade::ProtectionReport> for ProtectionReport {
+    fn from(v: aether_facade::ProtectionReport) -> Self {
+        Self {
+            overall: v.overall.into(),
+            items: v.items.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PendingUpdate {
+    pub id: String,
+    pub source_kind: String,
+    pub source_name: String,
+    pub created_at_ms: u64,
+    pub base_version_id: String,
+    pub report: ProtectionReport,
+}
+
+impl From<aether_facade::PendingUpdate> for PendingUpdate {
+    fn from(v: aether_facade::PendingUpdate) -> Self {
+        Self {
+            id: v.id,
+            source_kind: v.source_kind,
+            source_name: v.source_name,
+            created_at_ms: v.created_at_ms,
+            base_version_id: v.base_version_id,
+            report: v.report.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ConfigVersionView {
+    pub id: String,
+    pub created_at_ms: u64,
+    pub reason: String,
+    pub summary: String,
+    pub is_active: bool,
+}
+
+impl From<aether_facade::ConfigVersionView> for ConfigVersionView {
+    fn from(v: aether_facade::ConfigVersionView) -> Self {
+        Self {
+            id: v.id,
+            created_at_ms: v.created_at_ms,
+            reason: v.reason,
+            summary: v.summary,
+            is_active: v.is_active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RestoreResult {
+    pub summary: CompileSummary,
+    pub report: ProtectionReport,
+}
+
+impl From<aether_facade::RestoreResult> for RestoreResult {
+    fn from(v: aether_facade::RestoreResult) -> Self {
+        Self {
+            summary: v.summary.into(),
+            report: v.report.into(),
         }
     }
 }
@@ -2132,6 +2343,70 @@ impl ControlPlaneFacade {
         self.inner
             .list_recent_connections(limit)
             .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn list_protected_services(&self) -> Result<Vec<ProtectedService>, AetherError> {
+        self.inner
+            .list_protected_services()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn save_protected_service(
+        &self,
+        service: ProtectedService,
+    ) -> Result<ProtectedService, AetherError> {
+        self.inner
+            .save_protected_service(service.into())
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn delete_protected_service(&self, id: String) -> Result<(), AetherError> {
+        self.inner.delete_protected_service(id).map_err(Into::into)
+    }
+
+    pub fn check_protected_services(&self) -> Result<ProtectionReport, AetherError> {
+        self.inner
+            .check_protected_services()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_pending_updates(&self) -> Result<Vec<PendingUpdate>, AetherError> {
+        self.inner
+            .list_pending_updates()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn apply_pending_update(
+        &self,
+        id: String,
+        override_block: bool,
+    ) -> Result<CompileSummary, AetherError> {
+        self.inner
+            .apply_pending_update(id, override_block)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn discard_pending_update(&self, id: String) -> Result<(), AetherError> {
+        self.inner.discard_pending_update(id).map_err(Into::into)
+    }
+
+    pub fn list_config_versions(&self) -> Result<Vec<ConfigVersionView>, AetherError> {
+        self.inner
+            .list_config_versions()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn restore_config_version(&self, id: String) -> Result<RestoreResult, AetherError> {
+        self.inner
+            .restore_config_version(id)
+            .map(Into::into)
             .map_err(Into::into)
     }
 

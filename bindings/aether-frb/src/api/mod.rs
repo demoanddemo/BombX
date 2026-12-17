@@ -2,15 +2,15 @@
 
 use aether_facade::{
     AetherError, AiApplyResult, AiConfigView, AiDiagnosisReport, AiRuleProposal, CompileSummary,
-    ConfigFileView, ConnectionSummary, ConnectionTrace, ControlPlaneFacade, DailyTrafficView,
-    DnsLookupResult, DomainPinEntry, DomainRouteExplanation, GeoDataSources, GeoDataStatus,
-    GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
-    ModuleAuditReport, ModuleView, NodeView, RewriteRuleView, RewriteTestResult, RoutingMode,
-    RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView,
-    SiteDiagnosis, SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin,
-    SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView,
-    TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick,
-    UnlockCheckReport,
+    ConfigFileView, ConfigVersionView, ConnectionSummary, ConnectionTrace, ControlPlaneFacade,
+    DailyTrafficView, DnsLookupResult, DomainPinEntry, DomainRouteExplanation, GeoDataSources,
+    GeoDataStatus, GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
+    ModuleAuditReport, ModuleView, NodeView, PendingUpdate, ProtectedService, ProtectionReport,
+    RestoreResult, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleAuditReport,
+    RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView, SiteDiagnosis, SmartGroupStatus,
+    SmartNodeStats, SmartProbeResult, SmartSitePin, SpeedtestResult, SubscriptionImportOptions,
+    SubscriptionUpdateReport, SubscriptionView, TailscaleStatusView, TakeoverMode, TelemetryEvent,
+    TelemetrySink, TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -269,6 +269,49 @@ impl FrbControlPlane {
 
     pub fn list_smart_pins(&self) -> Result<Vec<SmartSitePin>, AetherError> {
         self.inner.list_smart_pins()
+    }
+
+    pub fn list_protected_services(&self) -> Result<Vec<ProtectedService>, AetherError> {
+        self.inner.list_protected_services()
+    }
+
+    pub fn save_protected_service(
+        &self,
+        service: ProtectedService,
+    ) -> Result<ProtectedService, AetherError> {
+        self.inner.save_protected_service(service)
+    }
+
+    pub fn delete_protected_service(&self, id: String) -> Result<(), AetherError> {
+        self.inner.delete_protected_service(id)
+    }
+
+    pub fn check_protected_services(&self) -> Result<ProtectionReport, AetherError> {
+        self.inner.check_protected_services()
+    }
+
+    pub fn list_pending_updates(&self) -> Result<Vec<PendingUpdate>, AetherError> {
+        self.inner.list_pending_updates()
+    }
+
+    pub fn apply_pending_update(
+        &self,
+        id: String,
+        override_block: bool,
+    ) -> Result<CompileSummary, AetherError> {
+        self.inner.apply_pending_update(id, override_block)
+    }
+
+    pub fn discard_pending_update(&self, id: String) -> Result<(), AetherError> {
+        self.inner.discard_pending_update(id)
+    }
+
+    pub fn list_config_versions(&self) -> Result<Vec<ConfigVersionView>, AetherError> {
+        self.inner.list_config_versions()
+    }
+
+    pub fn restore_config_version(&self, id: String) -> Result<RestoreResult, AetherError> {
+        self.inner.restore_config_version(id)
     }
 
     pub fn get_local_proxy_config(&self) -> Result<LocalProxyConfig, AetherError> {
