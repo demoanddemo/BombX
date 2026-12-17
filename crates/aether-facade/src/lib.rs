@@ -1746,7 +1746,22 @@ mod control_plane_impl {
         {
             group_names.extend(p.groups.iter().map(|g| g.name.clone()));
         }
-        Ok(crate::rule_debug::audit_rules(&tagged, &group_names))
+        let mut report = crate::rule_debug::audit_rules(&tagged, &group_names);
+        // M4.13 T6: group graph of the profile as it is compiled.
+        let target = state
+            .active_profile_id
+            .as_deref()
+            .or(state.active_config_id.as_deref());
+        if let Some(pid) = target
+            && let Ok((profile, _, _)) = build_effective_profile(state, pid)
+        {
+            report.issues.extend(crate::rule_debug::audit_groups(
+                &profile.groups,
+                &profile.nodes,
+            ));
+            report.issue_count = report.issues.len() as u32;
+        }
+        Ok(report)
     }
 
     pub fn explain_smart_route(
@@ -2641,12 +2656,15 @@ mod control_plane_impl {
         Ok(())
     }
 
-    pub fn compile_and_activate(
-        state: &mut ControlPlaneState,
-        shared_dir: &str,
-        ipc_endpoint: &str,
+    /// The profile exactly as `compile_and_activate` compiles it: the target
+    /// profile with donor nodes, the active `.conf`'s groups and DNS, regional
+    /// group fill-in, smart upgrades, domain pins and the user's hosts.
+    /// Returns the profile, the pin rules to prepend, and whether the target
+    /// profile had nodes of its own.
+    pub fn build_effective_profile(
+        state: &ControlPlaneState,
         profile_id: &str,
-    ) -> Result<CompileSummary, AetherError> {
+    ) -> Result<(ProfileIR, Vec<SourceRule>, bool), AetherError> {
         let Some(mut profile) = state.profiles.get(profile_id).cloned() else {
             return Err(AetherError::new(
                 ErrorCode::InvalidArgument,
@@ -2774,6 +2792,17 @@ mod control_plane_impl {
                 profile.dns.fake_ip_range = Some(range);
             }
         }
+
+        Ok((profile, pin_rules, orig_has_nodes))
+    }
+
+    pub fn compile_and_activate(
+        state: &mut ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+        profile_id: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        let (profile, pin_rules, orig_has_nodes) = build_effective_profile(state, profile_id)?;
 
         let start = Instant::now();
         let disk_max = scan_max_generation(shared_dir);
@@ -3211,6 +3240,11 @@ mod control_plane_impl {
                 false,
             ),
             IrError::RuntimeEncode(msg) => AetherError::new(ErrorCode::CompileFailed, msg, false),
+            IrError::DeadGroupCycle { cycle } => AetherError::new(
+                ErrorCode::CompileFailed,
+                format!("策略组互相引用且没有可用出口：{cycle}"),
+                false,
+            ),
         }
     }
 

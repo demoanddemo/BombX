@@ -12,6 +12,7 @@
 pub mod clash;
 pub mod dns_parse;
 pub mod geo;
+pub mod group_graph;
 pub mod model;
 pub mod region;
 pub mod rule_parse;
@@ -21,6 +22,7 @@ pub mod sip008;
 pub mod uri;
 pub mod util;
 
+pub use group_graph::{GroupGraphReport, analyze_groups};
 pub use model::{
     DetectedFormat, IrError, IrGroup, IrNetwork, IrNode, IrRule, IrRuleExpr, IrSmartConfig,
     IrWeightRule, ParseOutcome, ParseWarning, ParseWarningCode, ProfileIR, RuleTarget,

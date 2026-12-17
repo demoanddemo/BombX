@@ -513,6 +513,64 @@ pub fn simulate_rule(
 }
 
 /// Audits all active rules for duplicates, shadowed/unreachable rules, and unknown targets.
+/// `rule_index` of audit issues that concern a policy group, not a rule.
+pub const GROUP_ISSUE_INDEX: u32 = u32::MAX;
+
+/// Policy-group issues (M4.13 T6): empty groups, members that point nowhere,
+/// and groups that reference each other. A cycle with no usable exit is an
+/// error and blocks activation; one with a way out is a warning.
+pub fn audit_groups(
+    groups: &[aether_ir::IrGroup],
+    nodes: &[aether_ir::IrNode],
+) -> Vec<RuleAuditIssue> {
+    let graph = aether_ir::analyze_groups(groups, nodes);
+    let mut issues = Vec::new();
+    let mut push = |severity: &str, kind: &str, text: String, reason: String| {
+        issues.push(RuleAuditIssue {
+            rule_index: GROUP_ISSUE_INDEX,
+            severity: severity.to_string(),
+            kind: kind.to_string(),
+            rule_text: text,
+            reason,
+        });
+    };
+    for name in graph.empty {
+        push(
+            "warning",
+            "empty_group",
+            name,
+            "策略组没有任何成员，命中它的连接会退回到第一个节点".to_string(),
+        );
+    }
+    for (group, member) in graph.missing {
+        push(
+            "warning",
+            "missing_member",
+            format!("{group} → {member}"),
+            format!("成员“{member}”既不是节点也不是策略组，已被忽略"),
+        );
+    }
+    for cycle in graph.dead_cycles {
+        let text = cycle.join(" → ");
+        push(
+            "error",
+            "group_cycle",
+            text,
+            "这些策略组互相引用，没有任何节点或直连可走，配置无法生效".to_string(),
+        );
+    }
+    for cycle in graph.cycles {
+        let text = cycle.join(" → ");
+        push(
+            "warning",
+            "group_cycle",
+            text,
+            "这些策略组互相引用；当前还有可用出口，但选中环上的组时可能绕回来".to_string(),
+        );
+    }
+    issues
+}
+
 pub fn audit_rules(tagged_rules: &[TaggedRule], group_names: &[String]) -> RuleAuditReport {
     let mut issues: Vec<RuleAuditIssue> = Vec::new();
     let mut seen_exact: HashMap<String, u32> = HashMap::new();

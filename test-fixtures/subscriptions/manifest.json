@@ -1137,6 +1137,35 @@
           }
         ]
       }
+    },
+    {
+      "file": "clash/group_cycle_dead.yaml",
+      "detected_format": "Clash",
+      "expect": {
+        "result": "ok",
+        "nodes": 1,
+        "groups": 4,
+        "rules": 2,
+        "warnings": []
+      },
+      "group_checks": [
+        {
+          "name": "Work",
+          "member_count": 1
+        },
+        {
+          "name": "Proxy",
+          "member_count": 2
+        }
+      ],
+      "compile_expect": {
+        "result": "error",
+        "error_code": "DeadGroupCycle",
+        "message_contains": [
+          "Work",
+          "Backup"
+        ]
+      }
     }
   ]
 }

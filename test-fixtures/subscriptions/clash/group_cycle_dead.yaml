@@ -1,0 +1,25 @@
+# M4.13 T6: "Work" and "Backup" only point at each other, so neither can reach
+# a node or DIRECT. "Proxy" has a real node and a harmless cycle with "Auto".
+proxies:
+  - name: HK 01
+    type: trojan
+    server: 192.0.2.10
+    port: 443
+    password: fixture-pass
+    sni: example.com
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [Auto, HK 01]
+  - name: Auto
+    type: select
+    proxies: [Proxy]
+  - name: Work
+    type: select
+    proxies: [Backup]
+  - name: Backup
+    type: select
+    proxies: [Work]
+rules:
+  - DOMAIN-SUFFIX,work.example,Work
+  - MATCH,Proxy

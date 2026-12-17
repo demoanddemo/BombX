@@ -176,7 +176,7 @@ struct RuleDebuggerView: View {
                                     .padding(.vertical, 2)
                                     .background((issue.severity == "error" ? Color.red : Color.orange).opacity(0.14))
                                     .clipShape(Capsule())
-                                Text("第 #\(issue.ruleIndex + 1) 条")
+                                Text(issue.ruleIndex == UInt32.max ? "策略组" : "第 #\(issue.ruleIndex + 1) 条")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -292,6 +292,10 @@ struct RuleDebuggerView: View {
         case "shadowed": return "遮蔽死规则"
         case "dead_after_final": return "FINAL 后死规则"
         case "unknown_target": return "未知策略"
+        case "approximate_match": return "近似匹配"
+        case "empty_group": return "空策略组"
+        case "missing_member": return "成员不存在"
+        case "group_cycle": return "策略组循环"
         default: return kind
         }
     }

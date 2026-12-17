@@ -179,6 +179,29 @@ fn subscription_fixtures_conform_to_manifest() {
                     }
                 }
 
+                // Dead policy-group cycle compile_expect check (M4.13 T6).
+                if let Some(ce) = case.get("compile_expect")
+                    && ce.get("result").and_then(Value::as_str) == Some("error")
+                    && ce.get("error_code").and_then(Value::as_str) == Some("DeadGroupCycle")
+                {
+                    let err = compile_runtime_bin(&outcome.profile, 1)
+                        .expect_err(&format!("{rel}: expected DeadGroupCycle"));
+                    let msg = err.to_string();
+                    assert!(
+                        matches!(err, IrError::DeadGroupCycle { .. }),
+                        "{rel}: expected DeadGroupCycle, got {err:?}"
+                    );
+                    if let Some(substrs) = ce.get("message_contains").and_then(Value::as_array) {
+                        for s in substrs {
+                            let needle = s.as_str().expect("needle");
+                            assert!(
+                                msg.contains(needle),
+                                "{rel}: DeadGroupCycle message '{msg}' missing '{needle}'"
+                            );
+                        }
+                    }
+                }
+
                 // Detour cycle compile_expect check.
                 if let Some(ce) = case.get("compile_expect")
                     && ce.get("result").and_then(Value::as_str) == Some("error")

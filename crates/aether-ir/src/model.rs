@@ -67,6 +67,11 @@ pub enum IrError {
 
     #[error("runtime encode error: {0}")]
     RuntimeEncode(String),
+
+    /// Policy groups reference each other in a cycle and none of them can
+    /// reach a node or built-in target (M4.13 T6, ADR-0018 §6).
+    #[error("policy groups reference each other with no usable exit: {cycle}")]
+    DeadGroupCycle { cycle: String },
 }
 
 /// Rule match target in the canonical IR.
@@ -454,9 +459,23 @@ pub fn resolve_detours(
 /// Converts a validated [`ProfileIR`] into a [`RuntimeProfile`] ready for
 /// `aether_runtime::encode_runtime_profile`.
 ///
-/// Runs [`check_detour_cycles`] first and returns [`IrError::CircularDetour`] on cycle.
+/// Runs [`check_detour_cycles`] first and returns [`IrError::CircularDetour`] on cycle,
+/// then rejects policy-group cycles with no usable exit ([`IrError::DeadGroupCycle`]).
 pub fn to_runtime_profile(ir: &ProfileIR, generation: u64) -> Result<RuntimeProfile, IrError> {
     check_detour_cycles(&ir.nodes)?;
+    if let Some(cycle) = crate::group_graph::analyze_groups(&ir.groups, &ir.nodes)
+        .dead_cycles
+        .into_iter()
+        .next()
+    {
+        let mut names = cycle;
+        if let Some(first) = names.first().cloned() {
+            names.push(first);
+        }
+        return Err(IrError::DeadGroupCycle {
+            cycle: names.join(" → "),
+        });
+    }
 
     let mut known_ids: HashSet<&str> = HashSet::with_capacity(ir.nodes.len());
     let mut name_to_id: HashMap<&str, &str> = HashMap::with_capacity(ir.nodes.len() * 2);
