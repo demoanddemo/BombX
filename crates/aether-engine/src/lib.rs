@@ -10,6 +10,7 @@ pub mod error;
 pub mod generation;
 pub mod hysteria2;
 pub mod inbound;
+pub mod logfile;
 pub mod netpolicy;
 pub mod outbound;
 pub mod proxy_basic;
@@ -53,6 +54,15 @@ pub mod limits {
     /// Routing decisions kept for the rule debugger's decision chain (ADR-0015);
     /// about 400 B each.
     pub const DECISION_LOG_CAPACITY: usize = 256;
+    // Persistent log (ADR-0020, Q27 / Q28).
+    /// Log lines buffered in memory before a write.
+    pub const LOG_BUFFER_BYTES: usize = 64 * 1024;
+    /// Buffered log lines are written at least this often.
+    pub const LOG_FLUSH_SECS: u64 = 5;
+    /// All day files together; the oldest go first.
+    pub const LOG_TOTAL_MAX_BYTES: u64 = 20 * 1024 * 1024;
+    /// Days kept when the user has not chosen (1 / 3 / 7).
+    pub const LOG_DEFAULT_RETENTION_DAYS: u32 = 3;
     /// UDP NAT LRU capacity.
     pub const UDP_NAT_CAPACITY: usize = 2048;
     /// UDP NAT idle timeout.

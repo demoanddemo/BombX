@@ -85,6 +85,27 @@ enum RouteDecision {
 /// to telemetry subscribers (only when someone listens).
 fn emit_conn(hub: &TelemetryHub, generation: u64, summary: IpcConnectionSummary) {
     DecisionLog::global().update(&summary);
+    if !summary.is_active {
+        // Connection log (ADR-0020); a no-op unless the user turned it on.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        crate::logfile::connection(&crate::logfile::ConnRecord {
+            host: if summary.host.is_empty() {
+                summary.dst_ip.clone().unwrap_or_default()
+            } else {
+                summary.host.clone()
+            },
+            port: summary.dst_port,
+            udp: summary.is_udp,
+            rule: summary.rule_priority,
+            chain: summary.outbound_chain.clone(),
+            up: summary.upload_bytes,
+            down: summary.download_bytes,
+            ms: now.saturating_sub(summary.started_at_ms),
+            error: summary.error_reason.clone(),
+        });
+    }
     if hub.subscriber_count() > 0 {
         hub.publish(IpcEvent::ConnectionBatch {
             generation,

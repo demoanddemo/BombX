@@ -115,6 +115,12 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `list_recent_connections(&self, limit: u16) -> Result<Vec<ConnectionSummary>, AetherError>`
 - `audit_rules(&self) -> Result<RuleAuditReport, AetherError>`
 - `export_config_format(&self, format: String) -> Result<String, AetherError>`
+- `get_log_settings(&self) -> LogSettings`
+- `set_log_settings(&self, settings: LogSettings) -> Result<(), AetherError>`
+- `list_log_days(&self) -> Vec<LogDay>`
+- `read_log(&self, day: String, kind: Option<LogKind>, keyword: Option<String>, offset: u32, limit: u32) -> Result<LogPage, AetherError>`
+- `export_log(&self, day: Option<String>) -> Result<String, AetherError>`
+- `delete_logs(&self) -> Result<u32, AetherError>`
 - `list_network_policies(&self) -> Result<Vec<NetworkPolicy>, AetherError>`
 - `save_network_policy(&self, policy: NetworkPolicy) -> Result<NetworkPolicy, AetherError>`
 - `delete_network_policy(&self, id: String) -> Result<(), AetherError>`
@@ -196,6 +202,11 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `NetworkRouteMode` | `Rule`, `Global { … }`, `Direct` |
 | struct | `NetworkSelection` | `group: String`, `target: String` |
 | struct | `NetworkPolicy` | `id: String`, `name: String`, `enabled: bool`, `matcher: NetworkMatch`, `mode: Option<NetworkRouteMode>`, `selections: Vec<NetworkSelection>`, `disconnect_vpn: bool`, `issues: Vec<String>` |
+| struct | `LogSettings` | `events_enabled: bool`, `connections_enabled: bool`, `retention_days: u32`, `utc_offset_minutes: i32` |
+| enum | `LogKind` | `Event`, `Connection` |
+| struct | `LogDay` | `day: String`, `bytes: u64` |
+| struct | `LogEntry` | `t_ms: u64`, `kind: LogKind`, `level: String`, `message: String`, `chain: Vec<String>`, `upload_bytes: u64`, `download_bytes: u64`, `duration_ms: u64`, `error: Option<String>` |
+| struct | `LogPage` | `entries: Vec<LogEntry>`, `total: u32` |
 | enum | `ExportFormat` | `Clash`, `SingBox`, `Surge`, `Shadowrocket`, `QuantumultX`, `Loon` |
 | struct | `ExportResult` | `text: String`, `file_name: String`, `unsupported: Vec<String>`, `includes_secrets: bool` |
 | enum | `CompileWarningCode` | `UnsupportedRuleType`, `UnsupportedMatcher`, `DeadRuleAfterMatch`, `UnknownTarget`, `GeoDataUnavailable`, `EmptyRuleSet`, `ApproximateMatch` |

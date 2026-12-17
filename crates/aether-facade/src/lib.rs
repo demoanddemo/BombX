@@ -30,6 +30,8 @@ mod geo_data;
 #[cfg(feature = "control-plane")]
 mod guard;
 #[cfg(feature = "control-plane")]
+mod logs;
+#[cfg(feature = "control-plane")]
 mod module_audit;
 #[cfg(feature = "control-plane")]
 mod network_policy;
@@ -552,6 +554,60 @@ pub struct NetworkPolicy {
     /// Filled by `list_network_policies`: groups / targets missing from the
     /// current configuration (those parts are ignored). Ignored on save.
     pub issues: Vec<String>,
+}
+
+/// What the tunnel records in the persistent log (M4.14, ADR-0020).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogSettings {
+    /// Start / stop, network and Wi-Fi rule switches, config updates, errors. Default on.
+    pub events_enabled: bool,
+    /// One line per finished connection (a browsing history; only on this
+    /// device). Default off (Q27).
+    pub connections_enabled: bool,
+    /// 1, 3 or 7; default 3 (Q28).
+    pub retention_days: u32,
+    /// Local time minus UTC in minutes; the shell fills it in on every save
+    /// so day files follow the local date.
+    pub utc_offset_minutes: i32,
+}
+
+/// Kind of a persistent log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogKind {
+    Event,
+    Connection,
+}
+
+/// One day file of the persistent log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogDay {
+    /// `YYYY-MM-DD` (local date).
+    pub day: String,
+    pub bytes: u64,
+}
+
+/// One persistent log line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub t_ms: u64,
+    pub kind: LogKind,
+    /// `info`, `warn` or `error`.
+    pub level: String,
+    pub message: String,
+    /// Connection lines: policy chain, e.g. `["Proxy", "HK 01"]`.
+    pub chain: Vec<String>,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub duration_ms: u64,
+    pub error: Option<String>,
+}
+
+/// A page of [`LogEntry`], newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogPage {
+    pub entries: Vec<LogEntry>,
+    /// Lines matching the filter in the whole day.
+    pub total: u32,
 }
 
 /// Target format of [`ControlPlaneFacade::export_profile`] (M4.14).
@@ -8676,6 +8732,52 @@ impl ControlPlaneFacade {
         control_plane_impl::export_config_format(&guard, &format)
     }
 
+    /// What the tunnel records in the persistent log (ADR-0020).
+    pub fn get_log_settings(&self) -> LogSettings {
+        crate::logs::get_settings(&self.shared_dir)
+    }
+
+    /// Saves the log settings; the tunnel applies them within a few seconds.
+    pub fn set_log_settings(&self, settings: LogSettings) -> Result<(), AetherError> {
+        crate::logs::set_settings(&self.shared_dir, &settings)
+    }
+
+    /// Days that have a log file, newest first.
+    pub fn list_log_days(&self) -> Vec<LogDay> {
+        crate::logs::list_days(&self.shared_dir)
+    }
+
+    /// One page of `day`'s log, newest first, filtered by kind and keyword.
+    /// `limit` is capped at 500.
+    pub fn read_log(
+        &self,
+        day: String,
+        kind: Option<LogKind>,
+        keyword: Option<String>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<LogPage, AetherError> {
+        crate::logs::read(
+            &self.shared_dir,
+            &day,
+            kind,
+            keyword.as_deref(),
+            offset,
+            limit,
+        )
+    }
+
+    /// The log of `day` (or all days) as JSON lines, redacted again, for
+    /// the share sheet.
+    pub fn export_log(&self, day: Option<String>) -> Result<String, AetherError> {
+        crate::logs::export(&self.shared_dir, day.as_deref())
+    }
+
+    /// Deletes every log file; returns how many days were deleted.
+    pub fn delete_logs(&self) -> Result<u32, AetherError> {
+        crate::logs::delete_all(&self.shared_dir)
+    }
+
     /// Per-network rules in priority order, each with `issues` for parts the
     /// current configuration cannot satisfy (M4.14, ADR-0019).
     pub fn list_network_policies(&self) -> Result<Vec<NetworkPolicy>, AetherError> {
@@ -9074,6 +9176,10 @@ mod data_plane_impl {
                     IpcRequest::ReloadRuntime { generation } => {
                         match self.generations.reload(&self.shared_dir, Some(generation)) {
                             Ok(gen_id) => {
+                                aether_engine::logfile::event(
+                                    aether_engine::logfile::Level::Info,
+                                    &format!("配置已更新（第 {gen_id} 代）"),
+                                );
                                 if let Some(loaded) = self.generations.current() {
                                     self.selections
                                         .restore_from_shared_dir(&self.shared_dir, &loaded.profile);
@@ -9240,6 +9346,8 @@ mod data_plane_impl {
         pub shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
         /// Last network path reported by the shell (smart routing, S7).
         pub last_path: Mutex<Option<String>>,
+        /// Last Wi-Fi name from `notify_wifi`, to log only changes.
+        pub last_wifi: Mutex<Option<String>>,
         pub _runtime: tokio::runtime::Runtime,
     }
 
@@ -9328,6 +9436,27 @@ impl DataPlaneFacade {
             let _ = aether_ipc::server::run_server(ep_clone, handler, hub_clone, shutdown_rx).await;
         });
 
+        // Persistent log (ADR-0020): writer, network-rule switches, periodic flush.
+        aether_engine::logfile::init_global(&std::path::Path::new(&shared_dir).join("logs"));
+        aether_engine::netpolicy::set_switch_hook(Box::new(|sw| {
+            let msg = match (&sw.from, &sw.to) {
+                (_, Some(to)) => format!("网络规则生效：{to}"),
+                (Some(from), None) => format!("网络规则「{from}」不再适用，恢复配置本身的设置"),
+                (None, None) => return,
+            };
+            aether_engine::logfile::event(aether_engine::logfile::Level::Info, &msg);
+        }));
+        runtime.spawn(async {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(
+                aether_engine::limits::LOG_FLUSH_SECS,
+            ));
+            loop {
+                tick.tick().await;
+                aether_engine::logfile::flush();
+            }
+        });
+        aether_engine::logfile::event(aether_engine::logfile::Level::Info, "隧道已启动");
+
         let tailscale_mgr =
             aether_engine::tailscale::TailscaleManager::new(std::path::PathBuf::from(&shared_dir));
         tailscale_mgr.spawn_background(runtime.handle());
@@ -9380,6 +9509,7 @@ impl DataPlaneFacade {
                 inbound_handle: std::sync::Mutex::new(inbound_handle),
                 shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
                 last_path: std::sync::Mutex::new(None),
+                last_wifi: std::sync::Mutex::new(None),
                 _runtime: runtime,
             },
         })
@@ -9429,6 +9559,16 @@ impl DataPlaneFacade {
         let low_data = interface_name.ends_with("|1") || interface_name.ends_with("|true");
         rt.with_core(|c| c.set_low_data(low_data));
         if changed {
+            aether_engine::logfile::event(
+                aether_engine::logfile::Level::Info,
+                if is_cellular {
+                    "网络切换：蜂窝网络"
+                } else {
+                    "网络切换：Wi-Fi 或有线"
+                },
+            );
+        }
+        if changed {
             let _guard = self.inner._runtime.enter();
             let kind = if is_cellular {
                 aether_engine::smart::NetKind::Cellular
@@ -9444,6 +9584,17 @@ impl DataPlaneFacade {
     /// not on Wi-Fi or the name is unavailable. Per-network rules
     /// (ADR-0019) are re-evaluated for new connections; existing ones stay.
     pub fn notify_wifi(&self, ssid: Option<String>) {
+        let changed = self.inner.last_wifi.lock().is_ok_and(|mut last| {
+            let changed = *last != ssid;
+            last.clone_from(&ssid);
+            changed
+        });
+        if changed && let Some(name) = &ssid {
+            aether_engine::logfile::event(
+                aether_engine::logfile::Level::Info,
+                &format!("已连上 Wi-Fi「{name}」"),
+            );
+        }
         aether_engine::netpolicy::NetworkPolicyState::global().set_wifi(ssid);
     }
 
@@ -9456,6 +9607,7 @@ impl DataPlaneFacade {
     /// routing stops probing and writes its stats (S7).
     pub fn sleep(&self) {
         aether_engine::smart::runtime::SmartRuntime::global().sleep();
+        aether_engine::logfile::flush();
     }
 
     /// The tunnel woke up (`NEPacketTunnelProvider.wake`).
@@ -9484,6 +9636,8 @@ impl DataPlaneFacade {
             handle.stop();
         }
         aether_engine::smart::runtime::SmartRuntime::global().maybe_flush(true);
+        aether_engine::logfile::event(aether_engine::logfile::Level::Info, "隧道已停止");
+        aether_engine::logfile::flush();
         if let Ok(mut pump) = self.inner.pump_handle.lock() {
             pump.stop();
         }

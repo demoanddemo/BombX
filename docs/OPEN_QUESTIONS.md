@@ -184,3 +184,17 @@
 - **选项**：(a) 本地规则（去掉兜底）→ 远程规则 → 兜底；(b) 远程在前。
 - **推荐**：(a)。用户手写的本地规则通常是为了覆盖订阅来的规则；兜底必须最后。维护者用自己的配置对照原 App 时若发现不一致再改。
 - **状态**：provisional
+
+### Q31 数据面日志的脱敏代码从哪来（M4.14 T7）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **背景**：ADR-0020 要求隧道写日志前先经 `LogRedactor` 脱敏，但它在 `aether-storage` 里，数据面不能链接这个 crate（SPEC §3.2）。
+- **选项**：(a) `aether-engine::logfile` 用 `#[path]` 编译同一份 `aether-storage/src/redactor.rs`，一份源码两处编译；(b) 抽一个只有脱敏的小 crate，两边都依赖（新 crate，要 ADR）；(c) 数据面另写一份。
+- **推荐**：(a)。不增加依赖，规则只有一份；`check_feature_isolation.sh` 照样通过。以后若脱敏要用到 storage 里的别的东西，再改成 (b)。
+- **状态**：provisional
+
+### Q32 日志文件按本地日期切分要的时区（M4.14 T7）
+- **阻塞**：不阻塞；按推荐先实现，标 provisional。
+- **背景**：两个进程都没有时区库，隧道里也读不到系统时区。
+- **选项**：(a) `LogSettings` 带 `utc_offset_minutes`，App 每次保存设置（以及启动时）填当前时区；(b) 数据面新增 `notify_time_zone`；(c) 按 UTC 切分。
+- **推荐**：(a)。不加接口；跨时区旅行时，下次打开 App 就更新。没设置过时按 UTC。
+- **状态**：provisional
