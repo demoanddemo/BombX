@@ -907,6 +907,10 @@ pub struct ImportReport {
     pub imported_groups: u32,
     pub imported_rules: u32,
     pub warnings: Vec<ParseWarning>,
+    pub skipped_sections: Vec<SkippedSectionView>,
+    pub remote_lists_total: u32,
+    pub remote_lists_fetched: u32,
+    pub network_policies_added: u32,
 }
 
 impl From<aether_facade::ImportReport> for ImportReport {
@@ -917,6 +921,306 @@ impl From<aether_facade::ImportReport> for ImportReport {
             imported_groups: v.imported_groups,
             imported_rules: v.imported_rules,
             warnings: v.warnings.into_iter().map(Into::into).collect(),
+            skipped_sections: v.skipped_sections.into_iter().map(Into::into).collect(),
+            remote_lists_total: v.remote_lists_total,
+            remote_lists_fetched: v.remote_lists_fetched,
+            network_policies_added: v.network_policies_added,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SkippedSectionView {
+    pub name: String,
+    pub lines: u32,
+}
+
+impl From<aether_facade::SkippedSectionView> for SkippedSectionView {
+    fn from(v: aether_facade::SkippedSectionView) -> Self {
+        Self {
+            name: v.name,
+            lines: v.lines,
+        }
+    }
+}
+
+// --- M4.14: export ---------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ExportFormat {
+    Clash,
+    SingBox,
+    Surge,
+    Shadowrocket,
+    QuantumultX,
+    Loon,
+}
+
+impl From<ExportFormat> for aether_facade::ExportFormat {
+    fn from(v: ExportFormat) -> Self {
+        match v {
+            ExportFormat::Clash => Self::Clash,
+            ExportFormat::SingBox => Self::SingBox,
+            ExportFormat::Surge => Self::Surge,
+            ExportFormat::Shadowrocket => Self::Shadowrocket,
+            ExportFormat::QuantumultX => Self::QuantumultX,
+            ExportFormat::Loon => Self::Loon,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ExportResult {
+    pub text: String,
+    pub file_name: String,
+    pub unsupported: Vec<String>,
+    pub includes_secrets: bool,
+}
+
+impl From<aether_facade::ExportResult> for ExportResult {
+    fn from(v: aether_facade::ExportResult) -> Self {
+        Self {
+            text: v.text,
+            file_name: v.file_name,
+            unsupported: v.unsupported,
+            includes_secrets: v.includes_secrets,
+        }
+    }
+}
+
+// --- M4.14: per-network policies (ADR-0019) ---------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NetworkMatch {
+    Wifi { ssid: String },
+    AnyWifi,
+    Cellular,
+}
+
+impl From<aether_facade::NetworkMatch> for NetworkMatch {
+    fn from(v: aether_facade::NetworkMatch) -> Self {
+        match v {
+            aether_facade::NetworkMatch::Wifi { ssid } => Self::Wifi { ssid },
+            aether_facade::NetworkMatch::AnyWifi => Self::AnyWifi,
+            aether_facade::NetworkMatch::Cellular => Self::Cellular,
+        }
+    }
+}
+
+impl From<NetworkMatch> for aether_facade::NetworkMatch {
+    fn from(v: NetworkMatch) -> Self {
+        match v {
+            NetworkMatch::Wifi { ssid } => Self::Wifi { ssid },
+            NetworkMatch::AnyWifi => Self::AnyWifi,
+            NetworkMatch::Cellular => Self::Cellular,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NetworkRouteMode {
+    Rule,
+    Global { group: String },
+    Direct,
+}
+
+impl From<aether_facade::NetworkRouteMode> for NetworkRouteMode {
+    fn from(v: aether_facade::NetworkRouteMode) -> Self {
+        match v {
+            aether_facade::NetworkRouteMode::Rule => Self::Rule,
+            aether_facade::NetworkRouteMode::Global { group } => Self::Global { group },
+            aether_facade::NetworkRouteMode::Direct => Self::Direct,
+        }
+    }
+}
+
+impl From<NetworkRouteMode> for aether_facade::NetworkRouteMode {
+    fn from(v: NetworkRouteMode) -> Self {
+        match v {
+            NetworkRouteMode::Rule => Self::Rule,
+            NetworkRouteMode::Global { group } => Self::Global { group },
+            NetworkRouteMode::Direct => Self::Direct,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NetworkSelection {
+    pub group: String,
+    pub target: String,
+}
+
+impl From<aether_facade::NetworkSelection> for NetworkSelection {
+    fn from(v: aether_facade::NetworkSelection) -> Self {
+        Self {
+            group: v.group,
+            target: v.target,
+        }
+    }
+}
+
+impl From<NetworkSelection> for aether_facade::NetworkSelection {
+    fn from(v: NetworkSelection) -> Self {
+        Self {
+            group: v.group,
+            target: v.target,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NetworkPolicy {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub matcher: NetworkMatch,
+    pub mode: Option<NetworkRouteMode>,
+    pub selections: Vec<NetworkSelection>,
+    pub disconnect_vpn: bool,
+    pub issues: Vec<String>,
+}
+
+impl From<aether_facade::NetworkPolicy> for NetworkPolicy {
+    fn from(v: aether_facade::NetworkPolicy) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            enabled: v.enabled,
+            matcher: v.matcher.into(),
+            mode: v.mode.map(Into::into),
+            selections: v.selections.into_iter().map(Into::into).collect(),
+            disconnect_vpn: v.disconnect_vpn,
+            issues: v.issues,
+        }
+    }
+}
+
+impl From<NetworkPolicy> for aether_facade::NetworkPolicy {
+    fn from(v: NetworkPolicy) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            enabled: v.enabled,
+            matcher: v.matcher.into(),
+            mode: v.mode.map(Into::into),
+            selections: v.selections.into_iter().map(Into::into).collect(),
+            disconnect_vpn: v.disconnect_vpn,
+            issues: v.issues,
+        }
+    }
+}
+
+// --- M4.14: persistent log (ADR-0020) --------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LogSettings {
+    pub events_enabled: bool,
+    pub connections_enabled: bool,
+    pub retention_days: u32,
+    pub utc_offset_minutes: i32,
+}
+
+impl From<aether_facade::LogSettings> for LogSettings {
+    fn from(v: aether_facade::LogSettings) -> Self {
+        Self {
+            events_enabled: v.events_enabled,
+            connections_enabled: v.connections_enabled,
+            retention_days: v.retention_days,
+            utc_offset_minutes: v.utc_offset_minutes,
+        }
+    }
+}
+
+impl From<LogSettings> for aether_facade::LogSettings {
+    fn from(v: LogSettings) -> Self {
+        Self {
+            events_enabled: v.events_enabled,
+            connections_enabled: v.connections_enabled,
+            retention_days: v.retention_days,
+            utc_offset_minutes: v.utc_offset_minutes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LogKind {
+    Event,
+    Connection,
+}
+
+impl From<aether_facade::LogKind> for LogKind {
+    fn from(v: aether_facade::LogKind) -> Self {
+        match v {
+            aether_facade::LogKind::Event => Self::Event,
+            aether_facade::LogKind::Connection => Self::Connection,
+        }
+    }
+}
+
+impl From<LogKind> for aether_facade::LogKind {
+    fn from(v: LogKind) -> Self {
+        match v {
+            LogKind::Event => Self::Event,
+            LogKind::Connection => Self::Connection,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LogDay {
+    pub day: String,
+    pub bytes: u64,
+}
+
+impl From<aether_facade::LogDay> for LogDay {
+    fn from(v: aether_facade::LogDay) -> Self {
+        Self {
+            day: v.day,
+            bytes: v.bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LogEntry {
+    pub t_ms: u64,
+    pub kind: LogKind,
+    pub level: String,
+    pub message: String,
+    pub chain: Vec<String>,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub duration_ms: u64,
+    pub error: Option<String>,
+}
+
+impl From<aether_facade::LogEntry> for LogEntry {
+    fn from(v: aether_facade::LogEntry) -> Self {
+        Self {
+            t_ms: v.t_ms,
+            kind: v.kind.into(),
+            level: v.level,
+            message: v.message,
+            chain: v.chain,
+            upload_bytes: v.upload_bytes,
+            download_bytes: v.download_bytes,
+            duration_ms: v.duration_ms,
+            error: v.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LogPage {
+    pub entries: Vec<LogEntry>,
+    pub total: u32,
+}
+
+impl From<aether_facade::LogPage> for LogPage {
+    fn from(v: aether_facade::LogPage) -> Self {
+        Self {
+            entries: v.entries.into_iter().map(Into::into).collect(),
+            total: v.total,
         }
     }
 }
@@ -1662,6 +1966,10 @@ pub struct TailscalePeerView {
     pub subnets: Vec<String>,
     pub is_exit_node: bool,
     pub home_derp: u16,
+    pub path: String,
+    pub endpoint: Option<String>,
+    pub rtt_ms: Option<u32>,
+    pub last_change_reason: String,
 }
 
 impl From<aether_facade::TailscalePeerView> for TailscalePeerView {
@@ -1672,6 +1980,10 @@ impl From<aether_facade::TailscalePeerView> for TailscalePeerView {
             subnets: v.subnets,
             is_exit_node: v.is_exit_node,
             home_derp: v.home_derp,
+            path: v.path,
+            endpoint: v.endpoint,
+            rtt_ms: v.rtt_ms,
+            last_change_reason: v.last_change_reason,
         }
     }
 }
@@ -2416,6 +2728,85 @@ impl ControlPlaneFacade {
 
     pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
         self.inner.export_config_format(format).map_err(Into::into)
+    }
+
+    pub fn export_profile(
+        &self,
+        format: ExportFormat,
+        include_secrets: bool,
+    ) -> Result<ExportResult, AetherError> {
+        self.inner
+            .export_profile(format.into(), include_secrets)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_network_policies(&self) -> Result<Vec<NetworkPolicy>, AetherError> {
+        self.inner
+            .list_network_policies()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn save_network_policy(&self, policy: NetworkPolicy) -> Result<NetworkPolicy, AetherError> {
+        self.inner
+            .save_network_policy(policy.into())
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn delete_network_policy(&self, id: String) -> Result<(), AetherError> {
+        self.inner.delete_network_policy(id).map_err(Into::into)
+    }
+
+    pub fn move_network_policy(&self, id: String, to_index: u32) -> Result<(), AetherError> {
+        self.inner
+            .move_network_policy(id, to_index)
+            .map_err(Into::into)
+    }
+
+    pub fn vpn_off_wifi_names(&self) -> Result<Vec<String>, AetherError> {
+        self.inner.vpn_off_wifi_names().map_err(Into::into)
+    }
+
+    pub fn get_log_settings(&self) -> LogSettings {
+        self.inner.get_log_settings().into()
+    }
+
+    pub fn set_log_settings(&self, settings: LogSettings) -> Result<(), AetherError> {
+        self.inner
+            .set_log_settings(settings.into())
+            .map_err(Into::into)
+    }
+
+    pub fn list_log_days(&self) -> Vec<LogDay> {
+        self.inner
+            .list_log_days()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub fn read_log(
+        &self,
+        day: String,
+        kind: Option<LogKind>,
+        keyword: Option<String>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<LogPage, AetherError> {
+        self.inner
+            .read_log(day, kind.map(Into::into), keyword, offset, limit)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn export_log(&self, day: Option<String>) -> Result<String, AetherError> {
+        self.inner.export_log(day).map_err(Into::into)
+    }
+
+    pub fn delete_logs(&self) -> Result<u32, AetherError> {
+        self.inner.delete_logs().map_err(Into::into)
     }
 
     pub fn diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError> {

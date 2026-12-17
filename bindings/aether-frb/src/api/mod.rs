@@ -3,14 +3,15 @@
 use aether_facade::{
     AetherError, AiApplyResult, AiConfigView, AiDiagnosisReport, AiRuleProposal, CompileSummary,
     ConfigFileView, ConfigVersionView, ConnectionSummary, ConnectionTrace, ControlPlaneFacade,
-    DailyTrafficView, DnsLookupResult, DomainPinEntry, DomainRouteExplanation, GeoDataSources,
-    GeoDataStatus, GroupView, HostMappingView, ImportReport, LocalProxyConfig, MemoryPressureLevel,
-    ModuleAuditReport, ModuleView, NodeView, PendingUpdate, ProtectedService, ProtectionReport,
-    RestoreResult, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleAuditReport,
-    RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView, SiteDiagnosis, SmartGroupStatus,
-    SmartNodeStats, SmartProbeResult, SmartSitePin, SpeedtestResult, SubscriptionImportOptions,
-    SubscriptionUpdateReport, SubscriptionView, TailscaleStatusView, TakeoverMode, TelemetryEvent,
-    TelemetrySink, TrafficTick, UnlockCheckReport,
+    DailyTrafficView, DnsLookupResult, DomainPinEntry, DomainRouteExplanation, ExportFormat,
+    ExportResult, GeoDataSources, GeoDataStatus, GroupView, HostMappingView, ImportReport,
+    LocalProxyConfig, LogDay, LogKind, LogPage, LogSettings, MemoryPressureLevel,
+    ModuleAuditReport, ModuleView, NetworkPolicy, NodeView, PendingUpdate, ProtectedService,
+    ProtectionReport, RestoreResult, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction,
+    RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView, SiteDiagnosis,
+    SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin, SpeedtestResult,
+    SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView, TailscaleStatusView,
+    TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -498,6 +499,66 @@ impl FrbControlPlane {
 
     pub fn export_config_format(&self, format: String) -> Result<String, AetherError> {
         self.inner.export_config_format(format)
+    }
+
+    pub fn export_profile(
+        &self,
+        format: ExportFormat,
+        include_secrets: bool,
+    ) -> Result<ExportResult, AetherError> {
+        self.inner.export_profile(format, include_secrets)
+    }
+
+    pub fn list_network_policies(&self) -> Result<Vec<NetworkPolicy>, AetherError> {
+        self.inner.list_network_policies()
+    }
+
+    pub fn save_network_policy(&self, policy: NetworkPolicy) -> Result<NetworkPolicy, AetherError> {
+        self.inner.save_network_policy(policy)
+    }
+
+    pub fn delete_network_policy(&self, id: String) -> Result<(), AetherError> {
+        self.inner.delete_network_policy(id)
+    }
+
+    pub fn move_network_policy(&self, id: String, to_index: u32) -> Result<(), AetherError> {
+        self.inner.move_network_policy(id, to_index)
+    }
+
+    pub fn vpn_off_wifi_names(&self) -> Result<Vec<String>, AetherError> {
+        self.inner.vpn_off_wifi_names()
+    }
+
+    #[frb(sync)]
+    pub fn get_log_settings(&self) -> LogSettings {
+        self.inner.get_log_settings()
+    }
+
+    pub fn set_log_settings(&self, settings: LogSettings) -> Result<(), AetherError> {
+        self.inner.set_log_settings(settings)
+    }
+
+    pub fn list_log_days(&self) -> Vec<LogDay> {
+        self.inner.list_log_days()
+    }
+
+    pub fn read_log(
+        &self,
+        day: String,
+        kind: Option<LogKind>,
+        keyword: Option<String>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<LogPage, AetherError> {
+        self.inner.read_log(day, kind, keyword, offset, limit)
+    }
+
+    pub fn export_log(&self, day: Option<String>) -> Result<String, AetherError> {
+        self.inner.export_log(day)
+    }
+
+    pub fn delete_logs(&self) -> Result<u32, AetherError> {
+        self.inner.delete_logs()
     }
 
     pub fn diagnose_site(&self, url_or_domain: String) -> Result<SiteDiagnosis, AetherError> {

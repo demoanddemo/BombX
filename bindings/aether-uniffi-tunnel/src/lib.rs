@@ -167,6 +167,11 @@ impl DataPlaneFacade {
             .map_err(Into::into)
     }
 
+    /// Current Wi-Fi name (`None` off Wi-Fi or unknown); per-network rules (ADR-0019).
+    pub fn notify_wifi(&self, ssid: Option<String>) {
+        self.inner.notify_wifi(ssid);
+    }
+
     pub fn notify_power_state(&self, is_screen_on: bool, is_low_power_mode: bool) {
         self.inner
             .notify_power_state(is_screen_on, is_low_power_mode);
