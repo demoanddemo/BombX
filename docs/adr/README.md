@@ -14,6 +14,6 @@
 | 0014 | REALITY 客户端发送 X25519MLKEM768 混合密钥 | Accepted |
 | 0015 | 决策链：数据面决策日志与 IPC 追加请求 | Proposed |
 | 0016 | `runtime.bin` schema v2：DNS 扩展字段 | Proposed |
-| 0019 | 按 Wi-Fi 名自动切换：`runtime.bin` schema 4 与数据面覆盖层 | Proposed |
-| 0020 | 持久日志：位置、格式、写入方式与隐私 | Proposed |
-| 0021 | Tailscale 直连：端点上报、IPv6、按往返时间选路、切网重打 | Proposed |
+| 0019 | 按 Wi-Fi 名自动切换：`runtime.bin` schema 4 与数据面覆盖层 | Accepted |
+| 0020 | 持久日志：位置、格式、写入方式与隐私 | Accepted |
+| 0021 | Tailscale 直连：端点上报、IPv6、按往返时间选路、切网重打 | Accepted |

@@ -204,5 +204,6 @@ pub fn parse_sip008(root: &Value) -> Result<ParseOutcome, IrError> {
             dns: Default::default(),
         },
         warnings,
+        extras: crate::model::ImportExtras::default(),
     })
 }

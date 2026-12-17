@@ -92,6 +92,7 @@ pub fn parse_uri_list(input: &str) -> Result<ParseOutcome, IrError> {
             dns: Default::default(),
         },
         warnings,
+        extras: crate::model::ImportExtras::default(),
     })
 }
 

@@ -1166,6 +1166,141 @@
           "Backup"
         ]
       }
+    },
+    {
+      "file": "quanx/valid.conf",
+      "detected_format": "QuantumultX",
+      "note": "M4.14 T1: QX sections, `proxy` synthesized as a select group, rewrite/mitm skipped, filter_remote as RULE-SET before final",
+      "expect": {
+        "result": "ok",
+        "nodes": 5,
+        "groups": 6,
+        "rules": 13,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 5,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Node",
+            "index": 6,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Node",
+            "index": 7,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Rule",
+            "index": 8,
+            "code": "MalformedRule"
+          }
+        ]
+      },
+      "node_checks": [
+        {
+          "name": "HK SS",
+          "protocol": "Shadowsocks",
+          "server": "198.51.100.21",
+          "port": 8388,
+          "region_tag": "HK"
+        },
+        {
+          "name": "US VLESS",
+          "protocol": "Vless",
+          "server": "203.0.113.40",
+          "port": 443
+        },
+        {
+          "name": "SG Hy2",
+          "protocol": "Hysteria2",
+          "server": "hy.example.com",
+          "port": 8443
+        }
+      ],
+      "group_checks": [
+        {
+          "name": "Proxy",
+          "strategy": "Manual"
+        },
+        {
+          "name": "Auto",
+          "strategy": "SmartAuto"
+        },
+        {
+          "name": "Fallback",
+          "strategy": "Fallback"
+        },
+        {
+          "name": "RR",
+          "strategy": "LoadBalance"
+        }
+      ]
+    },
+    {
+      "file": "loon/valid.conf",
+      "detected_format": "Loon",
+      "note": "M4.14 T2: quoted positional credentials (comma inside a password), remote filter, ssid group, skipped Rewrite/Script/Plugin/MITM",
+      "expect": {
+        "result": "ok",
+        "nodes": 6,
+        "groups": 5,
+        "rules": 11,
+        "warnings": [
+          {
+            "scope": "Node",
+            "index": 6,
+            "code": "UnsupportedOption"
+          },
+          {
+            "scope": "Node",
+            "index": 7,
+            "code": "InvalidPort"
+          },
+          {
+            "scope": "Node",
+            "index": 8,
+            "code": "UnknownScheme"
+          },
+          {
+            "scope": "Group",
+            "index": 2,
+            "code": "UnknownGroupMember"
+          },
+          {
+            "scope": "Rule",
+            "index": 5,
+            "code": "MalformedRule"
+          }
+        ]
+      },
+      "node_checks": [
+        {
+          "name": "HK SS",
+          "protocol": "Shadowsocks",
+          "server": "198.51.100.21",
+          "port": 8388,
+          "region_tag": "HK"
+        },
+        {
+          "name": "Home Socks",
+          "protocol": "Socks5",
+          "server": "192.0.2.72",
+          "port": 1080
+        }
+      ],
+      "group_checks": [
+        {
+          "name": "Select",
+          "strategy": "Manual"
+        },
+        {
+          "name": "Auto",
+          "strategy": "SmartAuto"
+        }
+      ]
     }
   ]
 }

@@ -10,10 +10,13 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod clash;
+mod conf_common;
 pub mod dns_parse;
 pub mod geo;
 pub mod group_graph;
+pub mod loon;
 pub mod model;
+pub mod quanx;
 pub mod region;
 pub mod rule_parse;
 pub mod shadowrocket;
@@ -24,10 +27,11 @@ pub mod util;
 
 pub use group_graph::{GroupGraphReport, analyze_groups};
 pub use model::{
-    DetectedFormat, IrError, IrGroup, IrNetwork, IrNode, IrRule, IrRuleExpr, IrSmartConfig,
-    IrWeightRule, ParseOutcome, ParseWarning, ParseWarningCode, ProfileIR, RuleTarget,
-    WarningScope, check_detour_cycles, parse_builtin_target, parse_policy_priority,
-    resolve_detours, to_runtime_profile,
+    DetectedFormat, ImportExtras, IrError, IrGroup, IrNetwork, IrNetworkMatch, IrNetworkPolicy,
+    IrNode, IrRule, IrRuleExpr, IrSmartConfig, IrWeightRule, ParseOutcome, ParseWarning,
+    ParseWarningCode, ProfileIR, RemoteResource, RuleTarget, SkippedSection, WarningScope,
+    check_detour_cycles, parse_builtin_target, parse_policy_priority, resolve_detours,
+    to_runtime_profile,
 };
 pub use region::extract_region_tag;
 
@@ -36,14 +40,42 @@ pub use region::extract_region_tag;
 /// Detection order:
 /// 1. JSON (SIP008 vs sing-box)
 /// 2. Clash YAML (contains `proxies:`)
-/// 3. Shadowrocket `.conf` (contains `[Proxy]`)
+/// 3. Quantumult X `.conf`, then Loon `.conf`, then Shadowrocket / Surge `.conf` (contains `[Proxy]`)
 /// 4. Whole-document Base64 (standard or URL-safe, padded or unpadded) -> recursive
 /// 5. Plain-text URI list
 pub fn parse_subscription(raw: &str) -> Result<ParseOutcome, IrError> {
-    parse_subscription_inner(raw, 0)
+    parse_subscription_inner(raw, 0, &std::collections::HashMap::new())
 }
 
-fn parse_subscription_inner(raw: &str, depth: u8) -> Result<ParseOutcome, IrError> {
+/// Like [`parse_subscription`], with the bodies of the document's remote
+/// node lists (URL → body, from [`remote_proxy_urls`]) already fetched by
+/// the caller. Only Quantumult X and Loon documents use them (M4.14).
+pub fn parse_subscription_with_remote(
+    raw: &str,
+    remote: &std::collections::HashMap<String, String>,
+) -> Result<ParseOutcome, IrError> {
+    parse_subscription_inner(raw, 0, remote)
+}
+
+/// Remote node lists a Quantumult X (`[server_remote]`) or Loon
+/// (`[Remote Proxy]`) document refers to; empty for other formats.
+#[must_use]
+pub fn remote_proxy_urls(raw: &str) -> Vec<RemoteResource> {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if quanx::looks_like_quanx(trimmed) {
+        return quanx::remote_urls(trimmed);
+    }
+    if loon::looks_like_loon(trimmed) {
+        return loon::remote_urls(trimmed);
+    }
+    Vec::new()
+}
+
+fn parse_subscription_inner(
+    raw: &str,
+    depth: u8,
+    remote: &std::collections::HashMap<String, String>,
+) -> Result<ParseOutcome, IrError> {
     let trimmed = raw.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err(IrError::ParseFailed("empty subscription input".to_string()));
@@ -77,6 +109,16 @@ fn parse_subscription_inner(raw: &str, depth: u8) -> Result<ParseOutcome, IrErro
         return clash::parse_clash_yaml(trimmed);
     }
 
+    // 3a. Quantumult X `.conf` (`[server_local]`, `[policy]`, ...)
+    if quanx::looks_like_quanx(trimmed) {
+        return quanx::parse_quanx_conf(trimmed, remote);
+    }
+
+    // 3b. Loon `.conf` (Loon-only sections or quoted positional credentials)
+    if loon::looks_like_loon(trimmed) {
+        return loon::parse_loon_conf(trimmed, remote);
+    }
+
     // 3. Shadowrocket `.conf` (line equal to `[Proxy]`)
     if looks_like_shadowrocket_conf(trimmed) {
         return shadowrocket::parse_shadowrocket_conf(trimmed);
@@ -87,7 +129,7 @@ fn parse_subscription_inner(raw: &str, depth: u8) -> Result<ParseOutcome, IrErro
         && !trimmed.contains("://")
         && let Some(decoded_bytes) = util::decode_base64_flexible(trimmed)
         && let Ok(decoded_str) = String::from_utf8(decoded_bytes)
-        && let Ok(outcome) = parse_subscription_inner(&decoded_str, depth + 1)
+        && let Ok(outcome) = parse_subscription_inner(&decoded_str, depth + 1, remote)
     {
         return Ok(outcome);
     }

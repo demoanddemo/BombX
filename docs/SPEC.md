@@ -160,7 +160,7 @@ aether-proxy/
 4. SIP008 JSON。
 5. sing-box JSON（`outbounds`）。
 
-**格式识别顺序**：JSON（区分 SIP008 与 sing-box）→ YAML 且含 `proxies:` → INI 且含 `[Proxy]` → 整体 Base64 解码后再递归识别 → 明文 URI 列表。全部失败时返回 `ParseFailed`。
+**格式识别顺序**：JSON（区分 SIP008 与 sing-box）→ YAML 且含 `proxies:` → Quantumult X（含 `[server_local]` / `[server_remote]` / `[policy]` / `[filter_local]` / `[filter_remote]` 段，M4.14）→ Loon（含 `[Remote Proxy]` / `[Remote Filter]` / `[Remote Rule]` / `[Plugin]` 段，或 `[Proxy]` 行带引号的按位置凭据，M4.14）→ INI 且含 `[Proxy]` → 整体 Base64 解码后再递归识别 → 明文 URI 列表。全部失败时返回 `ParseFailed`。
 
 **单条容错（MUST）**：遇到未知协议、缺字段、非法端口或地址、坏的 Base64/JSON 时，**禁止** panic 或中断导入。必须跳过该条，并追加一条 `ParseWarning`（`code` 取自 `ParseWarningCode`）。只有整份文档无法识别或无法解析（例如 YAML 语法错误）时才返回 `ParseFailed`。
 
@@ -173,6 +173,8 @@ aether-proxy/
 | Shadowrocket | `[Proxy]` / `[Proxy Group]` / `[Rule]` 段内非空、非注释行的序号 |
 | SIP008 | `servers` 数组下标 |
 | sing-box | `outbounds` 数组下标 |
+| Quantumult X | 节点：`[server_local]` 行序号；组：`[policy]` 行序号；规则：`[filter_local]` 行序号，之后接着数 `[filter_remote]` |
+| Loon | 节点：`[Proxy]` 行序号；组：`[Proxy Group]` 行序号；规则：`[Rule]` 行序号，之后接着数 `[Remote Rule]` |
 
 **去重**：去重键为（协议、server 小写、port、凭据），重复项保留首次出现的那个，后续每个重复项各给一条 `DuplicateNode` 告警。
 

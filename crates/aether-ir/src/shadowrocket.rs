@@ -324,6 +324,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
             dns,
         },
         warnings,
+        extras: crate::model::ImportExtras::default(),
     })
 }
 
@@ -405,6 +406,31 @@ fn parse_sr_proxy_line(line: &str, index: u32) -> Result<IrNode, ParseWarning> {
         }
     }
 
+    build_conf_node(name, &ptype, server, port, &kv, &positional, index)
+}
+
+/// Builds a node from a Surge / Shadowrocket-style key-value map; also used
+/// by the Quantumult X and Loon parsers, which translate their own keys into
+/// these names first. Extra keys understood here (not Shadowrocket syntax):
+/// `reality-public-key`, `reality-short-id`, `alpn` (comma-free, `|`-separated),
+/// `hop-ports`, `hop-interval`, `down-mbps`, `up-mbps`.
+pub(crate) fn build_conf_node(
+    name: String,
+    ptype: &str,
+    server: &str,
+    port: u16,
+    kv: &HashMap<String, String>,
+    positional: &[String],
+    index: u32,
+) -> Result<IrNode, ParseWarning> {
+    let warn = |code: ParseWarningCode, detail: &str| ParseWarning {
+        scope: WarningScope::Node,
+        index,
+        raw_name: Some(name.clone()),
+        code,
+        detail: detail.to_string(),
+    };
+    let ptype = ptype.to_ascii_lowercase();
     let req_kv = |keys: &[&str]| -> Result<String, ParseWarning> {
         for &k in keys {
             if let Some(v) = kv.get(k).filter(|s| !s.is_empty()) {
@@ -458,10 +484,10 @@ fn parse_sr_proxy_line(line: &str, index: u32) -> Result<IrNode, ParseWarning> {
             password: req_kv(&["password", "auth"])?,
             obfs_type: kv.get("obfs").cloned(),
             obfs_password: kv.get("obfs-password").cloned(),
-            up_mbps: None,
-            down_mbps: None,
-            hop_ports: None,
-            hop_interval_secs: None,
+            up_mbps: kv.get("up-mbps").and_then(|v| v.parse().ok()),
+            down_mbps: kv.get("down-mbps").and_then(|v| v.parse().ok()),
+            hop_ports: kv.get("hop-ports").cloned(),
+            hop_interval_secs: kv.get("hop-interval").and_then(|v| v.parse().ok()),
         },
         "tuic" => ProtocolConfig::Tuic {
             uuid: req_kv(&["uuid"])?,
@@ -504,7 +530,12 @@ fn parse_sr_proxy_line(line: &str, index: u32) -> Result<IrNode, ParseWarning> {
             idle_session_timeout_secs: None,
             min_idle_session: None,
         },
-        _ => unreachable!(),
+        other => {
+            return Err(warn(
+                ParseWarningCode::UnknownScheme,
+                &format!("unsupported proxy type '{other}'"),
+            ));
+        }
     };
 
     let default_tls = matches!(
@@ -517,12 +548,28 @@ fn parse_sr_proxy_line(line: &str, index: u32) -> Result<IrNode, ParseWarning> {
     let tls = if tls_enabled {
         Some(TlsConfig {
             server_name: kv.get("sni").cloned(),
-            alpn: Vec::new(),
+            alpn: kv
+                .get("alpn")
+                .map(|v| {
+                    v.split('|')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             insecure: kv
                 .get("skip-cert-verify")
                 .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
-            fingerprint: None,
-            reality: None,
+            fingerprint: kv.get("client-fingerprint").cloned(),
+            reality: kv
+                .get("reality-public-key")
+                .filter(|v| !v.is_empty())
+                .map(|pk| aether_runtime::RealityConfig {
+                    public_key: pk.clone(),
+                    short_id: kv.get("reality-short-id").cloned(),
+                    spider_x: None,
+                }),
         })
     } else {
         None
@@ -531,7 +578,7 @@ fn parse_sr_proxy_line(line: &str, index: u32) -> Result<IrNode, ParseWarning> {
     let transport = if matches!(ptype.as_str(), "hysteria2" | "hy2" | "tuic") {
         TransportConfig::Quic
     } else if matches!(ptype.as_str(), "vless" | "vmess" | "trojan") {
-        sr_transport(&kv)
+        sr_transport(kv)
     } else {
         TransportConfig::Tcp
     };

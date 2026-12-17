@@ -1,6 +1,6 @@
 # 0021 — Tailscale 直连：端点上报、IPv6、按往返时间选路、切网重打
 
-- **状态**：Proposed
+- **状态**：Accepted（维护者 2026-12-17 "按推荐来"）
 - **日期**：2026-12-17
 - **提出者**：agent
 - **关联**：`docs/plans/M4.14.md`；ADR-0011（纯 Rust Tailscale 客户端）

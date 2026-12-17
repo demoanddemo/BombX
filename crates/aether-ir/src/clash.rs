@@ -246,6 +246,7 @@ pub fn parse_clash_yaml(input: &str) -> Result<ParseOutcome, IrError> {
             dns: crate::dns_parse::parse_clash_dns(map, &mut warnings),
         },
         warnings,
+        extras: crate::model::ImportExtras::default(),
     })
 }
 

@@ -18,6 +18,10 @@ pub enum DetectedFormat {
     ShadowrocketConf,
     Sip008,
     SingBox,
+    /// Quantumult X `.conf` (M4.14).
+    QuantumultX,
+    /// Loon `.conf` (M4.14).
+    Loon,
 }
 
 /// Which list inside the source document a warning refers to.
@@ -349,6 +353,54 @@ pub struct ParseOutcome {
     pub detected_format: DetectedFormat,
     pub profile: ProfileIR,
     pub warnings: Vec<ParseWarning>,
+    /// What the document holds besides nodes, groups and rules (M4.14).
+    pub extras: ImportExtras,
+}
+
+/// Parts of an imported document that are not nodes, groups or rules
+/// (M4.14): sections this project does not support, and remote node lists
+/// the caller has to fetch (see [`crate::remote_proxy_urls`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportExtras {
+    /// Sections skipped on purpose (rewrite, MITM, scripts, plugins), in
+    /// document order, with how many non-comment lines each had (Q24).
+    pub skipped_sections: Vec<SkippedSection>,
+    /// Remote node lists (`[server_remote]`, `[Remote Proxy]`).
+    pub remote_proxies: Vec<RemoteResource>,
+    /// Per-network policy choices found in the document (QX `ssid=` and
+    /// Loon `ssid` groups), applied by the Wi-Fi policy feature.
+    pub network_policies: Vec<IrNetworkPolicy>,
+}
+
+/// A section skipped during import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedSection {
+    pub name: String,
+    pub lines: u32,
+}
+
+/// A remote node list referenced by a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteResource {
+    pub url: String,
+    pub tag: Option<String>,
+}
+
+/// Network condition of an [`IrNetworkPolicy`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IrNetworkMatch {
+    Wifi(String),
+    AnyWifi,
+    Cellular,
+}
+
+/// "On this network, group `group` uses member `member`" (from an imported
+/// per-SSID policy).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IrNetworkPolicy {
+    pub matcher: IrNetworkMatch,
+    pub group: String,
+    pub member: String,
 }
 
 /// Checks the node `detour` directed graph for cycles.

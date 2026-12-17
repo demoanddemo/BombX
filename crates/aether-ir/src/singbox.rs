@@ -206,6 +206,7 @@ pub fn parse_singbox(root: &Value) -> Result<ParseOutcome, IrError> {
             dns: crate::dns_parse::parse_singbox_dns(root, &mut warnings),
         },
         warnings,
+        extras: crate::model::ImportExtras::default(),
     })
 }
 
