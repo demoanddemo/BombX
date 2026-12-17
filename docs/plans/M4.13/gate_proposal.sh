@@ -11,7 +11,10 @@ run_baseline_steps
 step "[A]" "config snapshot round-trip + version history, cap, offline restore to a new generation (T1, T2)" \
   cargo test -p aether-facade --test m413_versions
 
-step "[A]" "candidate preview, protected services, 4 verdicts, 50 kit vectors + independent edge cases, guarded entry points (T3-T5)" \
+step "[A]" "verdicts: 50 ProxyAgentKit vectors (test-fixtures/guard) + independent edge cases on the real rules.arule matcher (T4)" \
+  cargo test -p aether-facade --lib guard::tests
+
+step "[A]" "protected services, candidate preview, held / applied / discarded / stale updates through the guarded entry points (T3-T5)" \
   cargo test -p aether-facade --test m413_guard
 
 step "[A]" "group audit: empty group, missing member, group cycle blocks activation (T6)" \
@@ -23,7 +26,7 @@ step "[A]" "subscription fixtures incl. group-cycle and empty-refresh regression
 step "[A]" "subscription refresh regressions unchanged" \
   cargo test -p aether-facade --test subscription_empty_refresh_guard --test m411_subscriptions
 
-step "[A]" "decision trace unchanged by the simulator refactor" \
+step "[A]" "decision trace unchanged (simulator untouched)" \
   cargo test -p aether-facade --test m48_decision_trace
 
 step "[A]" "UniFFI + FRB bindings" \
