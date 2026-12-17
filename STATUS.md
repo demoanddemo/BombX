@@ -24,6 +24,8 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `94f979a`) | 0 | `RESULT: PASS` after pulling M4.15 T8 |
+| 2026-12-18 | M4.15 T8 Swift compile (local Mac mini, at `94f979a`): `scripts/build_apple_xcframework.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS on the first try: `M415HttpViews.swift`, `AetherViewModel.swift`, `InspectorView.swift`, `RulesAndToolsView.swift` compile with no errors and no warnings in the new file. Not installed |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` after M4.15 T8 (Swift only; Rust unchanged); `scripts/gen_uniffi_bindings.sh` OK, generated Swift names match the T8 views. Swift / Xcode not run in the cloud |
 | 2026-12-18 | M4.15 T7 Apple builds (local Mac mini, at `b6c6e00`): `scripts/build_apple_xcframework.sh`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 | XCFrameworks built with the new bindings; `BUILD SUCCEEDED` iOS and macOS. Not installed |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `b6c6e00`) | 0 | `RESULT: PASS` after pulling M4.15 T7 |
