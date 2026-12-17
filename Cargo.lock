@@ -74,6 +74,7 @@ dependencies = [
  "hmac",
  "http",
  "ml-kem",
+ "postcard",
  "quinn",
  "quinn-proto",
  "rcgen",

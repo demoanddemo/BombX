@@ -1,6 +1,6 @@
 # 0017 — 智能选路：统计、选择与重试的内核设计
 
-- **状态**：Proposed
+- **状态**：Accepted（维护者 2026-12-17 "按推荐来"）
 - **日期**：2026-12-17
 - **提出者**：agent
 - **关联**：`docs/prd/smart-routing.md`；SPEC §5.3.4；ADR-0015（决策记录 IPC）、ADR-0016（`runtime.bin` v2）；`docs/plans/M4.12.md`

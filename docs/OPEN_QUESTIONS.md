@@ -75,18 +75,18 @@
 - **背景**：规格 S11 要求 Docker Compose 起 sing-box / Xray，中间放 Toxiproxy 与 tc netem，并用网络命名空间模拟网络切换。这台 Mac 没装 Docker，netem / netns 只有 Linux 才有。
 - **选项**：(a) 进程内测试台：可注入故障的假出站 + 确定性时钟，8 个场景写成 `cargo test`，本机和 CI 都能跑；(b) 按规格做 Docker 版，需要先在 Mac 装 Docker Desktop 或准备 Linux 机器；(c) 两者都做。
 - **推荐**：先 (a)，Docker 版留到有 Linux 环境时补。
-- **状态**：待决
+- **状态**：已决（见页尾"已决"）
 
 ### Q16 智能选路的内存目标（M4.12）
 - **阻塞**：M4.12 T2 的 A8 基准阈值。
 - **背景**：规格 A8 写"统计表 < 4 MB，扩展总内存满足 30 MB"；`budgets.toml` 现有 `ios_tunnel_steady_mib_target = 18`、`ios_tunnel_steady_mib_fail = 25`，比规格更严。`budgets.toml` 受保护。
 - **推荐**：以 `budgets.toml` 为准；维护者新增 `smart_stats_mib_max = 4`。新增前，A8 基准在门禁参数里写死 4 MiB。
-- **状态**：待决
+- **状态**：已决（见页尾"已决"）
 
 ### Q17 智能选路规格的待定默认值（M4.12）
 - **阻塞**：不阻塞；按推荐值先实现，标 provisional。
 - **推荐**：倍率不进打分，只用 `weights` 表达；内置站点组先覆盖约 20 个常见服务（Google、YouTube、GitHub、Apple、Microsoft、Netflix、Telegram、OpenAI、Claude 等）；统计不跨设备同步；默认测速 URL 不可达时回退 `http://cp.cloudflare.com/generate_204`；故障转移通知默认关闭。
-- **状态**：待决
+- **状态**：已决（见页尾"已决"）
 
 ---
 
@@ -98,3 +98,4 @@
 - **Q11（2026-12-16）**：维护者确认最低系统版本保留 iOS 16.0，Control Center 控件通过 `@available(iOS 18.0, *)` 在 iOS 18+ 上渐进提供。
 - **Q5（2026-12-16）**：维护者批准在 Rust 控制面（`aether-facade` `control-plane` 特性，纯 Rust `tokio-rustls` 轻量 HTTP/1.1 GET）拉取订阅 URL，默认 User-Agent 为 `BombX/1.0 ClashMeta/1.18`，解析 `Subscription-Userinfo` 流量/到期头（见 `docs/plans/M3.5.md`）。
 - **Q1、Q12、Q13（2026-12-17）**：维护者回复"按推荐来"。Q1 选 (a)：用户在设置里填写 GEOIP / GEOSITE / ASN 数据 URL，由控制面下载，默认留空、不内置任何数据；Q12 选 `regex-lite`，条数与长度上限进 `aether_engine::limits`；Q13 接受新增 `set_geo_data_sources` / `refresh_geo_data` / `get_geo_data_status`。同时接受 ADR-0012（`rules.arule` v2）与 ADR-0013（HTTP/2 共享连接池）。结论见 `docs/plans/M4.6.md`、`docs/plans/M4.7.md`。
+- **Q15–Q17（2026-12-17）**：维护者"按推荐来"。Q15 先做进程内故障注入测试台，Docker 版以后补；Q16 以 `budgets.toml` 为准，统计表 4 MiB（`smart_stats_mib_max` 待维护者加进 `budgets.toml`，之前写死在门禁参数）；Q17 采用推荐默认值。结论见 `docs/plans/M4.12.md`、ADR-0017。

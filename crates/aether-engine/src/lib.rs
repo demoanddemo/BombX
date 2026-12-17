@@ -16,6 +16,7 @@ pub mod rewrite;
 pub mod ring;
 pub mod route;
 pub mod runtime;
+pub mod smart;
 pub mod smart_router;
 pub mod ss2022;
 pub mod tailscale;
@@ -86,4 +87,62 @@ pub mod limits {
     pub const H2_IDLE_CLOSE_SECS: u64 = 60;
     /// Upper bound for TCP + TLS + HTTP/2 handshake of a pooled connection.
     pub const H2_CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+    // --- Smart routing (docs/prd/smart-routing.md, ADR-0017). All are the
+    // spec's suggested defaults; per-group overrides come from `runtime.bin`.
+    /// Smoothing factor of the latency EWMAs.
+    pub const SMART_EWMA_ALPHA: f64 = 0.2;
+    /// Half-life of node x site success / failure counts.
+    pub const SMART_SITE_HALF_LIFE_MS: u64 = 10 * 60 * 1000;
+    /// Half-life of node-wide success / failure counts.
+    pub const SMART_NODE_HALF_LIFE_MS: u64 = 30 * 60 * 1000;
+    /// Node x site entries kept (about 2,000 sites x 20 nodes); least recently used go first.
+    pub const SMART_MAX_SITE_ENTRIES: usize = 40_000;
+    /// Site samples at which site and node-wide figures weigh the same.
+    pub const SMART_SHRINK_K: f64 = 5.0;
+    /// Assumed latency of a node with no samples (provisional, Q17).
+    pub const SMART_UNKNOWN_LATENCY_MS: f64 = 800.0;
+    /// Cost of a failure, turning success rate into milliseconds.
+    pub const SMART_FAILURE_PENALTY_MS: f64 = 3000.0;
+    /// A candidate must be this much cheaper than the current node to replace it.
+    pub const SMART_SWITCH_THRESHOLD: f64 = 0.2;
+    /// Minimum stay on a node for one site after a switch (unless it fails).
+    pub const SMART_MIN_DWELL_MS: u64 = 60_000;
+    /// Retries on other nodes for one connection.
+    pub const SMART_MAX_RETRIES: u8 = 2;
+    /// Client bytes kept for replay until the remote's first byte.
+    pub const SMART_REPLAY_BUFFER_BYTES: usize = 16 * 1024;
+    /// Adaptive connect timeout bounds (3 x recent p95).
+    pub const SMART_CONNECT_TIMEOUT_MIN_MS: u64 = 1500;
+    pub const SMART_CONNECT_TIMEOUT_MAX_MS: u64 = 5000;
+    /// Node marked dead after this many node failures on 2+ sites within the window.
+    pub const SMART_DEAD_FAILS: usize = 3;
+    pub const SMART_DEAD_MIN_SITES: usize = 2;
+    pub const SMART_DEAD_WINDOW_MS: u64 = 30_000;
+    /// Recovery probe backoff: first wait, doubled per failed probe, capped.
+    pub const SMART_BACKOFF_BASE_MS: u64 = 30_000;
+    pub const SMART_BACKOFF_MAX_MS: u64 = 30 * 60 * 1000;
+    /// Active probe rounds per group: at most one per period, on Wi-Fi / cellular.
+    pub const SMART_PROBE_ROUND_WIFI_MS: u64 = 10 * 60 * 1000;
+    pub const SMART_PROBE_ROUND_CELL_MS: u64 = 30 * 60 * 1000;
+    /// A node with no sample for this long counts as stale.
+    pub const SMART_STALE_MS: u64 = 10 * 60 * 1000;
+    /// Stale candidates probed per round.
+    pub const SMART_PROBE_TOP_N: usize = 5;
+    /// No active probing once user traffic has been quiet this long.
+    pub const SMART_IDLE_STOP_MS: u64 = 2 * 60 * 1000;
+    /// Stats written to disk at most this often.
+    pub const SMART_STATS_FLUSH_MS: u64 = 5 * 60 * 1000;
+    /// Flows above this size feed the throughput estimate.
+    pub const SMART_THROUGHPUT_MIN_BYTES: u64 = 256 * 1024;
+    /// Sites whose typical flow exceeds this add a transfer-time term.
+    pub const SMART_DOWNLOAD_SITE_BYTES: f64 = 1024.0 * 1024.0;
+    /// UDP flow moves to the next node after this long without a reply.
+    pub const SMART_UDP_NO_REPLY_MS: u64 = 1000;
+    /// Best nodes per group probed right after a network change.
+    pub const SMART_NETCHANGE_PROBE_TOP: usize = 3;
+    /// A wake after this long asleep is handled like a network change.
+    pub const SMART_WAKE_AS_NETCHANGE_MS: u64 = 60_000;
+    /// At most one failover notification per group in this period.
+    pub const SMART_NOTIFY_MIN_INTERVAL_MS: u64 = 10 * 60 * 1000;
 }
