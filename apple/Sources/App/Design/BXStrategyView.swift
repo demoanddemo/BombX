@@ -270,7 +270,9 @@ struct BXStrategyView: View {
                     .foregroundStyle(BX.Palette.ember)
                     .buttonStyle(.plain)
                 }
-                ImportReportSummary(report: report)
+                ImportReportSummary(report: report) {
+                    vm.importConfigEmbeddedCa(profileId: report.profileId)
+                }
             }
         }
     }
@@ -356,11 +358,11 @@ struct BXStrategyView: View {
                     rowDivider
                     navRow(
                         symbol: "chevron.left.forwardslash.chevron.right",
-                        title: "安全模块",
-                        subtitle: "模块开关、权限审计与 SHA-256 锁定",
+                        title: "模块与插件",
+                        subtitle: "安装、排序、参数、更新确认与权限审计",
                         trailing: vm.modules.isEmpty ? "0" : "\(enabledModules)/\(vm.modules.count)"
                     ) {
-                        ModulesSubView(vm: vm)
+                        M415ModulesView(vm: vm)
                     }
                     rowDivider
                     navRow(

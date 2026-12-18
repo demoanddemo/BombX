@@ -125,6 +125,9 @@ final class AetherViewModel: ObservableObject {
     @Published var scriptStoreKeys: [ScriptStoreKeyView] = []
     @Published var lastScriptRun: ScriptRunResult? = nil
     @Published var isRunningScript: Bool = false
+    // M4.15 T17 modules
+    @Published var selectedModuleDetail: ModuleDetail? = nil
+    @Published var lastModuleUpdateOutcomes: [ModuleUpdateOutcome] = []
     /// Wi-Fi name the app itself read (works with the VPN off).
     @Published var currentWifiName: String? = nil
     /// Short success notice shown as a banner on any page.
@@ -2441,6 +2444,173 @@ final class AetherViewModel: ObservableObject {
                 case .success:
                     self.toastMessage = scriptName.map { "已清空「\($0)」存储" } ?? "已清空全部脚本存储"
                     self.loadScriptStoreKeys()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    // MARK: - M4.15 T17 Modules & Embedded CA
+
+    func installModuleText(name: String, content: String, sourceUrl: String?) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result {
+                try f.installModuleText(name: name, content: content, sourceUrl: sourceUrl)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let mod):
+                    self.toastMessage = "已安装模块「\(mod.name)」"
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func installModuleFromUrl(url: String, name: String?) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result {
+                try f.installModuleFromUrl(url: url, name: name)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let mod):
+                    self.toastMessage = "已安装远程模块「\(mod.name)」"
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func loadModuleDetail(id: String) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.moduleDetail(id: id) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let detail):
+                    self.selectedModuleDetail = detail
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func setModuleArguments(id: String, arguments: [ModuleArgumentValue]) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        nonisolated(unsafe) let args = arguments
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.setModuleArguments(id: id, arguments: args) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let detail):
+                    self.selectedModuleDetail = detail
+                    self.toastMessage = "已保存模块参数"
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func updateModule(id: String) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.updateModule(id: id) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let out):
+                    self.lastModuleUpdateOutcomes = [out]
+                    self.toastMessage = "\(out.name)：\(out.detail)"
+                    self.refreshViews()
+                    self.loadModuleDetail(id: id)
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func updateAllModules() {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.updateAllModules() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let outs):
+                    self.lastModuleUpdateOutcomes = outs
+                    let pending = outs.filter { $0.status == "pending" }.count
+                    self.toastMessage = pending > 0
+                        ? "更新检查完成，\(pending) 个模块需安全确认"
+                        : "已检查 \(outs.count) 个远程模块"
+                    self.refreshViews()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func moveModule(id: String, toIndex: UInt32) {
+        guard let facade else { return }
+        do {
+            self.modules = try facade.moveModule(id: id, toIndex: toIndex)
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func importConfigEmbeddedCa(profileId: String) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.importConfigEmbeddedCa(profileId: profileId) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let ca):
+                    self.toastMessage = "已导入 CA「\(ca.commonName)」到钥匙串并抹除配置私钥"
+                    self.lastImportReport = nil
                 case .failure(let err):
                     self.lastError = describeError(err)
                 }

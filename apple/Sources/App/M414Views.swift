@@ -790,25 +790,60 @@ struct ExportProfileView: View {
 
 // MARK: - Import report
 
-/// What the last import left out (M4.14 T3): sections BombX does not run,
-/// remote lists that failed, Wi-Fi rules added.
+/// Summary of what the last config import brought in (M4.14 + M4.15 T17):
+/// HTTP rules / scripts / MITM hosts, remote node lists, remote rewrite/plugin
+/// modules, Wi-Fi rules, optional embedded CA confirmation, and any remaining
+/// unsupported sections.
 struct ImportReportSummary: View {
     let report: ImportReport
+    var onImportEmbeddedCa: (() -> Void)? = nil
+    @State private var showEmbeddedCaConfirm = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if report.importedHttpRules > 0 || report.importedScripts > 0 || report.importedMitmHosts > 0 {
+                Text("已导入配置内能力：\(report.importedHttpRules) 条改写 · \(report.importedScripts) 个脚本 · \(report.importedMitmHosts) 个 MITM 域名")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             if report.remoteListsTotal > 0 {
-                Text("远程列表：\(report.remoteListsFetched)/\(report.remoteListsTotal) 个已下载")
+                Text("远程节点列表：\(report.remoteListsFetched)/\(report.remoteListsTotal) 个已下载")
                     .font(.footnote)
                     .foregroundStyle(report.remoteListsFetched < report.remoteListsTotal ? .orange : .secondary)
+            }
+            if report.remoteModulesTotal > 0 {
+                Text("远程重写 / 插件：\(report.remoteModulesImported)/\(report.remoteModulesTotal) 个已转为模块")
+                    .font(.footnote)
+                    .foregroundStyle(report.remoteModulesImported < report.remoteModulesTotal ? .orange : .secondary)
             }
             if report.networkPoliciesAdded > 0 {
                 Text("新增 \(report.networkPoliciesAdded) 条 Wi-Fi 规则")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            if report.hasEmbeddedCa {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("该配置内含 MITM CA 私钥（出于安全未自动导入）")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    if onImportEmbeddedCa != nil {
+                        Button("单独确认并导入 CA 私钥") {
+                            showEmbeddedCaConfirm = true
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                }
+                .alert("确认导入配置中的 CA 私钥？", isPresented: $showEmbeddedCaConfirm) {
+                    Button("取消", role: .cancel) {}
+                    Button("确认导入到钥匙串", role: .destructive) {
+                        onImportEmbeddedCa?()
+                    }
+                } message: {
+                    Text("该私钥可用于解密 HTTPS 流量。导入后会仅保存在本机钥匙串，并立即从配置原文中抹除私钥与口令。")
+                }
+            }
             if !report.skippedSections.isEmpty {
-                Text("没有导入的部分")
+                Text("未支持的段落（已跳过）")
                     .font(.footnote.weight(.semibold))
                 ForEach(report.skippedSections, id: \.name) { s in
                     HStack {
@@ -817,7 +852,7 @@ struct ImportReportSummary: View {
                         Text("\(s.lines) 行").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text("改写、脚本、MITM 等暂不支持，这些部分被跳过，其余照常生效。")
+                Text("上述段落当前不支持并已跳过，其余配置照常生效。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
