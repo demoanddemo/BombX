@@ -61,6 +61,7 @@ dependencies = [
  "aether-ipc",
  "aether-rules",
  "aether-runtime",
+ "aether-script",
  "async-trait",
  "blake2",
  "blake3",

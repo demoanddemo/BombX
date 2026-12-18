@@ -32,6 +32,7 @@ aether-rules = { path = "crates/aether-rules", default-features = false }
 aether-engine = { path = "crates/aether-engine", default-features = false }
 aether-storage = { path = "crates/aether-storage", default-features = false }
 aether-ipc = { path = "crates/aether-ipc", default-features = false }
+aether-script = { path = "crates/aether-script", default-features = false }
 
 # Async & Concurrency
 tokio = { version = "1.44", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }

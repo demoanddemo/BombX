@@ -240,6 +240,12 @@ impl MitmRuntime {
         self.pressure.load(Ordering::Relaxed) >= PRESSURE_CRITICAL
     }
 
+    /// `Warning` memory pressure or worse: no script runs (plan §2.4).
+    #[must_use]
+    pub fn pressure_warning(&self) -> bool {
+        self.pressure.load(Ordering::Relaxed) >= PRESSURE_WARNING
+    }
+
     /// Wraps the routed outbound when this connection may be decrypted.
     /// `host` is the Fake-IP / CONNECT / SOCKS domain; `None` for a bare IP,
     /// whose SNI is then looked at. Returns `inner` unchanged otherwise, so

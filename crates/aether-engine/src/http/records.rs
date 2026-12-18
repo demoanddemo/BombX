@@ -42,6 +42,7 @@ impl HttpRecordLog {
     pub fn push(&self, mut rec: IpcHttpRecord) {
         rec.url = redact_url(&rec.url);
         rec.rewrites.truncate(limits::HTTP_RECORD_REWRITES_MAX);
+        rec.scripts.truncate(limits::HTTP_RECORD_SCRIPTS_MAX);
         let Ok(mut guard) = self.inner.lock() else {
             return;
         };

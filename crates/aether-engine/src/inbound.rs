@@ -380,7 +380,7 @@ fn mitm_wrap(
 
 /// Every local-inbound connection is TCP; `user_agent` is only known for a
 /// plaintext HTTP proxy request (not for `CONNECT` / SOCKS5).
-fn pick_outbound(
+pub(crate) fn pick_outbound(
     generations: &GenerationStore,
     selections: &Arc<SelectionStore>,
     target: &TargetAddr,
@@ -444,7 +444,7 @@ fn pick_outbound(
     }
 }
 
-fn outbound_for_hit(
+pub(crate) fn outbound_for_hit(
     loaded: &LoadedGeneration,
     selections: &SelectionStore,
     hit: MatchHit,

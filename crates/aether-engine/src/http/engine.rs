@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use aether_ipc::IpcHttpRecord;
+use aether_ipc::{IpcHttpRecord, IpcScriptExec};
 use aether_runtime::{HttpPhase, HttpRejectKind};
+use aether_script::{ScriptAction, ScriptKind, ScriptRequest, ScriptResponse, SyntheticResponse};
 use async_trait::async_trait;
 use regex_lite::Regex;
 use rustls::pki_types::ServerName;
@@ -18,8 +19,9 @@ use super::message::{
     BodyReader, BodyWriter, Conn, Framing, Headers, RequestHead, ResponseHead, copy_body,
     read_body_limited,
 };
-use super::{MapBody, RuleAction, RuleChain, upstream_tls_config};
+use super::{CompiledScript, MapBody, RuleAction, RuleChain, upstream_tls_config};
 use crate::outbound::{BoxedStream, TargetAddr};
+use crate::scripting::{self, Outcome, ScriptRuntime};
 use crate::{EngineError, limits};
 
 /// Opens upstream connections for the engine (plain TCP; the engine adds
@@ -271,6 +273,165 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
         }
     }
 
+    fn note_scripts(&mut self, execs: Vec<IpcScriptExec>) {
+        if let Some(rec) = self.rec.as_mut() {
+            rec.scripts.extend(execs);
+        }
+    }
+
+    /// Runs the request scripts in order. `Some` when one answered the
+    /// request itself; every failure leaves the request as it was.
+    async fn request_scripts(
+        &mut self,
+        p: &mut Prepared,
+        scripts: &[CompiledScript],
+        has_body: bool,
+        whole: &mut Option<Vec<u8>>,
+        changed: &mut bool,
+    ) -> Option<SyntheticResponse> {
+        let runtime = ScriptRuntime::global();
+        let mut execs = Vec::new();
+        let mut answer = None;
+        for script in scripts {
+            let body = if !script.requires_body || !has_body {
+                None
+            } else {
+                match whole.as_ref() {
+                    Some(b) if b.len() <= script.max_size => Some(b.clone()),
+                    _ => {
+                        execs.push(scripting::skipped(
+                            &script.source.name,
+                            "request",
+                            Outcome::SkippedBody,
+                        ));
+                        continue;
+                    }
+                }
+            };
+            let request = ScriptRequest {
+                method: p.head.method.clone(),
+                url: p.url.clone(),
+                headers: p.head.headers.0.clone(),
+                body,
+            };
+            let (mut exec, out) = runtime
+                .run_http(&script.source, ScriptKind::Request, request, None)
+                .await;
+            match out.map(|o| o.action) {
+                Some(ScriptAction::Request(change)) => {
+                    if let Some(method) = change.method {
+                        let method = method.trim().to_ascii_uppercase();
+                        if is_method_token(&method) {
+                            p.head.method = method;
+                        }
+                    }
+                    if let Some(headers) = change.headers {
+                        replace_headers(&mut p.head.headers, headers);
+                    }
+                    if let Some(url) = change.url
+                        && url != p.url
+                        && !self.retarget(p, &url)
+                    {
+                        exec.error =
+                            Some("unusable url from script; kept the original".to_string());
+                    }
+                    if let Some(new) = change.body {
+                        if whole.is_some() || !has_body {
+                            *whole = Some(new);
+                            *changed = true;
+                        } else {
+                            exec.error = Some("body not held; kept the original".to_string());
+                        }
+                    }
+                    execs.push(exec);
+                }
+                Some(ScriptAction::Respond(r)) => {
+                    execs.push(exec);
+                    answer = Some(r);
+                    break;
+                }
+                Some(ScriptAction::Response(r)) => {
+                    // A response object from a request script answers it.
+                    execs.push(exec);
+                    answer = Some(SyntheticResponse {
+                        status: r.status.unwrap_or(200),
+                        headers: r.headers.unwrap_or_default(),
+                        body: r.body.unwrap_or_default(),
+                    });
+                    break;
+                }
+                Some(ScriptAction::Pass) | None => execs.push(exec),
+            }
+        }
+        self.note_scripts(execs);
+        answer
+    }
+
+    /// Runs the response scripts in order on `resp` and its decoded `body`.
+    async fn response_scripts(
+        &mut self,
+        resp: &mut ResponseHead,
+        scripts: &[CompiledScript],
+        request: ScriptRequest,
+        has_body: bool,
+        body: &mut Option<Vec<u8>>,
+        changed: &mut bool,
+    ) {
+        let runtime = ScriptRuntime::global();
+        let mut execs = Vec::new();
+        for script in scripts {
+            let resp_body = if !script.requires_body || !has_body {
+                None
+            } else {
+                match body.as_ref() {
+                    Some(b) if b.len() <= script.max_size => Some(b.clone()),
+                    _ => {
+                        execs.push(scripting::skipped(
+                            &script.source.name,
+                            "response",
+                            Outcome::SkippedBody,
+                        ));
+                        continue;
+                    }
+                }
+            };
+            let response = ScriptResponse {
+                status: resp.status,
+                headers: resp.headers.0.clone(),
+                body: resp_body,
+            };
+            let (mut exec, out) = runtime
+                .run_http(
+                    &script.source,
+                    ScriptKind::Response,
+                    request.clone(),
+                    Some(response),
+                )
+                .await;
+            if let Some(ScriptAction::Response(change)) = out.map(|o| o.action) {
+                if let Some(status) = change.status
+                    && (200..600).contains(&status)
+                {
+                    resp.status = status;
+                    resp.reason = reason_phrase(status).to_string();
+                }
+                if let Some(headers) = change.headers {
+                    replace_headers(&mut resp.headers, headers);
+                }
+                if let Some(new) = change.body {
+                    if body.is_some() {
+                        *body = Some(new);
+                        *changed = true;
+                    } else {
+                        exec.error = Some("body not held; kept the original".to_string());
+                    }
+                }
+            }
+            execs.push(exec);
+        }
+        self.note_scripts(execs);
+    }
+
     fn note_status(&mut self, status: u16) {
         if let Some(rec) = self.rec.as_mut() {
             rec.status = Some(status);
@@ -369,23 +530,31 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
             }
         }
 
-        let resp_bodies = self
-            .cfg
-            .rules
-            .body_replacements(&p.url, HttpPhase::Response);
-        if !resp_bodies.is_empty() {
-            restrict_accept_encoding(&mut p.head.headers);
+        // Request scripts (M4.15 T11): skipped as a whole under memory pressure.
+        let mut req_scripts = rules.scripts_for(&p.url, HttpPhase::Request);
+        if !req_scripts.is_empty() && ScriptRuntime::scripts_paused() {
+            let execs = req_scripts
+                .drain(..)
+                .map(|s| scripting::skipped(&s.source.name, "request", Outcome::SkippedPressure))
+                .collect();
+            self.note_scripts(execs);
         }
+        let plain_body = has_body && p.head.headers.get("content-encoding").is_none();
+        let script_body = plain_body && req_scripts.iter().any(|s| s.requires_body);
 
-        // Request body rewrite, held only when a rule wants it.
-        let req_bodies = if has_body && p.head.headers.get("content-encoding").is_none() {
+        // Request body, held only when a rule or a script wants it.
+        let req_bodies = if plain_body {
             self.cfg.rules.body_replacements(&p.url, HttpPhase::Request)
         } else {
             Vec::new()
         };
         let mut req_reader = BodyReader::new(p.framing);
-        let mut held: Option<Result<Vec<u8>, Vec<u8>>> = None;
-        let _req_permit = if req_bodies.is_empty() || !body_buffering_allowed() {
+        // `whole`: the complete body (after body rules); `partial`: what was
+        // read of a body past the limit.
+        let mut whole: Option<Vec<u8>> = None;
+        let mut partial: Option<Vec<u8>> = None;
+        let mut body_changed = false;
+        let _req_permit = if (req_bodies.is_empty() && !script_body) || !body_buffering_allowed() {
             None
         } else if let Ok(permit) = BODY_PERMITS.try_acquire() {
             let r = read_body_limited(
@@ -394,29 +563,91 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
                 limits::HTTP_BODY_BUFFER_MAX,
             )
             .await?;
-            held = Some(match r {
+            match r {
                 Ok(body) => match replace_text(&body, &req_bodies) {
                     Some(new) => {
                         let sources = rules.body_sources(&p.url, HttpPhase::Request);
                         self.note_rules(sources);
-                        p.head.headers.remove("transfer-encoding");
-                        p.head.headers.set("Content-Length", &new.len().to_string());
-                        p.framing = if new.is_empty() {
-                            Framing::None
-                        } else {
-                            Framing::Length(new.len() as u64)
-                        };
-                        req_reader = BodyReader::new(Framing::None);
-                        Ok(new)
+                        body_changed = true;
+                        whole = Some(new);
                     }
-                    None => Err(body),
+                    None => whole = Some(body),
                 },
-                Err(partial) => Err(partial),
-            });
+                Err(read) => partial = Some(read),
+            }
             Some(permit)
         } else {
             None
         };
+
+        if !req_scripts.is_empty() {
+            let answer = self
+                .request_scripts(
+                    &mut p,
+                    &req_scripts,
+                    has_body,
+                    &mut whole,
+                    &mut body_changed,
+                )
+                .await;
+            if let Some(answer) = answer {
+                // A script answered: the request goes no further. The body
+                // must be read to the end to keep the connection.
+                let mut keep = p.keep_alive && partial.is_none();
+                if keep && whole.is_none() && has_body {
+                    let mut sink = tokio::io::sink();
+                    if copy_body(&mut self.client, &mut sink, p.framing)
+                        .await
+                        .is_err()
+                    {
+                        keep = false;
+                    }
+                }
+                self.local(
+                    answer.status,
+                    reason_phrase(answer.status),
+                    &answer.headers,
+                    &answer.body,
+                    keep,
+                )
+                .await?;
+                return Ok(if keep { Next::Continue } else { Next::Close });
+            }
+        }
+
+        let held: Option<Result<Vec<u8>, Vec<u8>>> = match (whole, partial) {
+            (Some(body), _) if body_changed => {
+                p.head.headers.remove("transfer-encoding");
+                p.head
+                    .headers
+                    .set("Content-Length", &body.len().to_string());
+                p.framing = if body.is_empty() {
+                    Framing::None
+                } else {
+                    Framing::Length(body.len() as u64)
+                };
+                req_reader = BodyReader::new(Framing::None);
+                Some(Ok(body))
+            }
+            (Some(body), _) => Some(Err(body)),
+            (None, Some(read)) => Some(Err(read)),
+            (None, None) => None,
+        };
+
+        let resp_bodies = self
+            .cfg
+            .rules
+            .body_replacements(&p.url, HttpPhase::Response);
+        let resp_scripts = rules.scripts_for(&p.url, HttpPhase::Response);
+        if !resp_bodies.is_empty() || resp_scripts.iter().any(|s| s.requires_body) {
+            restrict_accept_encoding(&mut p.head.headers);
+        }
+        let script_request = (!resp_scripts.is_empty()).then(|| ScriptRequest {
+            method: p.head.method.clone(),
+            url: p.url.clone(),
+            headers: p.head.headers.0.clone(),
+            body: None,
+        });
 
         let host = url_host(&p.url).unwrap_or_default();
         let ua = p.head.headers.get("user-agent").map(str::to_string);
@@ -459,8 +690,15 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
             return Ok(Next::Close);
         }
         self.up = Some(up);
-        self.respond(&p.url, &method, p.keep_alive, resp_bodies)
-            .await
+        self.respond(
+            &p.url,
+            &method,
+            p.keep_alive,
+            resp_bodies,
+            resp_scripts,
+            script_request,
+        )
+        .await
     }
 
     /// Reads the response (and any 1xx before it) and sends it on.
@@ -470,6 +708,8 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
         method: &str,
         client_keep_alive: bool,
         bodies: Vec<(Regex, String)>,
+        scripts: Vec<CompiledScript>,
+        script_request: Option<ScriptRequest>,
     ) -> std::io::Result<Next> {
         let idle = Duration::from_secs(limits::HTTP_IDLE_TIMEOUT_SECS);
         let Some(mut up) = self.up.take() else {
@@ -520,55 +760,86 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
         self.note_rules(applied);
         let keep = client_keep_alive && resp.keep_alive() && framing != Framing::Close;
 
-        let rewrite = !bodies.is_empty() && framing != Framing::None && body_buffering_allowed();
-        let permit = if rewrite {
+        let mut scripts = scripts;
+        if !scripts.is_empty() && ScriptRuntime::scripts_paused() {
+            let execs = scripts
+                .drain(..)
+                .map(|s| scripting::skipped(&s.source.name, "response", Outcome::SkippedPressure))
+                .collect();
+            self.note_scripts(execs);
+        }
+        let has_body = framing != Framing::None;
+        let script_body = has_body && scripts.iter().any(|s| s.requires_body);
+        let want_body = (!bodies.is_empty() || script_body) && has_body && body_buffering_allowed();
+        let permit = if want_body {
             BODY_PERMITS.try_acquire().ok()
         } else {
             None
         };
         let coding = Coding::of(&resp.headers);
-        if let (Some(_permit), Some(coding)) = (permit, coding) {
-            let mut reader = BodyReader::new(framing);
+        if want_body && coding.is_none() {
+            note_unsupported_coding(&resp.headers);
+        }
+        let mut reader = BodyReader::new(framing);
+        // `raw`: the complete body as it came; `partial`: what was read of a
+        // body past the limit; `body`: the decoded body rules and scripts see.
+        let mut raw: Option<Vec<u8>> = None;
+        let mut partial: Option<Vec<u8>> = None;
+        let mut body: Option<Vec<u8>> = None;
+        let mut changed = false;
+        if let (Some(_), Some(coding)) = (&permit, coding) {
             match read_body_limited(&mut up.conn, &mut reader, limits::HTTP_BODY_BUFFER_MAX).await?
             {
-                Ok(raw) => {
-                    let new = coding
-                        .decode(&raw)
-                        .and_then(|text| replace_text(&text, &bodies));
-                    match new {
-                        Some(new) => {
-                            let sources = rules.body_sources(url, HttpPhase::Response);
-                            self.note_rules(sources);
-                            resp.headers.remove("transfer-encoding");
-                            resp.headers.remove("content-encoding");
-                            resp.headers.set("Content-Length", &new.len().to_string());
-                            self.client.io.write_all(&resp.to_bytes()).await?;
-                            self.client.io.write_all(&new).await?;
-                        }
-                        None => {
-                            self.client.io.write_all(&resp.to_bytes()).await?;
-                            let mut w = BodyWriter::new(framing);
-                            w.write(&mut self.client.io, &raw).await?;
-                            w.finish(&mut self.client.io).await?;
-                        }
-                    }
+                Ok(bytes) => {
+                    body = coding.decode(&bytes);
+                    raw = Some(bytes);
                 }
-                Err(partial) => {
-                    self.client.io.write_all(&resp.to_bytes()).await?;
-                    let mut w = BodyWriter::new(framing);
-                    w.write(&mut self.client.io, &partial).await?;
-                    while let Some(piece) = reader.next(&mut up.conn).await? {
-                        w.write(&mut self.client.io, &piece).await?;
-                    }
-                    w.finish(&mut self.client.io).await?;
+                Err(read) => partial = Some(read),
+            }
+        }
+        if let Some(new) = body.as_deref().and_then(|b| replace_text(b, &bodies)) {
+            let sources = rules.body_sources(url, HttpPhase::Response);
+            self.note_rules(sources);
+            body = Some(new);
+            changed = true;
+        }
+        if !scripts.is_empty()
+            && let Some(request) = script_request
+        {
+            self.response_scripts(
+                &mut resp,
+                &scripts,
+                request,
+                has_body,
+                &mut body,
+                &mut changed,
+            )
+            .await;
+        }
+        drop(permit);
+
+        match (raw, partial) {
+            (Some(_), _) if changed => {
+                let new = body.unwrap_or_default();
+                resp.headers.remove("transfer-encoding");
+                resp.headers.remove("content-encoding");
+                resp.headers.set("Content-Length", &new.len().to_string());
+                self.client.io.write_all(&resp.to_bytes()).await?;
+                self.client.io.write_all(&new).await?;
+            }
+            (Some(bytes), _) | (None, Some(bytes)) => {
+                self.client.io.write_all(&resp.to_bytes()).await?;
+                let mut w = BodyWriter::new(framing);
+                w.write(&mut self.client.io, &bytes).await?;
+                while let Some(piece) = reader.next(&mut up.conn).await? {
+                    w.write(&mut self.client.io, &piece).await?;
                 }
+                w.finish(&mut self.client.io).await?;
             }
-        } else {
-            if rewrite && coding.is_none() {
-                note_unsupported_coding(&resp.headers);
+            (None, None) => {
+                self.client.io.write_all(&resp.to_bytes()).await?;
+                copy_body(&mut up.conn, &mut self.client.io, framing).await?;
             }
-            self.client.io.write_all(&resp.to_bytes()).await?;
-            copy_body(&mut up.conn, &mut self.client.io, framing).await?;
         }
         self.client.io.flush().await?;
         if keep {
@@ -699,7 +970,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
     }
 }
 
-fn strip_scheme<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
+pub(crate) fn strip_scheme<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
     let head = s.get(..scheme.len())?;
     head.eq_ignore_ascii_case(scheme)
         .then(|| s.get(scheme.len()..))
@@ -707,7 +978,7 @@ fn strip_scheme<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
 }
 
 /// `host[:port]/path?q` → (`host[:port]`, `/path?q`).
-fn split_authority(rest: &str) -> (String, String) {
+pub(crate) fn split_authority(rest: &str) -> (String, String) {
     match rest.find(['/', '?']) {
         Some(i) => {
             let (a, p) = rest.split_at(i);
@@ -722,13 +993,13 @@ fn split_authority(rest: &str) -> (String, String) {
     }
 }
 
-fn url_authority(url: &str) -> Option<String> {
+pub(crate) fn url_authority(url: &str) -> Option<String> {
     let rest = strip_scheme(url, "http://").or_else(|| strip_scheme(url, "https://"))?;
     Some(split_authority(rest).0)
 }
 
 /// Host of a URL, without port or brackets (the SNI for TLS).
-fn url_host(url: &str) -> Option<String> {
+pub(crate) fn url_host(url: &str) -> Option<String> {
     let authority = url_authority(url)?;
     let authority = authority
         .rsplit_once('@')
@@ -745,7 +1016,7 @@ fn url_host(url: &str) -> Option<String> {
 }
 
 /// `host[:port]` → target, `default_port` when none is given.
-fn parse_authority(authority: &str, default_port: u16) -> Option<TargetAddr> {
+pub(crate) fn parse_authority(authority: &str, default_port: u16) -> Option<TargetAddr> {
     let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     if let Ok(sa) = authority.parse::<std::net::SocketAddr>() {
         return Some(TargetAddr::Ip(sa));
@@ -783,6 +1054,37 @@ fn reject_response(
         HttpRejectKind::RejectArray => (200, "OK", Some("application/json"), b"[]"),
         HttpRejectKind::RejectVideo => (200, "OK", Some("video/mp4"), b""),
     }
+}
+
+/// Replaces `headers` with what a script returned, keeping the framing
+/// headers the engine owns.
+fn replace_headers(headers: &mut Headers, new: Vec<(String, String)>) {
+    const OWNED: [&str; 4] = [
+        "content-length",
+        "transfer-encoding",
+        "content-encoding",
+        "connection",
+    ];
+    let kept: Vec<(String, String)> = headers
+        .0
+        .iter()
+        .filter(|(k, _)| OWNED.iter().any(|o| k.eq_ignore_ascii_case(o)))
+        .cloned()
+        .collect();
+    headers.0 = new
+        .into_iter()
+        .filter(|(k, v)| {
+            !OWNED.iter().any(|o| k.eq_ignore_ascii_case(o))
+                && !k.is_empty()
+                && k.bytes().all(|b| b.is_ascii_graphic() && b != b':')
+                && !v.bytes().any(|b| b == b'\r' || b == b'\n')
+        })
+        .collect();
+    headers.0.extend(kept);
+}
+
+fn is_method_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
 }
 
 fn reason_phrase(status: u16) -> &'static str {
@@ -851,14 +1153,14 @@ fn restrict_accept_encoding(headers: &mut Headers) {
 
 /// Body coding the engine can decode.
 #[derive(Debug, Clone, Copy)]
-enum Coding {
+pub(crate) enum Coding {
     Identity,
     Gzip,
     Deflate,
 }
 
 impl Coding {
-    fn of(headers: &Headers) -> Option<Self> {
+    pub(crate) fn of(headers: &Headers) -> Option<Self> {
         let Some(v) = headers.get("content-encoding") else {
             return Some(Self::Identity);
         };
@@ -879,7 +1181,7 @@ impl Coding {
     }
 
     /// Decoded body, `None` when it is corrupt or decodes past the limit.
-    fn decode(self, raw: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn decode(self, raw: &[u8]) -> Option<Vec<u8>> {
         let limit = limits::HTTP_BODY_BUFFER_MAX as u64;
         let read = |r: &mut dyn std::io::Read| -> Option<Vec<u8>> {
             let mut out = Vec::new();

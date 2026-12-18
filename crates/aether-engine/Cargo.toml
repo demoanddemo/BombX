@@ -16,6 +16,8 @@ default = []
 aether-rules = { workspace = true, features = ["mmap-reader"] }
 aether-ipc = { workspace = true, features = ["server"] }
 aether-runtime.workspace = true
+# Scripts in the HTTP engine and cron scripts in the tunnel (M4.15 T11, ADR-0023).
+aether-script.workspace = true
 aes.workspace = true
 aes-gcm.workspace = true
 async-trait.workspace = true

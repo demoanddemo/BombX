@@ -19,6 +19,10 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `on_memory_warning(&self, level: MemoryPressureLevel, footprint_bytes: u64)`
 - `on_disconnected(&self, reason: String)`
 
+## trait `ScriptEventSink`
+
+- `on_script_notification(&self, notice: ScriptNotice)`
+
 ## `ControlPlaneFacade` — feature `control-plane`
 
 - `init(data_dir: String, shared_dir: String, ipc_endpoint: String) -> Result<Self, AetherError>`
@@ -168,6 +172,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `notify_network_changed(&self, interface_name: String, is_cellular: bool, mtu: u32) -> Result<(), AetherError>`
 - `notify_wifi(&self, ssid: Option<String>)`
 - `notify_power_state(&self, is_screen_on: bool, is_low_power_mode: bool)`
+- `set_script_event_sink(&self, sink: Option<Box<dyn ScriptEventSink>>)`
 - `sleep(&self)`
 - `wake(&self)`
 - `report_memory_footprint(&self, bytes: u64)`
@@ -267,6 +272,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `TraceStep` | `stage: TraceStage`, `title: String`, `detail: String`, `elapsed_ms: Option<u32>` |
 | struct | `ConnectionTrace` | `connection: ConnectionSummary`, `generation: u64`, `steps: Vec<TraceStep>`, `matched_rule: String`, `matched_source: String`, `matched_index: Option<u32>`, `skipped_rules: Vec<String>`, `skipped_total: u32`, `policy_groups: Vec<String>`, `final_node: String`, `simulator_agrees: Option<bool>`, `simulator_note: String` |
 | enum | `TelemetryEvent` | `Tick { … }`, `Connections { … }`, `MemoryWarning { … }`, `Disconnected { … }` |
+| struct | `ScriptNotice` | `script_name: String`, `title: String`, `subtitle: String`, `body: String`, `open_url: Option<String>`, `media_url: Option<String>` |
 | struct | `SmartNodeStats` | `node_id: String`, `node_name: String`, `health: String`, `cost_ms: Option<u32>`, `connect_ms: Option<u32>`, `ttfb_ms: Option<u32>`, `success_rate: f64`, `samples: u32`, `last_sample_ms: u64` |
 | struct | `SmartSiteChoice` | `site: String`, `node_id: String`, `node_name: String` |
 | struct | `SmartGroupStatus` | `group_id: String`, `group_name: String`, `choices: Vec<SmartSiteChoice>`, `nodes: Vec<SmartNodeStats>` |

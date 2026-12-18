@@ -10,6 +10,10 @@
 //! URL-class rules (reject, redirect, URL rewrite, Map Local): the first one
 //! whose regex matches the URL wins. Header and body rules: every match is
 //! applied, in order (ADR-0022 §9).
+//!
+//! Request / response scripts (`HttpEngineConfig::scripts`, M4.15 T11) run
+//! after the rules of their phase, every matching script in order; see
+//! [`crate::scripting`].
 
 pub mod engine;
 pub mod message;
@@ -20,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use aether_runtime::{
-    GenFileDir, HttpAction, HttpHeaderOp, HttpMapBody, HttpPhase, HttpRejectKind, HttpRule,
-    gen_file_rel_path,
+    GenFileDir, HttpAction, HttpEngineConfig, HttpHeaderOp, HttpMapBody, HttpPhase, HttpRejectKind,
+    HttpRule, HttpScript, HttpScriptKind, gen_file_rel_path,
 };
 use regex_lite::{Regex, RegexBuilder};
 
@@ -154,12 +158,56 @@ pub struct CompiledRule {
     pub source: String,
 }
 
+/// A request or response script with its URL regex compiled.
+#[derive(Debug, Clone)]
+pub struct CompiledScript {
+    pub re: Regex,
+    pub phase: HttpPhase,
+    pub requires_body: bool,
+    /// Largest body handed to the script (`max-size`, capped by
+    /// [`limits::HTTP_BODY_BUFFER_MAX`]).
+    pub max_size: usize,
+    pub source: crate::scripting::ScriptSource,
+}
+
 /// An ordered, compiled rule list.
 #[derive(Debug, Clone, Default)]
 pub struct HttpRules {
     pub rules: Vec<CompiledRule>,
     /// Rules dropped while compiling (bad regex, missing file, over the limit).
     pub skipped: usize,
+    /// Request / response scripts, in configuration order.
+    pub scripts: Vec<CompiledScript>,
+    /// Script entries dropped while compiling (bad regex, no generation
+    /// directory, over the limit).
+    pub scripts_skipped: usize,
+}
+
+fn compile_script(script: &HttpScript, gen_dir: Option<&Path>) -> Option<CompiledScript> {
+    let phase = match script.kind {
+        HttpScriptKind::HttpRequest => HttpPhase::Request,
+        HttpScriptKind::HttpResponse => HttpPhase::Response,
+        HttpScriptKind::Cron | HttpScriptKind::Generic => return None,
+    };
+    let re = compile_regex(script.pattern.as_deref()?)?;
+    let path = gen_dir?.join(gen_file_rel_path(GenFileDir::Scripts, &script.sha256)?);
+    let max_size = usize::try_from(script.max_size)
+        .unwrap_or(usize::MAX)
+        .min(limits::HTTP_BODY_BUFFER_MAX);
+    Some(CompiledScript {
+        re,
+        phase,
+        requires_body: script.requires_body,
+        max_size,
+        source: crate::scripting::ScriptSource {
+            name: script.name.clone(),
+            path,
+            flavor: crate::scripting::flavor_of(script.origin),
+            argument: script.argument.clone(),
+            timeout_ms: script.timeout_ms,
+            binary_body: script.binary_body_mode,
+        },
+    })
 }
 
 fn compile_regex(pattern: &str) -> Option<Regex> {
@@ -327,9 +375,42 @@ impl HttpRules {
         out
     }
 
+    /// Rules and the request / response scripts of a schema-5 configuration.
+    /// Cron and generic scripts are not part of the HTTP engine.
+    #[must_use]
+    pub fn compile_config(config: &HttpEngineConfig, gen_dir: Option<&Path>) -> Self {
+        let mut out = if config.rules.is_empty() {
+            Self::default()
+        } else {
+            Self::compile(&config.rules, gen_dir)
+        };
+        for script in config.scripts.iter().filter(|s| {
+            matches!(
+                s.kind,
+                HttpScriptKind::HttpRequest | HttpScriptKind::HttpResponse
+            )
+        }) {
+            if out.scripts.len() >= limits::SCRIPT_MAX_ENTRIES {
+                out.scripts_skipped += 1;
+                continue;
+            }
+            match compile_script(script, gen_dir) {
+                Some(s) => out.scripts.push(s),
+                None => out.scripts_skipped += 1,
+            }
+        }
+        if out.scripts_skipped > 0 {
+            crate::logfile::event(
+                crate::logfile::Level::Warn,
+                &format!("HTTP 脚本：{} 条无法使用，已跳过", out.scripts_skipped),
+            );
+        }
+        out
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.rules.is_empty() && self.scripts.is_empty()
     }
 }
 
@@ -408,6 +489,17 @@ impl RuleChain {
             .collect()
     }
 
+    /// Scripts of `phase` whose regex matches `url`, in order.
+    #[must_use]
+    pub fn scripts_for(&self, url: &str, phase: HttpPhase) -> Vec<CompiledScript> {
+        self.0
+            .iter()
+            .flat_map(|l| l.scripts.iter())
+            .filter(|s| s.phase == phase && s.re.is_match(url))
+            .cloned()
+            .collect()
+    }
+
     /// Body replacements for `phase` whose rule matches `url`, in order.
     #[must_use]
     pub fn body_replacements(&self, url: &str, phase: HttpPhase) -> Vec<(Regex, String)> {
@@ -424,8 +516,8 @@ impl RuleChain {
     }
 }
 
-/// The compiled HTTP rules of `loaded`, cached for the generation in use.
-/// `None` when the generation has none.
+/// The compiled HTTP rules and request / response scripts of `loaded`,
+/// cached for the generation in use. `None` when the generation has neither.
 #[must_use]
 pub fn rules_for(loaded: &Arc<LoadedGeneration>) -> Option<Arc<HttpRules>> {
     type Cache = Mutex<Option<(Weak<LoadedGeneration>, Option<Arc<HttpRules>>)>>;
@@ -442,8 +534,8 @@ pub fn rules_for(loaded: &Arc<LoadedGeneration>) -> Option<Arc<HttpRules>> {
         .profile
         .http
         .as_ref()
-        .filter(|h| !h.rules.is_empty())
-        .map(|h| Arc::new(HttpRules::compile(&h.rules, loaded.dir.as_deref())))
+        .filter(|h| !h.rules.is_empty() || !h.scripts.is_empty())
+        .map(|h| Arc::new(HttpRules::compile_config(h, loaded.dir.as_deref())))
         .filter(|r| !r.is_empty());
     if let Ok(mut guard) = cache.lock() {
         *guard = Some((Arc::downgrade(loaded), rules.clone()));

@@ -346,7 +346,8 @@ pub struct IpcScriptExec {
     /// `request` / `response`.
     pub phase: String,
     pub elapsed_ms: u32,
-    /// `ok` / `timeout` / `error` / `skipped-pressure` / `skipped-busy`.
+    /// `ok` / `timeout` / `error` / `skipped-pressure` / `skipped-busy` /
+    /// `skipped-body` (body past `max-size` or not held).
     pub outcome: String,
     /// Redacted, at most 1 KiB.
     pub error: Option<String>,

@@ -21,6 +21,7 @@ pub mod rewrite;
 pub mod ring;
 pub mod route;
 pub mod runtime;
+pub mod scripting;
 pub mod smart;
 pub mod smart_router;
 pub mod ss2022;
@@ -252,4 +253,33 @@ pub mod limits {
     pub const HTTP_RECORD_URL_MAX: usize = 512;
     /// Most rule labels kept in a record.
     pub const HTTP_RECORD_REWRITES_MAX: usize = 16;
+    /// Most script runs kept in a record.
+    pub const HTTP_RECORD_SCRIPTS_MAX: usize = 8;
+
+    // Scripts in the data plane (M4.15 T11, ADR-0023 / 0024, Q36 / Q38 / Q42).
+    /// Script entries compiled per generation; the rest are skipped.
+    pub const SCRIPT_MAX_ENTRIES: usize = 256;
+    /// Largest script file read from `gen-N/scripts/`.
+    pub const SCRIPT_SOURCE_MAX: u64 = 4 * 1024 * 1024;
+    /// `script_store.bin`: total of every partition name, key and value.
+    pub const SCRIPT_STORE_TOTAL_MAX: usize = 1024 * 1024;
+    /// `script_store.bin`: largest single value.
+    pub const SCRIPT_STORE_VALUE_MAX: usize = 256 * 1024;
+    /// Notifications one script may post per [`SCRIPT_NOTIFY_WINDOW_SECS`] (Q42).
+    pub const SCRIPT_NOTIFY_PER_WINDOW: usize = 3;
+    /// Window of the notification limit.
+    pub const SCRIPT_NOTIFY_WINDOW_SECS: u64 = 60;
+    /// Scripts tracked by the notification limit; the oldest is forgotten.
+    pub const SCRIPT_NOTIFY_TRACKED: usize = 256;
+    /// Event-log lines written per run (`console.*` and errors); the rest
+    /// are counted in one more line.
+    pub const SCRIPT_LOG_LINES_PER_RUN: usize = 20;
+    /// Longest event-log line from a script (bytes, after redaction).
+    pub const SCRIPT_LOG_LINE_MAX: usize = 1024;
+    /// `$httpClient` / `$task.fetch`: redirects followed.
+    pub const SCRIPT_FETCH_REDIRECTS: usize = 5;
+    /// Longest wait of the cron scheduler, so a new generation is seen soon.
+    pub const SCRIPT_CRON_RECHECK_SECS: u64 = 60;
+    /// How far ahead a cron expression is searched for its next time.
+    pub const SCRIPT_CRON_HORIZON_DAYS: i64 = 366 * 5;
 }

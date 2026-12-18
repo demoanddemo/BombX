@@ -44,6 +44,8 @@ mod module_audit;
 mod network_policy;
 #[cfg(feature = "control-plane")]
 mod rule_debug;
+#[cfg(feature = "data-plane")]
+mod script_keystore;
 #[cfg(feature = "control-plane")]
 mod scripts;
 #[cfg(feature = "control-plane")]
@@ -1219,6 +1221,26 @@ pub trait TelemetrySink: Send + Sync {
     fn on_connections(&self, events: Vec<ConnectionSummary>);
     fn on_memory_warning(&self, level: MemoryPressureLevel, footprint_bytes: u64);
     fn on_disconnected(&self, reason: String);
+}
+
+/// A notification a script posted in the tunnel (M4.15 T11, plan §2.4). The
+/// PacketTunnel shell shows it as a local notification; at most three per
+/// script per minute reach the sink, the rest are dropped and counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptNotice {
+    pub script_name: String,
+    pub title: String,
+    pub subtitle: String,
+    pub body: String,
+    pub open_url: Option<String>,
+    pub media_url: Option<String>,
+}
+
+/// Callback implemented by the PacketTunnel shell to receive script
+/// notifications (`DataPlaneFacade::set_script_event_sink`). Called on the
+/// script worker thread; must return quickly.
+pub trait ScriptEventSink: Send + Sync {
+    fn on_script_notification(&self, notice: ScriptNotice);
 }
 
 /// Statistics of one node in a smart group (M4.12, spec `node_stats`).
@@ -10400,6 +10422,8 @@ mod data_plane_impl {
         pub last_wifi: Mutex<Option<String>>,
         /// Re-punches direct paths on network changes (ADR-0021).
         pub tailscale: std::sync::Arc<aether_engine::tailscale::TailscaleManager>,
+        /// Cron scripts of the generation in use (M4.15 T11); stops on drop.
+        pub _script_cron: aether_engine::scripting::cron::CronHandle,
         pub _runtime: tokio::runtime::Runtime,
     }
 
@@ -10447,6 +10471,59 @@ mod data_plane_impl {
                     note("HTTPS 解密：读取 CA 失败，列表中的网站将直接转发");
                 }
             }
+        }
+    }
+
+    /// Gives the script runtime its network (through the rules), its
+    /// encrypted store and starts the cron timer (M4.15 T11, ADR-0024 §3).
+    /// Without a Keychain key the store lives in memory for this run.
+    pub fn start_scripts(
+        shared_dir: &std::path::Path,
+        generations: &Arc<GenerationStore>,
+        selections: &Arc<SelectionStore>,
+        handle: &tokio::runtime::Handle,
+    ) -> aether_engine::scripting::cron::CronHandle {
+        use aether_engine::scripting::{ScriptRuntime, net, store};
+        let scripts = ScriptRuntime::global();
+        let router = Arc::new(net::GenerationRouter {
+            generations: Arc::clone(generations),
+            selections: Arc::clone(selections),
+        });
+        scripts.set_network(Arc::new(net::EngineNetwork::new(router, handle.clone())));
+        let keys = crate::script_keystore::platform_store();
+        match crate::script_keystore::get_or_create(
+            keys.as_ref(),
+            store::EncryptedScriptStore::new_key,
+        ) {
+            Ok(key) => {
+                let path = store::EncryptedScriptStore::path_in(shared_dir);
+                scripts.set_store(Arc::new(store::EncryptedScriptStore::new(path, &key)));
+            }
+            Err(e) => {
+                if e.code != crate::ErrorCode::Unsupported {
+                    aether_engine::logfile::event(
+                        aether_engine::logfile::Level::Warn,
+                        "脚本存储：读取钥匙串失败，本次运行的脚本数据只保存在内存里",
+                    );
+                }
+            }
+        }
+        aether_engine::scripting::cron::spawn_scheduler(handle, Arc::clone(generations), scripts)
+    }
+
+    /// Hands script notifications to the shell's [`crate::ScriptEventSink`].
+    pub struct ScriptSinkAdapter(pub Box<dyn crate::ScriptEventSink>);
+
+    impl aether_engine::scripting::ScriptEventSink for ScriptSinkAdapter {
+        fn notify(&self, script: &str, n: &aether_engine::scripting::ScriptNotification) {
+            self.0.on_script_notification(crate::ScriptNotice {
+                script_name: script.to_string(),
+                title: n.title.clone(),
+                subtitle: n.subtitle.clone(),
+                body: n.body.clone(),
+                open_url: n.open_url.clone(),
+                media_url: n.media_url.clone(),
+            });
         }
     }
 
@@ -10593,6 +10670,12 @@ impl DataPlaneFacade {
         };
 
         data_plane_impl::sync_mitm_ca(&generations);
+        let script_cron = data_plane_impl::start_scripts(
+            std::path::Path::new(&shared_dir),
+            &generations,
+            &selections,
+            runtime.handle(),
+        );
 
         Ok(Self {
             shared_dir,
@@ -10609,6 +10692,7 @@ impl DataPlaneFacade {
                 last_path: std::sync::Mutex::new(None),
                 last_wifi: std::sync::Mutex::new(None),
                 tailscale: tailscale_for_net,
+                _script_cron: script_cron,
                 _runtime: runtime,
             },
         })
@@ -10708,6 +10792,19 @@ impl DataPlaneFacade {
     pub fn notify_power_state(&self, _is_screen_on: bool, is_low_power_mode: bool) {
         aether_engine::smart::runtime::SmartRuntime::global()
             .with_core(|c| c.set_low_power(is_low_power_mode));
+        // Cron scripts wait while Low Power Mode is on (plan §2.4).
+        aether_engine::scripting::ScriptRuntime::global().set_low_power(is_low_power_mode);
+    }
+
+    /// Where script notifications go (M4.15 T11): the PacketTunnel shell
+    /// shows them as local notifications. `None` stops them; at most three
+    /// per script per minute are delivered, the rest dropped and counted.
+    pub fn set_script_event_sink(&self, sink: Option<Box<dyn ScriptEventSink>>) {
+        let adapter = sink.map(|s| {
+            std::sync::Arc::new(data_plane_impl::ScriptSinkAdapter(s))
+                as std::sync::Arc<dyn aether_engine::scripting::ScriptEventSink>
+        });
+        aether_engine::scripting::ScriptRuntime::global().set_event_sink(adapter);
     }
 
     /// The tunnel is going to sleep (`NEPacketTunnelProvider.sleep`): smart
