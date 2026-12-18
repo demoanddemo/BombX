@@ -525,11 +525,11 @@ private struct BXFusePeerCard: View {
 
     private var pathInfo: (label: String, color: Color, active: Bool) {
         switch peer.pathKind {
-        case "lan_direct":
+        case "lan", "lan_direct":
             return ("局域网直连", emerald, true)
-        case "p2p_direct":
+        case "p2p", "p2p_direct":
             return ("P2P 直连", BX.Palette.amber, true)
-        case "proxy_relay":
+        case "relay", "proxy_relay":
             return ("代理中转", BX.Palette.tide, true)
         default:
             return ("离线 / 待唤醒", BX.Palette.text3, false)
@@ -671,7 +671,14 @@ private struct BXFusePeerDetailSheet: View {
                                 BXHaptics.tap()
                                 if let res = vm.pingFusePeer(deviceId: peer.deviceId) {
                                     if let rtt = res.rttMs {
-                                        pingResultText = "\(res.pathKind) · \(rtt) ms"
+                                        let kindLabel: String
+                                        switch res.pathKind {
+                                        case "lan", "lan_direct": kindLabel = "局域网直连"
+                                        case "p2p", "p2p_direct": kindLabel = "P2P 直连"
+                                        case "relay", "proxy_relay": kindLabel = "代理中转"
+                                        default: kindLabel = res.pathKind
+                                        }
+                                        pingResultText = "\(kindLabel) · \(rtt) ms"
                                     } else {
                                         pingResultText = "当前离线或隧道未启动"
                                     }
