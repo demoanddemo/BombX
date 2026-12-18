@@ -3,5 +3,14 @@
 # `aarch64-apple-ios-sim` ("version 'sim' in target triple is invalid"), so
 # give clang the matching Apple triple; bindgen appends these arguments after
 # the crate's own and the last `--target` wins.
+#
+# Deployment targets (M4.15 T11 fix): without them rustc links Apple libraries
+# for its own old default (iOS 10.0) while the `cc` crate builds C code
+# (rquickjs-sys, blake3, ring) for the SDK's newest iOS, so the tunnel dylib
+# fails to link (`___chkstk_darwin` undefined). Both read these variables, so
+# Rust and C now agree. Keep them equal to `deploymentTarget` in
+# `apple/project.yml`. A value already set in the shell wins (no `force`).
 [env]
 BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim = "--target=arm64-apple-ios-simulator"
+IPHONEOS_DEPLOYMENT_TARGET = "16.0"
+MACOSX_DEPLOYMENT_TARGET = "13.0"

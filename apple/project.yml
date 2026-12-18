@@ -4,6 +4,8 @@ name: AetherProxy
 
 options:
   bundleIdPrefix: com.X7C6U5RBVY
+  # Keep equal to IPHONEOS_DEPLOYMENT_TARGET / MACOSX_DEPLOYMENT_TARGET in
+  # .cargo/config.toml, which the Rust core is built for.
   deploymentTarget:
     iOS: "16.0"
     macOS: "13.0"
