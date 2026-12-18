@@ -96,7 +96,7 @@ struct BXFuseView: View {
             }
         }
         .sheet(item: $selectedPeer) { peer in
-            BXFusePeerDetailSheet(vm: vm, initialPeer: peer)
+            BXFusePeerDetailSheet(vm: vm, initialPeer: peer, isLocalHost: role == .host)
         }
         .confirmationDialog(
             "轮换本机引信密钥？",
@@ -402,6 +402,7 @@ struct BXFuseView: View {
                 ForEach(vm.fusePeers, id: \.deviceId) { peer in
                     BXFusePeerCard(
                         peer: peer,
+                        isLocalHost: role == .host,
                         emerald: emerald,
                         reduceMotion: reduceMotion,
                         onPing: {
@@ -516,6 +517,7 @@ struct BXFuseView: View {
 
 private struct BXFusePeerCard: View {
     let peer: FusePeerInfo
+    let isLocalHost: Bool
     let emerald: Color
     let reduceMotion: Bool
     let onPing: () -> Void
@@ -604,10 +606,16 @@ private struct BXFusePeerCard: View {
                         capabilityPill("中转：\(rg)", symbol: "arrow.triangle.branch")
                     }
                     Spacer()
-                    Button("测速", action: onPing)
-                        .font(BX.Typo.note.weight(.semibold))
-                        .foregroundStyle(BX.Palette.ember)
-                        .buttonStyle(.plain)
+                    if isLocalHost {
+                        Text(pathInfo.active ? "已接入" : "待手机接入")
+                            .font(BX.Typo.note)
+                            .foregroundStyle(pathInfo.active ? pathInfo.color : BX.Palette.text3)
+                    } else {
+                        Button("测速", action: onPing)
+                            .font(BX.Typo.note.weight(.semibold))
+                            .foregroundStyle(BX.Palette.ember)
+                            .buttonStyle(.plain)
+                    }
                 }
             }
         }
@@ -636,18 +644,68 @@ extension FusePeerInfo: Identifiable {
     public var id: String { deviceId }
 }
 
+private struct BXFuseQuickLink: Codable, Identifiable, Equatable {
+    let id: String
+    var title: String
+    var symbol: String
+    /// Scheme such as `"http"`, `"https"`, `"smb"`, `"vnc"`, `"ssh"`.
+    var scheme: String
+    /// Optional port (`nil` omits `:port`).
+    var port: Int?
+    /// Optional path starting with `"/"`.
+    var path: String
+
+    func resolvedURL(deviceId: String) -> URL? {
+        let host = "\(deviceId).fuse"
+        let portPart = port.map { ":\($0)" } ?? ""
+        let cleanPath = path.isEmpty ? "" : (path.hasPrefix("/") ? path : "/\(path)")
+        return URL(string: "\(scheme)://\(host)\(portPart)\(cleanPath)")
+    }
+
+    var subtitle: String {
+        if let port {
+            return "\(scheme) :\(port)"
+        }
+        return "\(scheme)://"
+    }
+
+    static func defaults() -> [BXFuseQuickLink] {
+        [
+            BXFuseQuickLink(id: "fuse-test", title: "连通测试页", symbol: "checkmark.shield.fill", scheme: "http", port: 8899, path: ""),
+            BXFuseQuickLink(id: "web-80", title: "Web 主页", symbol: "safari.fill", scheme: "http", port: nil, path: ""),
+            BXFuseQuickLink(id: "nas-5000", title: "NAS / 管理台", symbol: "externaldrive.connected.to.line.below.fill", scheme: "http", port: 5000, path: ""),
+            BXFuseQuickLink(id: "smb", title: "文件共享 SMB", symbol: "folder.fill", scheme: "smb", port: nil, path: ""),
+            BXFuseQuickLink(id: "vnc", title: "屏幕共享", symbol: "display", scheme: "vnc", port: nil, path: ""),
+            BXFuseQuickLink(id: "ssh", title: "SSH 终端", symbol: "terminal.fill", scheme: "ssh", port: nil, path: "")
+        ]
+    }
+}
+
 private struct BXFusePeerDetailSheet: View {
     @ObservedObject var vm: AetherViewModel
     let initialPeer: FusePeerInfo
+    let isLocalHost: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var selectedRelay: String = ""
     @State private var quickDomain: String = ""
     @State private var showRemoveConfirm = false
     @State private var pingResultText: String? = nil
+    @State private var copiedDomain = false
+
+    @State private var quickLinks: [BXFuseQuickLink] = []
+    @State private var showAddLink = false
+    @State private var newLinkTitle = ""
+    @State private var newLinkScheme = "http"
+    @State private var newLinkPort = ""
 
     private var peer: FusePeerInfo {
         vm.fusePeers.first(where: { $0.deviceId == initialPeer.deviceId }) ?? initialPeer
+    }
+
+    private var quickLinksStorageKey: String {
+        "bx_fuse_quick_links_\(initialPeer.deviceId)"
     }
 
     var body: some View {
@@ -661,32 +719,45 @@ private struct BXFusePeerDetailSheet: View {
                                 Text(peer.displayName)
                                     .font(BX.Typo.headline)
                                     .foregroundStyle(BX.Palette.text)
-                                Text("\(peer.deviceId).fuse · \(peer.virtualIp)")
-                                    .font(BX.Typo.figureNote)
-                                    .foregroundStyle(BX.Palette.text2)
-                                    .textSelection(.enabled)
-                            }
-                            Spacer()
-                            Button("立即测速") {
-                                BXHaptics.tap()
-                                if let res = vm.pingFusePeer(deviceId: peer.deviceId) {
-                                    if let rtt = res.rttMs {
-                                        let kindLabel: String
-                                        switch res.pathKind {
-                                        case "lan", "lan_direct": kindLabel = "局域网直连"
-                                        case "p2p", "p2p_direct": kindLabel = "P2P 直连"
-                                        case "relay", "proxy_relay": kindLabel = "代理中转"
-                                        default: kindLabel = res.pathKind
-                                        }
-                                        pingResultText = "\(kindLabel) · \(rtt) ms"
-                                    } else {
-                                        pingResultText = "当前离线或隧道未启动"
+                                Button {
+                                    BXHaptics.tap()
+                                    copyDomain("\(peer.deviceId).fuse")
+                                    copiedDomain = true
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text("\(peer.deviceId).fuse · \(peer.virtualIp)")
+                                            .font(BX.Typo.figureNote)
+                                            .foregroundStyle(BX.Palette.text2)
+                                        Text(copiedDomain ? "已复制" : "复制")
+                                            .font(BX.Typo.tab)
+                                            .foregroundStyle(BX.Palette.ember)
                                     }
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .font(BX.Typo.note.weight(.semibold))
-                            .foregroundStyle(BX.Palette.ember)
-                            .buttonStyle(.plain)
+                            Spacer()
+                            if !isLocalHost {
+                                Button("立即测速") {
+                                    BXHaptics.tap()
+                                    if let res = vm.pingFusePeer(deviceId: peer.deviceId) {
+                                        if let rtt = res.rttMs {
+                                            let kindLabel: String
+                                            switch res.pathKind {
+                                            case "lan", "lan_direct": kindLabel = "局域网直连"
+                                            case "p2p", "p2p_direct": kindLabel = "P2P 直连"
+                                            case "relay", "proxy_relay": kindLabel = "代理中转"
+                                            default: kindLabel = res.pathKind
+                                            }
+                                            pingResultText = "\(kindLabel) · \(rtt) ms"
+                                        } else {
+                                            pingResultText = "当前离线或隧道未启动"
+                                        }
+                                    }
+                                }
+                                .font(BX.Typo.note.weight(.semibold))
+                                .foregroundStyle(BX.Palette.ember)
+                                .buttonStyle(.plain)
+                            }
                         }
 
                         if let ep = peer.activeEndpoint {
@@ -701,6 +772,123 @@ private struct BXFusePeerDetailSheet: View {
                             Text(pingResultText)
                                 .font(BX.Typo.note)
                                 .foregroundStyle(BX.Palette.ember)
+                        }
+                    }
+
+                    // One-Tap Quick Service Launcher (no manual URL typing!)
+                    if !isLocalHost {
+                        BXCard {
+                            HStack {
+                                Text("一键直达服务")
+                                    .font(BX.Typo.section)
+                                    .foregroundStyle(BX.Palette.text)
+                                Spacer()
+                                Button(showAddLink ? "收起" : "+ 添加端口") {
+                                    BXHaptics.tap()
+                                    showAddLink.toggle()
+                                }
+                                .font(BX.Typo.note.weight(.semibold))
+                                .foregroundStyle(BX.Palette.ember)
+                                .buttonStyle(.plain)
+                            }
+
+                            LazyVGrid(
+                                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                                spacing: 10
+                            ) {
+                                ForEach(quickLinks) { link in
+                                    Button {
+                                        BXHaptics.tap()
+                                        if let url = link.resolvedURL(deviceId: peer.deviceId) {
+                                            openURL(url)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: link.symbol)
+                                                .font(.subheadline)
+                                                .foregroundStyle(BX.Palette.ember)
+                                                .frame(width: 24)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(link.title)
+                                                    .font(BX.Typo.rowTitle)
+                                                    .foregroundStyle(BX.Palette.text)
+                                                    .lineLimit(1)
+                                                Text(link.subtitle)
+                                                    .font(BX.Typo.figureNote)
+                                                    .foregroundStyle(BX.Palette.text3)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .frame(maxWidth: .infinity, minHeight: 52)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
+                                                .fill(BX.Palette.raised)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button("删除此入口", role: .destructive) {
+                                            quickLinks.removeAll { $0.id == link.id }
+                                            saveQuickLinks()
+                                        }
+                                    }
+                                }
+                            }
+
+                            if showAddLink {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        TextField("名称（如 HomeAssistant）", text: $newLinkTitle)
+                                            .textFieldStyle(.roundedBorder)
+                                        Picker("协议", selection: $newLinkScheme) {
+                                            Text("http").tag("http")
+                                            Text("https").tag("https")
+                                            Text("smb").tag("smb")
+                                            Text("vnc").tag("vnc")
+                                            Text("ssh").tag("ssh")
+                                        }
+                                        .labelsHidden()
+                                    }
+                                    HStack(spacing: 8) {
+                                        TextField("端口（可选，如 8123）", text: $newLinkPort)
+                                            .textFieldStyle(.roundedBorder)
+                                            #if os(iOS)
+                                            .keyboardType(.numberPad)
+                                            #endif
+                                        Button("保存") {
+                                            BXHaptics.tap()
+                                            let title = newLinkTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            guard !title.isEmpty else { return }
+                                            let port = Int(newLinkPort.trimmingCharacters(in: .whitespacesAndNewlines))
+                                            let item = BXFuseQuickLink(
+                                                id: UUID().uuidString,
+                                                title: title,
+                                                symbol: newLinkScheme == "smb" ? "folder.fill" : (newLinkScheme == "ssh" ? "terminal.fill" : "safari.fill"),
+                                                scheme: newLinkScheme,
+                                                port: port,
+                                                path: ""
+                                            )
+                                            quickLinks.append(item)
+                                            saveQuickLinks()
+                                            newLinkTitle = ""
+                                            newLinkPort = ""
+                                            showAddLink = false
+                                        }
+                                        .font(BX.Typo.rowTitle)
+                                        .foregroundStyle(BX.Palette.ember)
+                                        .buttonStyle(.plain)
+                                        .disabled(newLinkTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                }
+                                .padding(12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
+                                        .fill(BX.Palette.raised)
+                                )
+                            }
                         }
                     }
 
@@ -839,6 +1027,7 @@ private struct BXFusePeerDetailSheet: View {
             }
             .onAppear {
                 selectedRelay = peer.relayGroup ?? ""
+                loadQuickLinks()
             }
             .confirmationDialog(
                 "移除「\(peer.displayName)」？",
@@ -854,6 +1043,32 @@ private struct BXFusePeerDetailSheet: View {
                 Text("将立即撤销该设备的引信访问授权。")
             }
         }
+    }
+
+    private func loadQuickLinks() {
+        if let data = UserDefaults.standard.data(forKey: quickLinksStorageKey),
+           let decoded = try? JSONDecoder().decode([BXFuseQuickLink].self, from: data),
+           !decoded.isEmpty
+        {
+            quickLinks = decoded
+        } else {
+            quickLinks = BXFuseQuickLink.defaults()
+        }
+    }
+
+    private func saveQuickLinks() {
+        if let data = try? JSONEncoder().encode(quickLinks) {
+            UserDefaults.standard.set(data, forKey: quickLinksStorageKey)
+        }
+    }
+
+    private func copyDomain(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
     }
 }
 
