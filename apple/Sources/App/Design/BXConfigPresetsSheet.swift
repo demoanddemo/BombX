@@ -331,6 +331,7 @@ struct BXConfigPresetsSheet: View {
                     .font(BX.Typo.note)
                     .foregroundStyle(BX.Palette.text2)
             }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             Button {
                 BXHaptics.tap()

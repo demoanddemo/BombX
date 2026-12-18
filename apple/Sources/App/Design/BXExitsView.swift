@@ -43,6 +43,8 @@ struct BXExitsView: View {
     /// group, and its current exit is the highlighted card.
     @State private var focusedGroupId: String?
     @AppStorage(BXLayoutStyle.exitsKey) private var poolStyleRaw: String = BXLayoutStyle.cardCompact.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var arrangement: Arrangement {
         Arrangement(rawValue: arrangementRaw) ?? .recommended
@@ -54,7 +56,7 @@ struct BXExitsView: View {
 
     private var poolStyleBinding: Binding<BXLayoutStyle> {
         Binding(get: { poolStyle }, set: { newValue in
-            withAnimation(.easeInOut(duration: 0.2)) { poolStyleRaw = newValue.rawValue }
+            BXMotion.run(reduceMotion: reduceMotion) { poolStyleRaw = newValue.rawValue }
         })
     }
 
@@ -249,7 +251,7 @@ struct BXExitsView: View {
             HStack(spacing: 8) {
                 ForEach(Arrangement.allCases, id: \.self) { option in
                     BXChip(title: option.title, isSelected: option == arrangement) {
-                        withAnimation(.easeInOut(duration: 0.2)) { arrangementRaw = option.rawValue }
+                        BXMotion.run(reduceMotion: reduceMotion) { arrangementRaw = option.rawValue }
                     }
                 }
             }
@@ -367,7 +369,7 @@ struct BXExitsView: View {
             }
         case .cardFull:
             LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
                 spacing: 10
             ) {
                 ForEach(nodes, id: \.id) { node in
@@ -376,7 +378,7 @@ struct BXExitsView: View {
             }
         case .cardCompact:
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 3),
                 spacing: 8
             ) {
                 ForEach(nodes, id: \.id) { node in

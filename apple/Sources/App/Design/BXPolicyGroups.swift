@@ -75,6 +75,8 @@ struct BXPolicyGroupsSection: View {
     @Binding var focusedGroupId: String?
 
     @AppStorage(BXLayoutStyle.groupsKey) private var styleRaw: String = BXLayoutStyle.list.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var expanded: Set<String> = []
 
     private var style: BXLayoutStyle {
@@ -83,7 +85,7 @@ struct BXPolicyGroupsSection: View {
 
     private var styleBinding: Binding<BXLayoutStyle> {
         Binding(get: { style }, set: { newValue in
-            withAnimation(.easeInOut(duration: 0.2)) { styleRaw = newValue.rawValue }
+            BXMotion.run(reduceMotion: reduceMotion) { styleRaw = newValue.rawValue }
         })
     }
 
@@ -164,7 +166,7 @@ struct BXPolicyGroupsSection: View {
         let isOpen = expanded.contains(group.id)
         return BXCard(padding: 6) {
             groupHeader(group, isOpen: isOpen) {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                BXMotion.run(reduceMotion: reduceMotion) {
                     if isOpen { expanded.remove(group.id) } else { expanded.insert(group.id) }
                 }
                 if !isOpen { focusedGroupId = group.id }
@@ -185,10 +187,11 @@ struct BXPolicyGroupsSection: View {
     /// Cards: the group's header with its members always visible, as
     /// two-column tiles (完整) or small three-column tiles (紧凑).
     private func cardGroup(_ group: GroupView, compact: Bool) -> some View {
-        BXCard(padding: 12) {
+        let columnCount = dynamicTypeSize.isAccessibilitySize ? (compact ? 2 : 1) : (compact ? 3 : 2)
+        return BXCard(padding: 12) {
             groupHeader(group, isOpen: nil, onToggle: nil)
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: compact ? 3 : 2),
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount),
                 spacing: 8
             ) {
                 ForEach(members(of: group)) { member in

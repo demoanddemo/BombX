@@ -28,6 +28,8 @@ enum BX {
         static let line = Color.bxDynamic(light: 0xC9CDD4, dark: 0x2A2E36)
         /// Floating tab bar fill.
         static let bar = Color.bxDynamic(light: 0xFFFFFF, dark: 0x1C1F25, lightAlpha: 0.96, darkAlpha: 0.94)
+        /// Soft shadow under the floating tab bar (lighter in light mode).
+        static let barShadow = Color.bxDynamic(light: 0x14161A, dark: 0x000000, lightAlpha: 0.08, darkAlpha: 0.28)
 
         /// Text levels.
         static let text = Color.bxDynamic(light: 0x14161A, dark: 0xF2F3F5)
@@ -157,5 +159,16 @@ enum BXHaptics {
         guard enabled else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
+    }
+}
+
+/// Runs a state change with animation unless Reduce Motion is enabled.
+enum BXMotion {
+    static func run(reduceMotion: Bool, _ animation: Animation = .easeInOut(duration: 0.2), _ body: () -> Void) {
+        if reduceMotion {
+            body()
+        } else {
+            withAnimation(animation, body)
+        }
     }
 }

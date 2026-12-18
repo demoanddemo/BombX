@@ -98,6 +98,7 @@ struct BXFlowView: View {
     @ObservedObject var vm: AetherViewModel
 
     @Environment(\.bxOpenSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var filter: BXFlowFilter = .all
     @State private var searching = false
@@ -193,7 +194,7 @@ struct BXFlowView: View {
             }
             Spacer(minLength: 8)
             iconButton(symbol: searching ? "xmark" : "magnifyingglass", label: searching ? "收起搜索" : "搜索") {
-                withAnimation(.easeOut(duration: 0.2)) {
+                BXMotion.run(reduceMotion: reduceMotion, .easeOut(duration: 0.2)) {
                     searching.toggle()
                     if !searching { searchText = "" }
                 }

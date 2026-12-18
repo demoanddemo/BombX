@@ -599,6 +599,7 @@ struct BXSettingsView: View {
             .padding(.vertical, 12)
             .frame(minHeight: BX.Metric.minTap)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
     }
@@ -616,6 +617,7 @@ struct BXSettingsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
     }
 }
 

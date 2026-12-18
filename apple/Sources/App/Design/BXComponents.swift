@@ -94,12 +94,14 @@ struct BXChip: View {
                 }
             }
             .font(BX.Typo.rowTitle)
+            .lineLimit(1)
             .foregroundStyle(isSelected ? BX.Palette.onEmber : BX.Palette.text2)
             .padding(.horizontal, 14)
             .frame(minHeight: 36)
             .background(Capsule(style: .continuous).fill(isSelected ? BX.Palette.ember : BX.Palette.surface))
             .overlay(Capsule(style: .continuous).strokeBorder(isSelected ? Color.clear : BX.Palette.stroke, lineWidth: 1))
             .frame(minHeight: BX.Metric.minTap)
+            .fixedSize(horizontal: true, vertical: false)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -125,6 +127,9 @@ struct BXSegmented<Value: Hashable>: View {
                 } label: {
                     Text(option.title)
                         .font(BX.Typo.rowTitle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.horizontal, 6)
                         .foregroundStyle(selected ? BX.Palette.text : BX.Palette.text2)
                         .frame(maxWidth: .infinity, minHeight: 40)
                         .background(
@@ -375,9 +380,13 @@ struct BXTabBar: View {
                 } label: {
                     VStack(spacing: 3) {
                         BXIcon(kind: tab.icon, size: 22)
-                        Text(tab.title).font(BX.Typo.tab)
+                        Text(tab.title)
+                            .font(BX.Typo.tab)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(selected ? BX.Palette.ember : BX.Palette.text2)
+                    .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, minHeight: BX.Metric.minTap)
                     .contentShape(Rectangle())
                 }
@@ -387,10 +396,10 @@ struct BXTabBar: View {
             }
         }
         .padding(.horizontal, 6)
-        .frame(height: BX.Metric.tabBarHeight)
+        .frame(minHeight: BX.Metric.tabBarHeight)
         .background(Capsule(style: .continuous).fill(BX.Palette.bar))
         .overlay(Capsule(style: .continuous).strokeBorder(BX.Palette.line, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.18), radius: 12, y: 4)
+        .shadow(color: BX.Palette.barShadow, radius: 12, y: 4)
         .padding(.horizontal, 16)
     }
 }

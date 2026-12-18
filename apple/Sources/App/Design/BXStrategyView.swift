@@ -39,6 +39,7 @@ struct BXStrategyView: View {
     @ObservedObject var vm: AetherViewModel
 
     @Environment(\.bxOpenSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showResetConfirm = false
     @State private var showFileImporter = false
@@ -294,7 +295,9 @@ struct BXStrategyView: View {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(BX.Palette.text3)
+                            .accessibilityHidden(true)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
             .buttonStyle(.plain)
@@ -581,7 +584,7 @@ struct BXStrategyView: View {
                 if vm.configFiles.count >= 5 {
                     Button {
                         BXHaptics.tap()
-                        withAnimation(.easeOut(duration: 0.2)) {
+                        BXMotion.run(reduceMotion: reduceMotion, .easeOut(duration: 0.2)) {
                             searchingFiles.toggle()
                             if !searchingFiles { fileQuery = "" }
                         }
@@ -599,7 +602,7 @@ struct BXStrategyView: View {
                 if groups.count > 1 && fileQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
                         BXHaptics.tap()
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        BXMotion.run(reduceMotion: reduceMotion) {
                             if allNonActiveGroupsCollapsed {
                                 collapsedGroups.removeAll()
                             } else {
@@ -688,7 +691,7 @@ struct BXStrategyView: View {
             VStack(spacing: 0) {
                 Button {
                     BXHaptics.tap()
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    BXMotion.run(reduceMotion: reduceMotion) {
                         if collapsedGroups.contains(group.kind) {
                             collapsedGroups.remove(group.kind)
                         } else {
@@ -769,6 +772,8 @@ struct BXStrategyView: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(cfg.isActive ? "当前正在使用" : "轻点启用这份配置")
 
             Button {
                 BXHaptics.tap()
@@ -909,6 +914,7 @@ struct BXStrategyView: View {
             .padding(.vertical, 12)
             .frame(minHeight: BX.Metric.minTap)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
     }

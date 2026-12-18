@@ -16,6 +16,7 @@ struct BXNowView: View {
 
     @Environment(\.bxOpenSettings) private var openSettings
     @Environment(\.bxSelectTab) private var selectTab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showAsk = false
     @State private var showAddNode = false
@@ -400,7 +401,7 @@ struct BXNowView: View {
             HStack(spacing: 0) {
                 noticeRow(destination: .proxy, text: banner, showsChevron: false)
                 Button {
-                    withAnimation { vm.smartBanner = nil }
+                    BXMotion.run(reduceMotion: reduceMotion) { vm.smartBanner = nil }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
