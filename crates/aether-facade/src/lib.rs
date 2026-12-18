@@ -1371,6 +1371,14 @@ pub struct AiConfigView {
     pub redact_credentials: bool,
 }
 
+/// Result of a live AI model connectivity test (F5).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConnectionTestResult {
+    pub ok: bool,
+    pub latency_ms: u32,
+    pub message: String,
+}
+
 /// Natural-language rule edit proposal with structured diff preview (PRD Phase P3).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiRuleProposal {
@@ -8101,6 +8109,10 @@ impl ControlPlaneFacade {
             std::path::Path::new(&shared_dir),
             secret_store::platform_store().as_ref(),
         );
+        // F5: an AI API key left in SQLite settings moves to the Keychain.
+        if let Some(store) = state.storage.as_ref() {
+            ai_assistant::migrate_sqlite_api_key(store);
+        }
         Ok(Self {
             data_dir,
             shared_dir,
@@ -10260,6 +10272,37 @@ impl ControlPlaneFacade {
             api_key.as_deref(),
             redact_credentials,
         )
+    }
+
+    /// Tests connectivity to the AI model endpoint with one minimal request (F5).
+    /// When `api_key` is `None` or empty, uses the key already saved in the Keychain.
+    pub fn test_ai_connection(
+        &self,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+    ) -> Result<AiConnectionTestResult, AetherError> {
+        let stored_key = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            ai_assistant::load_raw_api_key(guard.storage.as_ref())
+        };
+        let effective_key = api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(stored_key.as_deref());
+        Ok(ai_assistant::test_ai_connection(
+            None,
+            &base_url,
+            &model,
+            effective_key,
+        ))
     }
 
     /// Generates a structured rule-edit proposal with diff preview from natural language.

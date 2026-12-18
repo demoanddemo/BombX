@@ -1947,6 +1947,23 @@ pub struct AiConfigView {
     pub redact_credentials: bool,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AiConnectionTestResult {
+    pub ok: bool,
+    pub latency_ms: u32,
+    pub message: String,
+}
+
+impl From<aether_facade::AiConnectionTestResult> for AiConnectionTestResult {
+    fn from(v: aether_facade::AiConnectionTestResult) -> Self {
+        Self {
+            ok: v.ok,
+            latency_ms: v.latency_ms,
+            message: v.message,
+        }
+    }
+}
+
 impl From<aether_facade::AiConfigView> for AiConfigView {
     fn from(v: aether_facade::AiConfigView) -> Self {
         Self {
@@ -3551,6 +3568,18 @@ impl ControlPlaneFacade {
     ) -> Result<AiConfigView, AetherError> {
         self.inner
             .save_ai_config(base_url, model, api_key, redact_credentials)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn test_ai_connection(
+        &self,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+    ) -> Result<AiConnectionTestResult, AetherError> {
+        self.inner
+            .test_ai_connection(base_url, model, api_key)
             .map(Into::into)
             .map_err(Into::into)
     }

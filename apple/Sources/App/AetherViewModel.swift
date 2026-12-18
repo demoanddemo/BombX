@@ -100,6 +100,8 @@ final class AetherViewModel: ObservableObject {
     @Published var domainPins: [DomainPinEntry] = []
     @Published var moduleAudits: [ModuleAuditReport] = []
     @Published var aiConfig: AiConfigView? = nil
+    @Published var aiConnectionTest: AiConnectionTestResult? = nil
+    @Published var isTestingAiConnection: Bool = false
     @Published var aiRuleProposal: AiRuleProposal? = nil
     @Published var aiDiagnosis: AiDiagnosisReport? = nil
     @Published var isAiWorking: Bool = false
@@ -1914,6 +1916,32 @@ final class AetherViewModel: ObservableObject {
             self.lastError = nil
         } catch {
             self.lastError = describeError(error)
+        }
+    }
+
+    func testAiConnection(baseUrl: String, model: String, apiKey: String?) {
+        guard let facade else { return }
+        self.isTestingAiConnection = true
+        self.aiConnectionTest = nil
+        let keyArg: String? = apiKey.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        Task.detached(priority: .userInitiated) {
+            let result = try? facade.testAiConnection(
+                baseUrl: baseUrl,
+                model: model,
+                apiKey: keyArg
+            )
+            await MainActor.run {
+                self.isTestingAiConnection = false
+                if let result {
+                    self.aiConnectionTest = result
+                } else {
+                    self.aiConnectionTest = AiConnectionTestResult(
+                        ok: false,
+                        latencyMs: 0,
+                        message: "测试请求失败"
+                    )
+                }
+            }
         }
     }
 

@@ -158,6 +158,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `verify_all_modules_integrity(&self) -> Result<Vec<ModuleAuditReport>, AetherError>`
 - `get_ai_config(&self) -> Result<AiConfigView, AetherError>`
 - `save_ai_config(&self, base_url: String, model: String, api_key: Option<String>, redact_credentials: bool) -> Result<AiConfigView, AetherError>`
+- `test_ai_connection(&self, base_url: String, model: String, api_key: Option<String>) -> Result<AiConnectionTestResult, AetherError>`
 - `ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError>`
 - `apply_ai_rule_proposal(&self, added_rules: Vec<String>) -> Result<AiApplyResult, AetherError>`
 - `rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError>`
@@ -286,6 +287,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `ModulePermissionItem` | `kind: String`, `risk_level: String`, `summary: String`, `targets: Vec<String>` |
 | struct | `ModuleAuditReport` | `module_id: Option<String>`, `name: String`, `sha256_hex: String`, `pinned_sha256: Option<String>`, `hash_locked: bool`, `hash_mismatch: bool`, `overall_risk: String`, `summary: String`, `permissions: Vec<ModulePermissionItem>` |
 | struct | `AiConfigView` | `base_url: String`, `model: String`, `api_key_set: bool`, `api_key_masked: String`, `redact_credentials: bool` |
+| struct | `AiConnectionTestResult` | `ok: bool`, `latency_ms: u32`, `message: String` |
 | struct | `AiRuleProposal` | `used_llm: bool`, `explanation: String`, `added_rules: Vec<String>`, `diff_preview: String`, `redacted_prompt_preview: String` |
 | struct | `AiApplyResult` | `applied_count: u32`, `generation: u64`, `can_rollback: bool` |
 | struct | `AiDiagnosisReport` | `used_llm: bool`, `summary: String`, `root_cause: String`, `suggested_steps: Vec<String>`, `suggested_rule: Option<String>`, `redacted_context_preview: String` |

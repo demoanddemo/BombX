@@ -27,6 +27,8 @@ pub(crate) const SECRET_MAX_BYTES: usize = 4096;
 pub(crate) enum SecretItem {
     /// Tailscale / Headscale auth key (owner's phone check F3).
     TailscaleAuthKey,
+    /// BYOK AI assistant API key (owner's phone check F5).
+    AiApiKey,
 }
 
 impl SecretItem {
@@ -35,6 +37,7 @@ impl SecretItem {
     pub(crate) fn account(self) -> &'static str {
         match self {
             Self::TailscaleAuthKey => "tailscale-auth-key-v1",
+            Self::AiApiKey => "ai-api-key-v1",
         }
     }
 }

@@ -8,7 +8,7 @@
 //! - Failed-connection & routing root-cause diagnosis.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aether_storage::{LogRedactor, Storage};
 use rustls::pki_types::ServerName;
@@ -16,7 +16,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::{AetherError, AiConfigView, AiDiagnosisReport, AiRuleProposal, ErrorCode};
+use crate::secret_store::{self, SecretItem};
+use crate::{
+    AetherError, AiConfigView, AiConnectionTestResult, AiDiagnosisReport, AiRuleProposal, ErrorCode,
+};
 
 const AI_BASE_URL_KEY: &str = "ai_base_url";
 const AI_MODEL_KEY: &str = "ai_model";
@@ -41,6 +44,23 @@ pub fn mask_api_key(raw: &str) -> String {
     format!("{head}****{tail}")
 }
 
+/// Moves an older AI API key from SQLite `settings` into the Keychain (F5).
+/// Leaves the SQLite copy alone if the Keychain is unavailable or unsupported.
+pub fn migrate_sqlite_api_key(store: &Storage) {
+    let Ok(Some(raw)) = store.get_setting(AI_API_KEY_KEY) else {
+        return;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        let _ = store.delete_setting(AI_API_KEY_KEY);
+        return;
+    }
+    let secrets = secret_store::platform_store();
+    if secrets.store(SecretItem::AiApiKey, trimmed).is_ok() {
+        let _ = store.delete_setting(AI_API_KEY_KEY);
+    }
+}
+
 pub fn load_ai_config(store: Option<&Storage>) -> AiConfigView {
     let base_url = store
         .and_then(|s| s.get_setting(AI_BASE_URL_KEY).ok().flatten())
@@ -50,9 +70,7 @@ pub fn load_ai_config(store: Option<&Storage>) -> AiConfigView {
         .and_then(|s| s.get_setting(AI_MODEL_KEY).ok().flatten())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_MODEL.to_string());
-    let raw_key = store
-        .and_then(|s| s.get_setting(AI_API_KEY_KEY).ok().flatten())
-        .unwrap_or_default();
+    let raw_key = load_raw_api_key(store).unwrap_or_default();
     let redact_credentials = store
         .and_then(|s| s.get_setting(AI_REDACT_KEY).ok().flatten())
         .map(|v| v != "false" && v != "0")
@@ -68,6 +86,13 @@ pub fn load_ai_config(store: Option<&Storage>) -> AiConfigView {
 }
 
 pub fn load_raw_api_key(store: Option<&Storage>) -> Option<String> {
+    let secrets = secret_store::platform_store();
+    if let Ok(Some(k)) = secrets.load(SecretItem::AiApiKey) {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
     store
         .and_then(|s| s.get_setting(AI_API_KEY_KEY).ok().flatten())
         .map(|s| s.trim().to_string())
@@ -104,12 +129,87 @@ pub fn save_ai_config(
         .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
     if let Some(key) = api_key {
         let trimmed = key.trim();
-        // Empty string explicitly clears the stored key; non-empty updates it.
-        store
-            .set_setting(AI_API_KEY_KEY, trimmed)
-            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
+        let secrets = secret_store::platform_store();
+        if trimmed.is_empty() {
+            // Empty string explicitly clears the stored key from both stores.
+            match secrets.delete(SecretItem::AiApiKey) {
+                Ok(()) => {}
+                Err(e) if e.code == ErrorCode::Unsupported => {}
+                Err(e) => return Err(e),
+            }
+            let _ = store.delete_setting(AI_API_KEY_KEY);
+        } else {
+            match secrets.store(SecretItem::AiApiKey, trimmed) {
+                Ok(()) => {
+                    let _ = store.delete_setting(AI_API_KEY_KEY);
+                }
+                Err(e) if e.code == ErrorCode::Unsupported => {
+                    store.set_setting(AI_API_KEY_KEY, trimmed).map_err(|se| {
+                        AetherError::new(ErrorCode::StorageError, se.to_string(), true)
+                    })?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
     Ok(load_ai_config(Some(store)))
+}
+
+/// Sends one minimal request to verify the AI model endpoint and credentials (F5).
+pub fn test_ai_connection(
+    store: Option<&Storage>,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> AiConnectionTestResult {
+    let clean_url = base_url.trim().trim_end_matches('/');
+    let clean_model = model.trim();
+    if clean_url.is_empty() || clean_model.is_empty() {
+        return AiConnectionTestResult {
+            ok: false,
+            latency_ms: 0,
+            message: "Base URL 和模型名称不能为空".to_string(),
+        };
+    }
+    let resolved_key = api_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| load_raw_api_key(store))
+        .unwrap_or_default();
+
+    let is_local_http = clean_url.starts_with("http://127.0.0.1")
+        || clean_url.starts_with("http://localhost")
+        || clean_url.starts_with("http://[::1]");
+    if resolved_key.is_empty() && !is_local_http {
+        return AiConnectionTestResult {
+            ok: false,
+            latency_ms: 0,
+            message: "尚未填写或保存 API Key".to_string(),
+        };
+    }
+
+    let start = Instant::now();
+    match call_openai_compatible(clean_url, &resolved_key, clean_model, "Reply OK.", "ping") {
+        Ok(_) => AiConnectionTestResult {
+            ok: true,
+            latency_ms: u32::try_from(start.elapsed().as_millis())
+                .unwrap_or(u32::MAX)
+                .max(1),
+            message: "正常连通".to_string(),
+        },
+        Err(err) => {
+            let mut msg = LogRedactor::redact(&err.message);
+            if !resolved_key.is_empty() {
+                msg = msg.replace(&resolved_key, "[REDACTED]");
+            }
+            AiConnectionTestResult {
+                ok: false,
+                latency_ms: u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX),
+                message: msg,
+            }
+        }
+    }
 }
 
 /// Redacts secrets from context before sending to any external LLM.
@@ -318,10 +418,15 @@ fn call_openai_compatible(
     });
     let body_bytes = payload.to_string().into_bytes();
 
+    let auth_header = if api_key.trim().is_empty() {
+        String::new()
+    } else {
+        format!("Authorization: Bearer {api_key}\r\n")
+    };
     let mut req = format!(
         "POST {path} HTTP/1.1\r\n\
          Host: {host_port}\r\n\
-         Authorization: Bearer {api_key}\r\n\
+         {auth_header}\
          Content-Type: application/json\r\n\
          Accept: application/json\r\n\
          User-Agent: BombX-AI-Assistant/1.0\r\n\

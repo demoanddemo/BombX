@@ -701,6 +701,15 @@ impl FrbControlPlane {
             .save_ai_config(base_url, model, api_key, redact_credentials)
     }
 
+    pub fn test_ai_connection(
+        &self,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+    ) -> Result<aether_facade::AiConnectionTestResult, AetherError> {
+        self.inner.test_ai_connection(base_url, model, api_key)
+    }
+
     pub fn ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError> {
         self.inner.ai_propose_rule_edit(instruction)
     }
