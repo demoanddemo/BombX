@@ -254,7 +254,7 @@ fn pick_fallback_outbound(
     if primary_id.eq_ignore_ascii_case("DIRECT")
         || primary_chain
             .iter()
-            .any(|c| c.len() > 5 && c[..5].eq_ignore_ascii_case("FUSE:"))
+            .any(|c| c.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("FUSE:")))
     {
         return None;
     }

@@ -306,6 +306,8 @@ async fn fuse_runtime_ipc_endpoints_hot_reload_and_pressure_degradation() {
         Some(Ipv4Addr::from(host_vip))
     );
     assert!(rt.outbound_for_target("FUSE:mac-t6").is_some());
+    assert!(rt.outbound_for_target("🚀 节点选择").is_none());
+    assert!(rt.outbound_for_target("节点选择").is_none());
 
     // Publish live endpoint via `fuse_endpoints.bin` and hot-reload.
     let ep_file = std::env::temp_dir().join(format!("aether-fuse-ep-{}.bin", std::process::id()));

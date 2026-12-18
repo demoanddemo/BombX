@@ -102,11 +102,12 @@ impl FuseRuntime {
     #[must_use]
     pub fn outbound_for_target(&self, target: &str) -> Option<Arc<dyn Outbound>> {
         let trimmed = target.trim();
-        let rest = if trimmed.len() > 5 && trimmed[..5].eq_ignore_ascii_case("FUSE:") {
-            trimmed[5..].trim().to_ascii_lowercase()
-        } else {
-            return None;
-        };
+        let rest = trimmed
+            .get(..5)
+            .filter(|p| p.eq_ignore_ascii_case("FUSE:"))
+            .and_then(|_| trimmed.get(5..))
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())?;
         let guard = self.inner.lock().ok()?;
         guard
             .clients
