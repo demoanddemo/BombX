@@ -18,7 +18,7 @@ use aether_runtime::{BuiltInTarget, GroupStrategy, RuntimeDnsConfig};
 
 use crate::conf_common::{
     RawGroup, builtin, name_matcher, note_skipped, parse_remote_nodes, push_node, resolve_groups,
-    split_sections, truthy,
+    split_quoted, split_sections, truthy,
 };
 use crate::model::{
     DetectedFormat, ImportExtras, IrError, IrNetworkMatch, IrNetworkPolicy, IrNode, IrRule,
@@ -41,13 +41,7 @@ const SERVER_TYPES: &[&str] = &[
     "mieru",
 ];
 
-const SKIPPED: &[(&str, &str)] = &[
-    ("rewrite_local", "rewrite_local"),
-    ("rewrite_remote", "rewrite_remote"),
-    ("mitm", "mitm"),
-    ("task_local", "task_local"),
-    ("http_backend", "http_backend"),
-];
+const SKIPPED: &[(&str, &str)] = &[("http_backend", "http_backend")];
 
 /// True when the document has a Quantumult X section header.
 #[must_use]
@@ -327,6 +321,39 @@ pub fn parse_quanx_conf(
         if let Some((_, display)) = SKIPPED.iter().find(|(n, _)| *n == sec.name) {
             note_skipped(&mut extras.skipped_sections, display, sec.lines.len());
         }
+    }
+
+    // M4.15 T16: parse `[rewrite_local]`, `[task_local]`, `[mitm]` into HTTP IR.
+    extras.http = crate::http::parse_http_sections(input, crate::http::HttpFlavor::QuantumultX);
+
+    // M4.15 T16: `[rewrite_remote]` lines become remote modules.
+    for line in lines_of("rewrite_remote") {
+        let items = split_quoted(line);
+        let Some(url) = items.first().map(|s| s.trim()).filter(|u| !u.is_empty()) else {
+            continue;
+        };
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            continue;
+        }
+        let mut tag: Option<String> = None;
+        let mut enabled = true;
+        for item in items.iter().skip(1) {
+            if let Some((k, v)) = item.split_once('=') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                if key == "tag" && !val.is_empty() {
+                    tag = Some(val.to_string());
+                } else if key == "enabled" {
+                    enabled = truthy(val);
+                }
+            }
+        }
+        extras.remote_modules.push(crate::model::RemoteModuleRef {
+            url: url.to_string(),
+            name: tag,
+            enabled,
+            format: crate::module::ModuleFormat::QuantumultX,
+        });
     }
 
     for (i, line) in lines_of("server_local").into_iter().enumerate() {

@@ -31,14 +31,9 @@ use crate::rule_parse::parse_rule_line;
 use crate::shadowrocket::build_conf_node;
 use crate::util::{is_valid_host, parse_port_str};
 
-const SKIPPED: &[(&str, &str)] = &[
-    ("rewrite", "Rewrite"),
-    ("remote rewrite", "Remote Rewrite"),
-    ("script", "Script"),
-    ("remote script", "Remote Script"),
-    ("plugin", "Plugin"),
-    ("mitm", "MITM"),
-];
+// M4.15 T16: Rewrite, Remote Rewrite, Script, Remote Script, Plugin, and MITM
+// are now imported into `extras.http` / `extras.remote_modules`.
+const SKIPPED: &[(&str, &str)] = &[];
 
 const NODE_TYPES: &[&str] = &[
     "shadowsocks",
@@ -274,6 +269,53 @@ pub fn parse_loon_conf(
     for sec in &sections {
         if let Some((_, display)) = SKIPPED.iter().find(|(n, _)| *n == sec.name) {
             note_skipped(&mut extras.skipped_sections, display, sec.lines.len());
+        }
+    }
+
+    // M4.15 T16: parse `[Rewrite]`, `[Script]`, `[MITM]` into HTTP IR.
+    extras.http = crate::http::parse_http_sections(input, crate::http::HttpFlavor::Loon);
+
+    // M4.15 T16: `[Plugin]`, `[Remote Rewrite]`, `[Remote Script]` become remote modules.
+    for sec_name in ["plugin", "remote rewrite", "remote script"] {
+        for line in lines_of(sec_name) {
+            // Supports both `url, enabled=true, tag=Name` and `Name = url, enabled=true`.
+            let (explicit_name, rhs) = match line.split_once('=') {
+                Some((lhs, rest))
+                    if !lhs.trim().starts_with("http://")
+                        && !lhs.trim().starts_with("https://")
+                        && (rest.trim().starts_with("http://")
+                            || rest.trim().starts_with("https://")) =>
+                {
+                    (Some(lhs.trim().to_string()), rest.trim())
+                }
+                _ => (None, line),
+            };
+            let items = split_quoted(rhs);
+            let Some(url) = items.first().map(|s| s.trim()).filter(|u| !u.is_empty()) else {
+                continue;
+            };
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                continue;
+            }
+            let mut tag = explicit_name;
+            let mut enabled = true;
+            for item in items.iter().skip(1) {
+                if let Some((k, v)) = item.split_once('=') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    if key == "tag" && !val.is_empty() && tag.is_none() {
+                        tag = Some(val.to_string());
+                    } else if key == "enabled" || key == "enable" {
+                        enabled = truthy(val);
+                    }
+                }
+            }
+            extras.remote_modules.push(crate::model::RemoteModuleRef {
+                url: url.to_string(),
+                name: tag,
+                enabled,
+                format: crate::module::ModuleFormat::Loon,
+            });
         }
     }
 

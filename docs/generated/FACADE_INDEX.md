@@ -27,6 +27,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 
 - `init(data_dir: String, shared_dir: String, ipc_endpoint: String) -> Result<Self, AetherError>`
 - `import_subscription(&self, raw_content: String, source_url: Option<String>) -> Result<ImportReport, AetherError>`
+- `import_config_embedded_ca(&self, profile_id: String) -> Result<MitmCaInfo, AetherError>`
 - `list_nodes(&self, group_id: Option<String>) -> Result<Vec<NodeView>, AetherError>`
 - `list_groups(&self) -> Result<Vec<GroupView>, AetherError>`
 - `select_node(&self, group_id: String, node_id: String) -> Result<(), AetherError>`
@@ -260,7 +261,7 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | enum | `WarningScope` | `Node`, `Group`, `Rule` |
 | enum | `ParseWarningCode` | `UnknownScheme`, `MissingField`, `InvalidPort`, `InvalidAddress`, `InvalidBase64`, `InvalidJson`, `UnsupportedOption`, `DuplicateNode`, `UnknownDetourTarget`, `UnknownGroupMember`, `MalformedRule` |
 | struct | `ParseWarning` | `scope: WarningScope`, `index: u32`, `raw_name: Option<String>`, `code: ParseWarningCode`, `detail: String` |
-| struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>`, `skipped_sections: Vec<SkippedSectionView>`, `remote_lists_total: u32`, `remote_lists_fetched: u32`, `network_policies_added: u32` |
+| struct | `ImportReport` | `profile_id: String`, `imported_nodes: u32`, `imported_groups: u32`, `imported_rules: u32`, `warnings: Vec<ParseWarning>`, `skipped_sections: Vec<SkippedSectionView>`, `remote_lists_total: u32`, `remote_lists_fetched: u32`, `network_policies_added: u32`, `imported_http_rules: u32`, `imported_scripts: u32`, `imported_mitm_hosts: u32`, `remote_modules_total: u32`, `remote_modules_imported: u32`, `has_embedded_ca: bool` |
 | struct | `SkippedSectionView` | `name: String`, `lines: u32` |
 | enum | `NetworkMatch` | `Wifi { … }`, `AnyWifi`, `Cellular` |
 | enum | `NetworkRouteMode` | `Rule`, `Global { … }`, `Direct` |

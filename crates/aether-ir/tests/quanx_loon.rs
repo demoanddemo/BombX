@@ -68,17 +68,13 @@ fn quanx_remote_nodes_and_resource_tag_regex() {
 }
 
 #[test]
-fn quanx_ssid_policy_and_skipped_sections() {
+fn quanx_ssid_policy_and_http_sections() {
     let out = parse_subscription(&fixture("quanx/valid.conf")).unwrap();
     assert_eq!(out.detected_format, DetectedFormat::QuantumultX);
-    let names: Vec<&str> = out
-        .extras
-        .skipped_sections
-        .iter()
-        .map(|s| s.name.as_str())
-        .collect();
-    assert_eq!(names, vec!["rewrite_local", "mitm"]);
-    assert_eq!(out.extras.skipped_sections[0].lines, 2);
+    // M4.15 T16: rewrite_local and mitm are now imported into `extras.http` instead of skipped.
+    assert!(out.extras.skipped_sections.is_empty());
+    assert_eq!(out.extras.http.rules.len(), 2);
+    assert!(!out.extras.http.mitm.hostnames.is_empty());
     assert!(out.extras.network_policies.iter().any(|p| {
         p.matcher == IrNetworkMatch::Wifi("MyHomeWiFi".into()) && p.member == "DIRECT"
     }));

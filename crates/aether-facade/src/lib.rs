@@ -830,8 +830,8 @@ pub struct ImportReport {
     pub imported_groups: u32,
     pub imported_rules: u32,
     pub warnings: Vec<ParseWarning>,
-    /// Sections not imported on purpose (QX / Loon rewrite, MITM, scripts,
-    /// plugins; M4.14, Q24).
+    /// Sections not imported on purpose (only truly unsupported sections remain
+    /// in M4.15 T16).
     pub skipped_sections: Vec<SkippedSectionView>,
     /// Remote node lists the document refers to, and how many of them could
     /// be fetched (M4.14).
@@ -840,6 +840,26 @@ pub struct ImportReport {
     /// Per-network policies the document carried (Quantumult X `ssid`
     /// policies) that were added to the Wi-Fi rules (M4.14, ADR-0019).
     pub network_policies_added: u32,
+    /// M4.15 T16: HTTP rewrite rules parsed from the config itself.
+    #[serde(default)]
+    pub imported_http_rules: u32,
+    /// M4.15 T16: script entries parsed from the config itself.
+    #[serde(default)]
+    pub imported_scripts: u32,
+    /// M4.15 T16: positive MITM hostnames parsed from the config itself.
+    #[serde(default)]
+    pub imported_mitm_hosts: u32,
+    /// M4.15 T16: remote rewrite / script / plugin URLs referenced in the config.
+    #[serde(default)]
+    pub remote_modules_total: u32,
+    /// M4.15 T16: how many of those remote modules were fetched and installed.
+    #[serde(default)]
+    pub remote_modules_imported: u32,
+    /// M4.15 T16: true when the config carried a `ca-p12` / `p12` CA private key
+    /// (never auto-imported; requires explicit confirmation via
+    /// `import_config_embedded_ca`).
+    #[serde(default)]
+    pub has_embedded_ca: bool,
 }
 
 /// A section skipped during import and its number of lines.
@@ -3835,6 +3855,24 @@ mod control_plane_impl {
             state.active_profile_id = Some(profile_id.clone());
         }
 
+        let imported_http_rules =
+            u32::try_from(outcome.extras.http.rules.len()).unwrap_or(u32::MAX);
+        let imported_scripts = u32::try_from(outcome.extras.http.scripts.len()).unwrap_or(u32::MAX);
+        let imported_mitm_hosts = u32::try_from(
+            outcome
+                .extras
+                .http
+                .mitm
+                .hostnames
+                .iter()
+                .filter(|h| !h.starts_with('-'))
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let remote_modules_total =
+            u32::try_from(outcome.extras.remote_modules.len()).unwrap_or(u32::MAX);
+        let has_embedded_ca = outcome.extras.http.mitm.ca.is_some();
+
         Ok(ImportReport {
             profile_id,
             imported_nodes,
@@ -3845,6 +3883,12 @@ mod control_plane_impl {
             remote_lists_total,
             remote_lists_fetched,
             network_policies_added,
+            imported_http_rules,
+            imported_scripts,
+            imported_mitm_hosts,
+            remote_modules_total,
+            remote_modules_imported: 0,
+            has_embedded_ca,
         })
     }
 
@@ -4349,13 +4393,40 @@ mod control_plane_impl {
             let (script_http, bodies, _script_warnings) =
                 crate::scripts::engine_config(store, crate::scripts::collect(state, profile_id));
             script_bodies = bodies;
+            // M4.15 T16: HTTP rewrite rules & MITM from the active config / profile.
+            let mut config_http: Option<aether_runtime::HttpEngineConfig> = None;
+            let mut doc_ids = vec![profile_id];
+            if let Some(cfg_id) = state.active_config_id.as_deref()
+                && cfg_id != profile_id
+            {
+                doc_ids.insert(0, cfg_id);
+            }
+            for doc_id in doc_ids {
+                if let Ok(Some(sub)) = store.load_subscription(doc_id)
+                    && let Some(flavor) = aether_ir::http_flavor_of(&sub.raw_content)
+                {
+                    let mut ir_http =
+                        aether_ir::http::parse_http_sections(&sub.raw_content, flavor);
+                    ir_http.scripts.clear();
+                    if !ir_http.is_empty() {
+                        let (cfg_opt, _w) = aether_ir::http::to_http_engine_config(
+                            &ir_http,
+                            &format!("配置：{}", sub.name),
+                            &|_| None,
+                        );
+                        config_http = crate::http_rules::merge_config(config_http, cfg_opt);
+                    }
+                }
+            }
             // M4.15 T15: enabled modules' HTTP rules + MITM hostnames (in list order).
             let (mod_http, mod_bodies) = crate::modules::build_enabled_http_config(store)?;
             script_bodies.extend(mod_bodies);
-            let profile_http =
-                crate::http_rules::merge_config(runtime_profile.http.take(), script_http);
+            let profile_http = crate::http_rules::merge_config(
+                crate::http_rules::merge_config(runtime_profile.http.take(), config_http),
+                script_http,
+            );
             let mod_and_profile = crate::http_rules::merge_config(mod_http, profile_http);
-            // M4.15 T7 / T15: user HTTP rules → enabled modules → active config.
+            // M4.15 T7 / T15 / T16: user HTTP rules → enabled modules → active config.
             runtime_profile.http = crate::http_rules::merge_config(
                 crate::http_rules::build_config(store)?,
                 mod_and_profile,
@@ -8261,12 +8332,40 @@ impl ControlPlaneFacade {
     }
 
     /// Detect format, parse with per-entry fault tolerance, persist.
+    /// M4.15 T16: also fetches QX `[rewrite_remote]` / Loon `[Plugin]` /
+    /// `[Remote Rewrite]` / `[Remote Script]` entries and installs them as
+    /// modules preserving each entry's `enabled` flag.
     pub fn import_subscription(
         &self,
         raw_content: String,
         source_url: Option<String>,
     ) -> Result<ImportReport, AetherError> {
         let remote_lists = sub_fetch::fetch_remote_lists(&raw_content);
+        // Fetch any remote rewrite/plugin modules outside the state lock (best-effort).
+        let remote_module_refs = aether_ir::parse_subscription(&raw_content)
+            .map(|o| o.extras.remote_modules)
+            .unwrap_or_default();
+        struct FetchedRemoteMod {
+            meta: aether_ir::model::RemoteModuleRef,
+            body: String,
+            parsed: aether_ir::module::IrModule,
+            deps: Vec<(String, String, Vec<u8>)>,
+        }
+        let mut fetched_modules: Vec<FetchedRemoteMod> = Vec::new();
+        for rm in remote_module_refs {
+            if let Ok(fetched) = sub_fetch::fetch_subscription_url(&rm.url, None)
+                && let Ok(parsed) = aether_ir::module::parse_module(&fetched.body, Some(&rm.url))
+            {
+                let deps = modules::fetch_dependencies(&parsed).unwrap_or_default();
+                fetched_modules.push(FetchedRemoteMod {
+                    meta: rm,
+                    body: fetched.body,
+                    parsed,
+                    deps,
+                });
+            }
+        }
+
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -8275,9 +8374,184 @@ impl ControlPlaneFacade {
             )
         })?;
         control_plane_impl::store_remote_bodies(&mut guard, remote_lists);
-        control_plane_impl::import_subscription(&mut guard, &raw_content, source_url.as_deref())
+        let mut report = control_plane_impl::import_subscription(
+            &mut guard,
+            &raw_content,
+            source_url.as_deref(),
+        )?;
+
+        let mut imported_mods: u32 = 0;
+        let existing_by_url: std::collections::HashMap<String, aether_storage::StoredModule> =
+            guard
+                .storage
+                .as_ref()
+                .and_then(|s| s.list_modules().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|m| m.source_url.clone().map(|u| (u, m)))
+                .collect();
+
+        for FetchedRemoteMod {
+            meta: rm,
+            body,
+            parsed,
+            deps,
+        } in fetched_modules
+        {
+            let dep_hashes_json = if let Some(store) = &guard.storage {
+                modules::persist_dependencies(store, &deps).unwrap_or_else(|_| "{}".to_string())
+            } else {
+                "{}".to_string()
+            };
+            let now = control_plane_impl::now_ms_pub();
+            let stored = if let Some(mut prev) = existing_by_url.get(&rm.url).cloned() {
+                prev.raw_content = body;
+                prev.enabled = rm.enabled;
+                prev.format = parsed.format.as_str().to_string();
+                prev.dep_hashes_json = dep_hashes_json;
+                prev.updated_at_ms = now;
+                prev.last_update_status = Some("ok".to_string());
+                prev
+            } else {
+                guard.next_rule_seq = guard.next_rule_seq.saturating_add(1);
+                let id = format!("mod-{now}-{}", guard.next_rule_seq);
+                let name = rm
+                    .name
+                    .clone()
+                    .or_else(|| parsed.metadata.name.clone())
+                    .unwrap_or_else(|| format!("Module {}", guard.next_rule_seq));
+                let desc = parsed.metadata.description.clone().unwrap_or_default();
+                let position = guard
+                    .storage
+                    .as_ref()
+                    .map(modules::next_position)
+                    .unwrap_or(0);
+                aether_storage::StoredModule {
+                    id,
+                    name,
+                    description: desc,
+                    source_url: Some(rm.url.clone()),
+                    raw_content: body,
+                    enabled: rm.enabled,
+                    updated_at_ms: now,
+                    format: parsed.format.as_str().to_string(),
+                    position,
+                    arguments_json: "{}".to_string(),
+                    dep_hashes_json,
+                    update_interval_s: 86_400,
+                    last_update_status: Some("ok".to_string()),
+                }
+            };
+            if let Some(store) = &guard.storage
+                && store.save_module(&stored).is_ok()
+            {
+                imported_mods = imported_mods.saturating_add(1);
+            }
+        }
+        report.remote_modules_imported = imported_mods;
+        Ok(report)
     }
 
+    /// M4.15 T16 (plan §2.2): Explicitly imports the `ca-p12` / `p12` CA
+    /// private key embedded in an imported config file into the Keychain
+    /// (after separate user confirmation), then scrubs the private key and
+    /// passphrase lines from the stored config raw text.
+    pub fn import_config_embedded_ca(&self, profile_id: String) -> Result<MitmCaInfo, AetherError> {
+        let (p12_bytes, passphrase, scrubbed_raw) = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let Some(store) = &guard.storage else {
+                return Err(AetherError::new(
+                    ErrorCode::StorageError,
+                    "no storage",
+                    false,
+                ));
+            };
+            let Some(sub) = store
+                .load_subscription(&profile_id)
+                .map_err(control_plane_impl::map_storage_err)?
+            else {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("config '{profile_id}' not found"),
+                    false,
+                ));
+            };
+            let flavor = aether_ir::http_flavor_of(&sub.raw_content).ok_or_else(|| {
+                AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    "config does not contain a MITM section",
+                    false,
+                )
+            })?;
+            let http = aether_ir::http::parse_http_sections(&sub.raw_content, flavor);
+            let ca = http.mitm.ca.ok_or_else(|| {
+                AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    "config does not contain an embedded CA p12",
+                    false,
+                )
+            })?;
+            let bytes =
+                aether_ir::util::decode_base64_flexible(&ca.p12_base64).ok_or_else(|| {
+                    AetherError::new(
+                        ErrorCode::InvalidArgument,
+                        "embedded ca-p12 is not valid Base64",
+                        false,
+                    )
+                })?;
+            let scrubbed = scrub_embedded_ca_lines(&sub.raw_content);
+            (bytes, ca.passphrase, scrubbed)
+        };
+
+        let info = self.import_mitm_ca_p12(p12_bytes, passphrase)?;
+
+        // Scrub the private key / passphrase from the stored config raw text.
+        if let Ok(guard) = self.state.lock()
+            && let Some(store) = &guard.storage
+            && let Ok(Some(mut sub)) = store.load_subscription(&profile_id)
+        {
+            sub.raw_content = scrubbed_raw;
+            let _ = store.save_subscription_full(&sub);
+        }
+        Ok(info)
+    }
+}
+
+#[cfg(feature = "control-plane")]
+fn scrub_embedded_ca_lines(raw: &str) -> String {
+    let mut in_mitm = false;
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') && !trimmed.contains('=') {
+            in_mitm = trimmed.eq_ignore_ascii_case("[mitm]");
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_mitm
+            && let Some((k, _)) = trimmed.split_once('=')
+            && matches!(
+                k.trim().to_ascii_lowercase().as_str(),
+                "ca-p12" | "ca-passphrase" | "p12" | "passphrase"
+            )
+        {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(feature = "control-plane")]
+impl ControlPlaneFacade {
     pub fn list_nodes(&self, group_id: Option<String>) -> Result<Vec<NodeView>, AetherError> {
         let guard = self.state.lock().map_err(|_| {
             AetherError::new(

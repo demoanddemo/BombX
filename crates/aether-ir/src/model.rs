@@ -358,18 +358,33 @@ pub struct ParseOutcome {
 }
 
 /// Parts of an imported document that are not nodes, groups or rules
-/// (M4.14): sections this project does not support, and remote node lists
-/// the caller has to fetch (see [`crate::remote_proxy_urls`]).
+/// (M4.14 / M4.15 T16): skipped sections, remote node lists, HTTP / MITM /
+/// script sections, and remote rewrite / plugin references.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportExtras {
-    /// Sections skipped on purpose (rewrite, MITM, scripts, plugins), in
-    /// document order, with how many non-comment lines each had (Q24).
+    /// Sections skipped on purpose, in document order, with how many
+    /// non-comment lines each had (Q24; in M4.15 T16 only truly unsupported
+    /// sections remain).
     pub skipped_sections: Vec<SkippedSection>,
     /// Remote node lists (`[server_remote]`, `[Remote Proxy]`).
     pub remote_proxies: Vec<RemoteResource>,
     /// Per-network policy choices found in the document (QX `ssid=` and
     /// Loon `ssid` groups), applied by the Wi-Fi policy feature.
     pub network_policies: Vec<IrNetworkPolicy>,
+    /// M4.15 T16: HTTP rewrites, scripts, and MITM parsed from the config itself.
+    pub http: crate::http::IrHttpConfig,
+    /// M4.15 T16: Remote rewrite / script / plugin URLs to import as modules
+    /// (QX `[rewrite_remote]`, Loon `[Remote Rewrite]` / `[Remote Script]` / `[Plugin]`).
+    pub remote_modules: Vec<RemoteModuleRef>,
+}
+
+/// A remote rewrite / script / plugin reference inside a QX or Loon config (M4.15 T16).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteModuleRef {
+    pub url: String,
+    pub name: Option<String>,
+    pub enabled: bool,
+    pub format: crate::module::ModuleFormat,
 }
 
 /// A section skipped during import.

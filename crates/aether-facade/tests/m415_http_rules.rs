@@ -248,7 +248,7 @@ fn rules_and_mitm_compile_into_runtime() {
     let env = Env::new();
     let f = env.facade();
     let rep = f
-        .import_subscription(fixture("quanx/valid.conf"), None)
+        .import_subscription(fixture("uri/valid_plain.txt"), None)
         .unwrap();
     f.compile_and_activate(rep.profile_id).unwrap();
     assert!(runtime_of(&env.shared).http.is_none());
@@ -619,7 +619,7 @@ fn restoring_a_version_brings_rules_back() {
     let env = Env::new();
     let f = env.facade();
     let rep = f
-        .import_subscription(fixture("quanx/valid.conf"), None)
+        .import_subscription(fixture("uri/valid_plain.txt"), None)
         .unwrap();
     f.compile_and_activate(rep.profile_id).unwrap();
     f.save_http_rule(rule(HttpRuleKind::Reject, "^https://a\\.example\\.com/"))

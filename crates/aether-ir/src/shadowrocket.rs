@@ -314,6 +314,11 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
         crate::dns_parse::parse_host_line(line, idx as u32, &mut dns, &mut warnings);
     }
 
+    let extras = crate::model::ImportExtras {
+        http: crate::http::parse_http_sections(input, crate::http::HttpFlavor::Surge),
+        ..crate::model::ImportExtras::default()
+    };
+
     Ok(ParseOutcome {
         detected_format: DetectedFormat::ShadowrocketConf,
         profile: ProfileIR {
@@ -324,7 +329,7 @@ pub fn parse_shadowrocket_conf(input: &str) -> Result<ParseOutcome, IrError> {
             dns,
         },
         warnings,
-        extras: crate::model::ImportExtras::default(),
+        extras,
     })
 }
 

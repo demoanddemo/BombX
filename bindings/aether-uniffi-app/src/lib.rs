@@ -1057,6 +1057,12 @@ pub struct ImportReport {
     pub remote_lists_total: u32,
     pub remote_lists_fetched: u32,
     pub network_policies_added: u32,
+    pub imported_http_rules: u32,
+    pub imported_scripts: u32,
+    pub imported_mitm_hosts: u32,
+    pub remote_modules_total: u32,
+    pub remote_modules_imported: u32,
+    pub has_embedded_ca: bool,
 }
 
 impl From<aether_facade::ImportReport> for ImportReport {
@@ -1071,6 +1077,12 @@ impl From<aether_facade::ImportReport> for ImportReport {
             remote_lists_total: v.remote_lists_total,
             remote_lists_fetched: v.remote_lists_fetched,
             network_policies_added: v.network_policies_added,
+            imported_http_rules: v.imported_http_rules,
+            imported_scripts: v.imported_scripts,
+            imported_mitm_hosts: v.imported_mitm_hosts,
+            remote_modules_total: v.remote_modules_total,
+            remote_modules_imported: v.remote_modules_imported,
+            has_embedded_ca: v.has_embedded_ca,
         }
     }
 }
@@ -2902,6 +2914,13 @@ impl ControlPlaneFacade {
     ) -> Result<ImportReport, AetherError> {
         self.inner
             .import_subscription(raw_content, source_url)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn import_config_embedded_ca(&self, profile_id: String) -> Result<MitmCaInfo, AetherError> {
+        self.inner
+            .import_config_embedded_ca(profile_id)
             .map(Into::into)
             .map_err(Into::into)
     }

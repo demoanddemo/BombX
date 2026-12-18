@@ -46,6 +46,10 @@ impl FrbControlPlane {
         self.inner.import_subscription(raw_content, source_url)
     }
 
+    pub fn import_config_embedded_ca(&self, profile_id: String) -> Result<MitmCaInfo, AetherError> {
+        self.inner.import_config_embedded_ca(profile_id)
+    }
+
     pub fn list_nodes(&self, group_id: Option<String>) -> Result<Vec<NodeView>, AetherError> {
         self.inner.list_nodes(group_id)
     }

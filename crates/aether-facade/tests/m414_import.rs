@@ -81,15 +81,10 @@ fn quanx_remote_list_is_fetched_reported_and_kept() {
     assert_eq!(report.imported_nodes, 3);
     assert_eq!(report.remote_lists_total, 2);
     assert_eq!(report.remote_lists_fetched, 1);
-    let skipped: Vec<(String, u32)> = report
-        .skipped_sections
-        .iter()
-        .map(|s| (s.name.clone(), s.lines))
-        .collect();
-    assert_eq!(
-        skipped,
-        vec![("rewrite_local".to_string(), 1), ("mitm".to_string(), 1)]
-    );
+    // M4.15 T16: rewrite_local and mitm are now imported rather than skipped.
+    assert!(report.skipped_sections.is_empty());
+    assert_eq!(report.imported_http_rules, 1);
+    assert_eq!(report.imported_mitm_hosts, 1);
     let got = names(&f);
     assert!(got.contains(&"Remote HK 1".to_string()), "{got:?}");
     drop(f);
@@ -114,7 +109,8 @@ fn loon_remote_proxy_is_fetched() {
     let report = f.import_subscription(doc, None).unwrap();
     assert_eq!(report.imported_nodes, 1);
     assert_eq!(report.remote_lists_fetched, 1);
-    assert_eq!(report.skipped_sections.len(), 1);
-    assert_eq!(report.skipped_sections[0].name, "Plugin");
+    // M4.15 T16: [Plugin] is now parsed as a remote module reference rather than skipped.
+    assert!(report.skipped_sections.is_empty());
+    assert_eq!(report.remote_modules_total, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
