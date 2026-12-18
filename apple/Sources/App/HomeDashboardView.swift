@@ -11,11 +11,16 @@ import UIKit
 /// - Collapsible Subscription & Local Node cards with country flags, signal bars & RTT pills
 struct HomeDashboardView: View {
     @ObservedObject var vm: AetherViewModel
+    /// 出口 in the new iOS layout (redesign step 3), 首页 on macOS.
+    var title: String = "首页"
+    /// The new layout opens onboarding from 此刻, so 出口 does not open it again.
+    var autoOnboarding: Bool = true
 
     @AppStorage("routing_scene_mode_active", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var sceneModeActive: Bool = false
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
-    @AppStorage("haptic_feedback_enabled")
+    // Same key as the 触感反馈 switch in settings.
+    @AppStorage("app_haptics")
     private var hapticEnabled: Bool = true
 
     @State private var showOnboarding = false
@@ -318,7 +323,7 @@ struct HomeDashboardView: View {
                                 HStack {
                                     Text(group.name).font(.subheadline.weight(.semibold))
                                     Spacer()
-                                    Text("\(group.strategy)")
+                                    Text(String(describing: group.strategy))
                                         .font(.caption2)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
@@ -475,7 +480,7 @@ struct HomeDashboardView: View {
                     }
                 }
             }
-            .navigationTitle("此刻")
+            .navigationTitle(title)
             .alert(
                 "重命名订阅",
                 isPresented: Binding(
@@ -514,10 +519,6 @@ struct HomeDashboardView: View {
                         Image(systemName: "plus")
                     }
                 }
-                // Redesign step 2: settings moved from a tab to a panel.
-                ToolbarItem(placement: .automatic) {
-                    BXSettingsToolbarButton()
-                }
             }
             .navigationDestination(isPresented: $showAddNode) {
                 AddNodeView(vm: vm)
@@ -534,7 +535,7 @@ struct HomeDashboardView: View {
                 if vm.isConnected && vm.groups.contains(where: { $0.strategy == .smart }) {
                     vm.refreshSmartRouting()
                 }
-                if vm.nodes.isEmpty && vm.subscriptions.isEmpty
+                if autoOnboarding && vm.nodes.isEmpty && vm.subscriptions.isEmpty
                     && !UserDefaults.standard.bool(forKey: "onboarding_done")
                 {
                     showOnboarding = true

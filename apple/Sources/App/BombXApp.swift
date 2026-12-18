@@ -82,11 +82,11 @@ struct BombXApp: App {
     }
 
     #if os(iOS)
-    static let subscriptionRefreshTaskId = "com.X7C6U5RBVY.bombx.subscription-refresh"
+    nonisolated static let subscriptionRefreshTaskId = "com.X7C6U5RBVY.bombx.subscription-refresh"
 
     /// Asks iOS for a background refresh in about an hour; the facade decides
     /// which subscriptions are actually due.
-    static func scheduleSubscriptionRefresh() {
+    nonisolated static func scheduleSubscriptionRefresh() {
         let request = BGAppRefreshTaskRequest(identifier: subscriptionRefreshTaskId)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 3600)
         try? BGTaskScheduler.shared.submit(request)

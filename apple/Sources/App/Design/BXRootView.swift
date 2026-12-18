@@ -9,16 +9,28 @@ private struct BXOpenSettingsKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+/// Moves to another place of the new layout (redesign step 3: 换出口 and
+/// 全部流向 on 此刻). Nil outside the new layout.
+private struct BXSelectTabKey: EnvironmentKey {
+    static let defaultValue: ((BXTab) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     var bxOpenSettings: (() -> Void)? {
         get { self[BXOpenSettingsKey.self] }
         set { self[BXOpenSettingsKey.self] = newValue }
     }
+
+    var bxSelectTab: ((BXTab) -> Void)? {
+        get { self[BXSelectTabKey.self] }
+        set { self[BXSelectTabKey.self] = newValue }
+    }
 }
 
 /// Top-level layout of the 「航线」 redesign: four places in a floating bar,
 /// settings in a panel. Step 2 mounts the existing pages in their new places;
-/// steps 3–7 replace them one by one. Nothing is removed.
+/// steps 3–7 replace them one by one. Nothing is removed. Step 3: 此刻 is
+/// the new BXNowView.
 struct BXRootView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
@@ -43,8 +55,10 @@ struct BXRootView: View {
     var body: some View {
         #if os(iOS)
         TabView(selection: $tab) {
-            page(HomeDashboardView(vm: vm)).tag(BXTab.now)
-            page(BXExitsHubView(vm: vm)).tag(BXTab.exits)
+            page(BXNowView(vm: vm)).tag(BXTab.now)
+            // Until the new exits page (step 4), 出口 shows the full exit
+            // list, quick dock and links that used to sit on the home page.
+            page(HomeDashboardView(vm: vm, title: "出口", autoOnboarding: false)).tag(BXTab.exits)
             if !isBeginnerMode {
                 page(DataTabView(vm: vm)).tag(BXTab.flow)
                 page(ConfigTabView(vm: vm)).tag(BXTab.playbook)
@@ -56,6 +70,9 @@ struct BXRootView: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .environment(\.bxOpenSettings, { showSettings = true })
+        .environment(\.bxSelectTab, { target in
+            if visibleTabs.contains(target) { tab = target }
+        })
         .sheet(isPresented: $showSettings) {
             SettingsTabView(vm: vm)
         }
@@ -89,67 +106,5 @@ struct BXRootView: View {
             #if os(iOS)
             .toolbar(.hidden, for: .tabBar)
             #endif
-    }
-}
-
-/// 出口 for step 2: a hub that opens the existing lines, smart routing and
-/// add-exit pages. The full exits page (grouped exits with letter badges)
-/// replaces it in step 4; until then the exit list itself stays on 此刻.
-struct BXExitsHubView: View {
-    @ObservedObject var vm: AetherViewModel
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    NavigationLink {
-                        GroupsSettingsView(vm: vm)
-                    } label: {
-                        Label("线路", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-                    }
-                    NavigationLink {
-                        SmartGroupsView(vm: vm)
-                    } label: {
-                        Label("智能选路", systemImage: "sparkles")
-                    }
-                    NavigationLink {
-                        GlobalRoutingView(vm: vm)
-                    } label: {
-                        Label("分流方式与回退", systemImage: "arrow.triangle.branch")
-                    }
-                } footer: {
-                    Text("每条线路选哪个出口、智能选路怎么挑，都在这里。")
-                }
-
-                Section {
-                    NavigationLink {
-                        AddNodeView(vm: vm)
-                    } label: {
-                        Label("添加出口", systemImage: "plus")
-                    }
-                } footer: {
-                    Text("出口列表暂时还在「此刻」页，新的出口页做好后会搬到这里。")
-                }
-            }
-            .navigationTitle("出口")
-        }
-    }
-}
-
-/// The settings button for a page's toolbar in the new layout; shows nothing
-/// where no settings panel can be opened (macOS, old layout).
-struct BXSettingsToolbarButton: View {
-    @Environment(\.bxOpenSettings) private var openSettings
-
-    var body: some View {
-        if let openSettings {
-            Button {
-                BXHaptics.tap()
-                openSettings()
-            } label: {
-                BXIcon(kind: .settings, size: 20)
-            }
-            .accessibilityLabel("设置")
-        }
     }
 }
