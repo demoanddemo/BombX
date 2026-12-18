@@ -713,6 +713,71 @@ pub struct UnlockCheckReport {
     pub services: Vec<UnlockServiceResult>,
 }
 
+// ---------------------------------------------------------------------------
+// Fuse (引信) Device Mesh View Types (M4.16 T7, ADR-0027)
+// ---------------------------------------------------------------------------
+
+/// Role of the local device or a remote peer in Fuse (Q48: v1 macOS Host, iOS Client).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FuseDeviceRole {
+    Client,
+    Host,
+}
+
+/// Local Fuse settings and public identity (private key lives only in OS Keychain).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FuseSettingsInfo {
+    pub enabled: bool,
+    pub device_id: String,
+    pub display_name: String,
+    pub role: FuseDeviceRole,
+    pub listen_port: u16,
+    pub virtual_ip: String,
+    pub public_key_b64: String,
+    pub fingerprint: String,
+    pub allow_lan_access: bool,
+    pub allow_exit_node: bool,
+    pub lan_cidrs: Vec<String>,
+    pub default_relay_group: Option<String>,
+}
+
+/// Authorized remote Fuse peer metadata merged with live data-plane status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FusePeerInfo {
+    pub device_id: String,
+    pub display_name: String,
+    pub public_key_b64: String,
+    pub fingerprint: String,
+    pub role: FuseDeviceRole,
+    pub virtual_ip: String,
+    pub allow_lan_access: bool,
+    pub allow_exit_node: bool,
+    pub lan_cidrs: Vec<String>,
+    pub relay_group: Option<String>,
+    pub static_endpoints: Vec<String>,
+    pub lan_endpoints: Vec<String>,
+    pub wan_endpoints: Vec<String>,
+    /// `"qr"`, `"cloudkit"`, or `"manual"`.
+    pub source: String,
+    pub updated_at_ms: u64,
+    /// Live path tier: `"lan"`, `"p2p"`, `"relay"`, or `"offline"`.
+    pub path_kind: String,
+    pub active_endpoint: Option<String>,
+    pub rtt_ms: Option<u32>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub last_handshake_ms: u64,
+}
+
+/// Result of an on-demand Disco ping to a Fuse peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FusePingResult {
+    pub device_id: String,
+    /// `"lan"`, `"p2p"`, `"relay"`, or `"offline"`.
+    pub path_kind: String,
+    pub rtt_ms: Option<u32>,
+}
+
 /// Real edge HTTPS download throughput speedtest result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpeedtestResult {
@@ -4434,11 +4499,21 @@ mod control_plane_impl {
                 crate::http_rules::build_config(store)?,
                 mod_and_profile,
             );
+            // M4.16 T7: Fuse device mesh runtime config (None when disabled; never includes private key).
+            runtime_profile.fuse = crate::fuse_store::build_runtime_config(store)?;
         }
         let runtime_bytes = aether_runtime::encode_runtime_profile(&runtime_profile)
             .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
 
-        let groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
+        let mut groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
+        if let Some(ref fuse_cfg) = runtime_profile.fuse {
+            for peer in &fuse_cfg.peers {
+                let target = aether_ir::fuse::format_fuse_target(&peer.device_id);
+                if !groups.contains(&target) {
+                    groups.push(target);
+                }
+            }
+        }
         let tagged_rules =
             build_tagged_rules(state, &profile, profile_id, pin_rules, &groups, &[])?;
         let (compiled_rules, rule_count) =
@@ -4455,6 +4530,11 @@ mod control_plane_impl {
             runtime_profile.http.as_ref(),
             &gen_files,
         )?;
+        if runtime_profile.fuse.is_some()
+            && let Some(store) = state.storage.as_ref()
+        {
+            let _ = crate::fuse_store::publish_endpoints_file(store, Path::new(shared_dir));
+        }
 
         state.next_generation = generation;
         if let Ok(mut tables) = state.rule_tables.lock() {
@@ -8527,6 +8607,84 @@ impl ControlPlaneFacade {
 }
 
 #[cfg(feature = "control-plane")]
+fn map_fuse_role_to_runtime(role: FuseDeviceRole) -> aether_runtime::FuseRole {
+    match role {
+        FuseDeviceRole::Client => aether_runtime::FuseRole::Client,
+        FuseDeviceRole::Host => aether_runtime::FuseRole::Host,
+    }
+}
+
+#[cfg(feature = "control-plane")]
+fn map_fuse_role_from_runtime(role: aether_runtime::FuseRole) -> FuseDeviceRole {
+    match role {
+        aether_runtime::FuseRole::Client => FuseDeviceRole::Client,
+        aether_runtime::FuseRole::Host => FuseDeviceRole::Host,
+    }
+}
+
+#[cfg(feature = "control-plane")]
+fn fuse_settings_to_info(
+    s: &crate::fuse_store::FuseLocalSettings,
+    pub_info: Option<&crate::fuse_store::FusePublicKeyInfo>,
+) -> FuseSettingsInfo {
+    let vip = if s.device_id.is_empty() {
+        String::new()
+    } else {
+        crate::fuse_store::format_virtual_ip(crate::fuse_store::allocate_virtual_ip(
+            &s.device_id,
+            &[],
+        ))
+    };
+    FuseSettingsInfo {
+        enabled: s.enabled,
+        device_id: s.device_id.clone(),
+        display_name: s.display_name.clone(),
+        role: map_fuse_role_from_runtime(s.role),
+        listen_port: s.listen_port,
+        virtual_ip: vip,
+        public_key_b64: pub_info
+            .map(|p| p.public_key_b64.clone())
+            .unwrap_or_default(),
+        fingerprint: pub_info.map(|p| p.fingerprint.clone()).unwrap_or_default(),
+        allow_lan_access: s.allow_lan_access,
+        allow_exit_node: s.allow_exit_node,
+        lan_cidrs: s.lan_cidrs.clone(),
+        default_relay_group: s.default_relay_group.clone(),
+    }
+}
+
+#[cfg(feature = "control-plane")]
+fn stored_peer_to_info(p: aether_storage::StoredFusePeer) -> FusePeerInfo {
+    let fingerprint = crate::fuse_store::decode_public_key_b64(&p.public_key_b64)
+        .map(|k| crate::fuse_store::public_key_fingerprint(&k))
+        .unwrap_or_default();
+    let role = map_fuse_role_from_runtime(crate::fuse_store::role_from_str(&p.role));
+    FusePeerInfo {
+        device_id: p.device_id,
+        display_name: p.display_name,
+        public_key_b64: p.public_key_b64,
+        fingerprint,
+        role,
+        virtual_ip: p.virtual_ip,
+        allow_lan_access: p.allow_lan_access,
+        allow_exit_node: p.allow_exit_node,
+        lan_cidrs: serde_json::from_str(&p.lan_cidrs_json).unwrap_or_default(),
+        relay_group: p.relay_group,
+        static_endpoints: serde_json::from_str(&p.static_endpoints_json).unwrap_or_default(),
+        lan_endpoints: serde_json::from_str(&p.lan_endpoints_json).unwrap_or_default(),
+        wan_endpoints: serde_json::from_str(&p.wan_endpoints_json).unwrap_or_default(),
+        source: p.source,
+        updated_at_ms: p.updated_at_ms.max(0) as u64,
+        path_kind: "offline".to_string(),
+        active_endpoint: None,
+        rtt_ms: None,
+        rx_bytes: 0,
+        tx_bytes: 0,
+        last_handshake_ms: 0,
+    }
+}
+
+#[cfg(feature = "control-plane")]
 fn scrub_embedded_ca_lines(raw: &str) -> String {
     let mut in_mitm = false;
     let mut out = String::with_capacity(raw.len());
@@ -9022,6 +9180,476 @@ impl ControlPlaneFacade {
             &self.shared_dir,
             &self.ipc_endpoint,
             &rule_id,
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Fuse (引信) Device Mesh Control Plane (M4.16 T7, ADR-0027)
+    // -----------------------------------------------------------------------
+
+    /// Returns local Fuse settings and public identity (never returns private key).
+    pub fn get_fuse_settings(&self) -> Result<FuseSettingsInfo, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let settings = crate::fuse_store::load_local_settings(store)?;
+        let pub_info = if crate::fuse_store::has_local_keypair().unwrap_or(false) {
+            crate::fuse_store::ensure_local_keypair().ok()
+        } else {
+            None
+        };
+        Ok(fuse_settings_to_info(&settings, pub_info.as_ref()))
+    }
+
+    /// Saves local Fuse settings, ensuring a Keychain X25519 keypair and
+    /// `device_id` exist when `enabled == true`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_fuse_settings(
+        &self,
+        enabled: bool,
+        display_name: String,
+        role: FuseDeviceRole,
+        listen_port: u16,
+        allow_lan_access: bool,
+        allow_exit_node: bool,
+        lan_cidrs: Vec<String>,
+        default_relay_group: Option<String>,
+    ) -> Result<FuseSettingsInfo, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let mut current = crate::fuse_store::load_local_settings(store)?;
+        if current.device_id.is_empty() && enabled {
+            current.device_id = crate::fuse_store::generate_device_id(&display_name)?;
+        }
+        current.enabled = enabled;
+        current.display_name = display_name;
+        current.role = map_fuse_role_to_runtime(role);
+        current.listen_port = if listen_port == 0 && matches!(role, FuseDeviceRole::Host) {
+            crate::fuse_store::DEFAULT_FUSE_HOST_PORT
+        } else {
+            listen_port
+        };
+        current.allow_lan_access = allow_lan_access;
+        current.allow_exit_node = allow_exit_node;
+        current.lan_cidrs = lan_cidrs;
+        current.default_relay_group = default_relay_group;
+
+        crate::fuse_store::save_local_settings(store, &current)?;
+        let pub_info = if enabled {
+            Some(crate::fuse_store::ensure_local_keypair()?)
+        } else if crate::fuse_store::has_local_keypair().unwrap_or(false) {
+            crate::fuse_store::ensure_local_keypair().ok()
+        } else {
+            None
+        };
+        let active_profile = guard.active_profile_id.clone();
+        if let Some(pid) = active_profile {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            );
+        }
+        Ok(fuse_settings_to_info(&current, pub_info.as_ref()))
+    }
+
+    /// Rotates the local X25519 private key in the OS Keychain and returns the
+    /// updated public key and fingerprint.
+    pub fn rotate_fuse_keypair(&self) -> Result<FuseSettingsInfo, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let settings = crate::fuse_store::load_local_settings(store)?;
+        let pub_info = crate::fuse_store::rotate_local_keypair()?;
+        let active_profile = guard.active_profile_id.clone();
+        if settings.enabled
+            && let Some(pid) = active_profile
+        {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            );
+        }
+        Ok(fuse_settings_to_info(&settings, Some(&pub_info)))
+    }
+
+    /// Lists all authorized remote Fuse peers stored in SQLite.
+    pub fn list_fuse_peers(&self) -> Result<Vec<FusePeerInfo>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let peers = store
+            .list_fuse_peers()
+            .map_err(control_plane_impl::map_storage_err)?;
+        Ok(peers.into_iter().map(stored_peer_to_info).collect())
+    }
+
+    /// Returns all Fuse peers merged with live path/RTT/traffic telemetry from
+    /// the data plane over IPC v1.6 `GetFuseStatus` (falls back to offline if
+    /// the tunnel is not running).
+    pub fn get_fuse_status(&self) -> Result<Vec<FusePeerInfo>, AetherError> {
+        let mut peers = self.list_fuse_peers()?;
+        let live = control_plane_impl::send_ipc_oneshot(
+            &self.ipc_endpoint,
+            aether_ipc::IpcRequest::GetFuseStatus,
+        );
+        if let Ok(aether_ipc::IpcResponse::FuseStatus { peers: live_peers }) = live {
+            for lp in live_peers {
+                if let Some(p) = peers
+                    .iter_mut()
+                    .find(|p| p.device_id.eq_ignore_ascii_case(&lp.device_id))
+                {
+                    p.path_kind = lp.path_kind;
+                    p.active_endpoint = lp.active_endpoint;
+                    p.rtt_ms = lp.rtt_ms;
+                    p.rx_bytes = lp.rx_bytes;
+                    p.tx_bytes = lp.tx_bytes;
+                    p.last_handshake_ms = lp.last_handshake_ms;
+                }
+            }
+        }
+        Ok(peers)
+    }
+
+    /// Sends an on-demand IPC v1.6 `FusePing` to measure a peer's active path and RTT.
+    pub fn ping_fuse_peer(&self, device_id: String) -> Result<FusePingResult, AetherError> {
+        let norm = crate::fuse_store::validate_device_id(&device_id)?;
+        match control_plane_impl::send_ipc_oneshot(
+            &self.ipc_endpoint,
+            aether_ipc::IpcRequest::FusePing {
+                device_id: norm.clone(),
+            },
+        ) {
+            Ok(aether_ipc::IpcResponse::FusePong {
+                device_id,
+                path_kind,
+                rtt_ms,
+            }) => Ok(FusePingResult {
+                device_id,
+                path_kind,
+                rtt_ms,
+            }),
+            _ => Ok(FusePingResult {
+                device_id: norm,
+                path_kind: "offline".to_string(),
+                rtt_ms: None,
+            }),
+        }
+    }
+
+    /// Sets or clears a peer's optional L3 UDP proxy relay group (Q50).
+    pub fn set_fuse_peer_relay_group(
+        &self,
+        device_id: String,
+        relay_group: Option<String>,
+    ) -> Result<bool, AetherError> {
+        let norm = crate::fuse_store::validate_device_id(&device_id)?;
+        let clean = relay_group
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let updated = store
+            .set_fuse_peer_relay_group(&norm, clean.as_deref())
+            .map_err(control_plane_impl::map_storage_err)?;
+        if updated {
+            let active_profile = guard.active_profile_id.clone();
+            if let Some(pid) = active_profile {
+                let _ = control_plane_impl::compile_and_activate(
+                    &mut guard,
+                    &self.shared_dir,
+                    &self.ipc_endpoint,
+                    &pid,
+                );
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Revokes and removes a remote Fuse peer from SQLite and updates `fuse_endpoints.bin`.
+    pub fn remove_fuse_peer(&self, device_id: String) -> Result<bool, AetherError> {
+        let norm = crate::fuse_store::validate_device_id(&device_id)?;
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let deleted = store
+            .delete_fuse_peer(&norm)
+            .map_err(control_plane_impl::map_storage_err)?;
+        if deleted {
+            let _ = crate::fuse_store::publish_endpoints_file(
+                store,
+                std::path::Path::new(&self.shared_dir),
+            );
+            let active_profile = guard.active_profile_id.clone();
+            if let Some(pid) = active_profile {
+                let _ = control_plane_impl::compile_and_activate(
+                    &mut guard,
+                    &self.shared_dir,
+                    &self.ipc_endpoint,
+                    &pid,
+                );
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Exports a signed `bombx-fuse://pair?v=1&p=...&sig=...` QR pairing URI
+    /// for this device (never includes the X25519 private key).
+    pub fn export_fuse_qr_uri(&self, endpoints: Vec<String>) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let mut settings = crate::fuse_store::load_local_settings(store)?;
+        if settings.device_id.is_empty() {
+            settings.device_id = crate::fuse_store::generate_device_id(&settings.display_name)?;
+            crate::fuse_store::save_local_settings(store, &settings)?;
+        }
+        let pub_info = crate::fuse_store::ensure_local_keypair()?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let payload = crate::fuse_store::FuseQrPayload {
+            v: crate::fuse_store::FUSE_QR_VERSION,
+            device_id: settings.device_id,
+            display_name: settings.display_name,
+            public_key: pub_info.public_key_b64,
+            role: settings.role,
+            allow_lan_access: settings.allow_lan_access,
+            allow_exit_node: settings.allow_exit_node,
+            lan_cidrs: settings.lan_cidrs,
+            endpoints,
+            created_at_ms: now_ms,
+        };
+        crate::fuse_store::encode_qr_pairing_uri(&payload)
+    }
+
+    /// Verifies and imports a scanned `bombx-fuse://pair?...` QR pairing URI,
+    /// stores the peer in SQLite, and publishes `shared/state/fuse_endpoints.bin`.
+    pub fn import_fuse_qr_uri(&self, uri: String) -> Result<FusePeerInfo, AetherError> {
+        let payload = crate::fuse_store::decode_qr_pairing_uri(&uri)?;
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let existing_peers = store
+            .list_fuse_peers()
+            .map_err(control_plane_impl::map_storage_err)?;
+        let existing_relay = existing_peers
+            .iter()
+            .find(|p| p.device_id == payload.device_id)
+            .and_then(|p| p.relay_group.clone());
+        let used_ips: Vec<[u8; 4]> = existing_peers
+            .iter()
+            .filter_map(|p| crate::fuse_store::parse_virtual_ip(&p.virtual_ip).ok())
+            .collect();
+        let stored = crate::fuse_store::peer_from_qr_payload(&payload, &used_ips, existing_relay)?;
+        store
+            .upsert_fuse_peer(&stored)
+            .map_err(control_plane_impl::map_storage_err)?;
+        let _ = crate::fuse_store::publish_endpoints_file(
+            store,
+            std::path::Path::new(&self.shared_dir),
+        );
+        let active_profile = guard.active_profile_id.clone();
+        if let Some(pid) = active_profile {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            );
+        }
+        Ok(stored_peer_to_info(stored))
+    }
+
+    /// Serializes and signs the local device's CloudKit signaling record JSON
+    /// for the thin Apple shell to save in `CKDatabase.privateCloudDatabase`.
+    pub fn export_fuse_signaling_record(
+        &self,
+        lan_endpoints: Vec<String>,
+        wan_endpoints: Vec<String>,
+    ) -> Result<String, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let mut settings = crate::fuse_store::load_local_settings(store)?;
+        if settings.device_id.is_empty() {
+            settings.device_id = crate::fuse_store::generate_device_id(&settings.display_name)?;
+            crate::fuse_store::save_local_settings(store, &settings)?;
+        }
+        let pub_info = crate::fuse_store::ensure_local_keypair()?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let rec = crate::fuse_store::FuseSignalingRecord {
+            v: crate::fuse_store::FUSE_QR_VERSION,
+            device_id: settings.device_id,
+            display_name: settings.display_name,
+            public_key: pub_info.public_key_b64,
+            role: settings.role,
+            allow_lan_access: settings.allow_lan_access,
+            allow_exit_node: settings.allow_exit_node,
+            lan_cidrs: settings.lan_cidrs,
+            lan_endpoints,
+            wan_endpoints,
+            updated_at_ms: now_ms,
+            checksum: String::new(),
+        };
+        crate::fuse_store::encode_signaling_record(&rec)
+    }
+
+    /// Verifies and merges CloudKit signaling records pushed by the Apple shell,
+    /// updates SQLite `fuse_peers`, and atomically publishes `shared/state/fuse_endpoints.bin`.
+    pub fn import_fuse_signaling_records(
+        &self,
+        records_json: Vec<String>,
+    ) -> Result<Vec<FusePeerInfo>, AetherError> {
+        let mut decoded = Vec::new();
+        for raw in records_json {
+            if let Ok(rec) = crate::fuse_store::decode_signaling_record(&raw) {
+                decoded.push(rec);
+            }
+        }
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let store = guard.storage.as_ref().ok_or_else(|| {
+            AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
+        })?;
+        let local_id = crate::fuse_store::load_local_settings(store)?.device_id;
+        let existing = store
+            .list_fuse_peers()
+            .map_err(control_plane_impl::map_storage_err)?;
+        let mut used_ips: Vec<[u8; 4]> = existing
+            .iter()
+            .filter_map(|p| crate::fuse_store::parse_virtual_ip(&p.virtual_ip).ok())
+            .collect();
+
+        let mut new_peer_added = false;
+        for rec in decoded {
+            if !local_id.is_empty() && rec.device_id.eq_ignore_ascii_case(&local_id) {
+                continue;
+            }
+            let prev = existing
+                .iter()
+                .find(|p| p.device_id.eq_ignore_ascii_case(&rec.device_id));
+            if prev.is_none() {
+                new_peer_added = true;
+            }
+            let stored = crate::fuse_store::peer_from_signaling_record(&rec, prev, &used_ips)?;
+            if let Ok(ip) = crate::fuse_store::parse_virtual_ip(&stored.virtual_ip) {
+                used_ips.push(ip);
+            }
+            store
+                .upsert_fuse_peer(&stored)
+                .map_err(control_plane_impl::map_storage_err)?;
+        }
+
+        let _ = crate::fuse_store::publish_endpoints_file(
+            store,
+            std::path::Path::new(&self.shared_dir),
+        );
+        let updated = store
+            .list_fuse_peers()
+            .map_err(control_plane_impl::map_storage_err)?;
+        if new_peer_added && let Some(pid) = guard.active_profile_id.clone() {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            );
+        }
+        Ok(updated.into_iter().map(stored_peer_to_info).collect())
+    }
+
+    /// One-tap helper for creating a user override rule targeting `FUSE:<device_id>`.
+    /// `match_kind` accepts `DomainExact`, `DomainSuffix`, `DomainKeyword`, or `IpCidr`.
+    pub fn add_fuse_quick_rule(
+        &self,
+        device_id: String,
+        match_kind: RuleMatchKind,
+        pattern: String,
+    ) -> Result<String, AetherError> {
+        let norm = crate::fuse_store::validate_device_id(&device_id)?;
+        let target = aether_ir::fuse::format_fuse_target(&norm);
+        self.add_user_rule(
+            match_kind,
+            pattern,
+            RuleAction::ProxyGroup { group_id: target },
         )
     }
 

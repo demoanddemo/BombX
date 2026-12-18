@@ -862,6 +862,106 @@ impl FrbControlPlane {
     pub fn get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError> {
         self.inner.get_tailscale_status()
     }
+
+    // -----------------------------------------------------------------------
+    // Fuse (引信) Device Mesh (M4.16 T7)
+    // -----------------------------------------------------------------------
+
+    pub fn get_fuse_settings(&self) -> Result<aether_facade::FuseSettingsInfo, AetherError> {
+        self.inner.get_fuse_settings()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_fuse_settings(
+        &self,
+        enabled: bool,
+        display_name: String,
+        role: aether_facade::FuseDeviceRole,
+        listen_port: u16,
+        allow_lan_access: bool,
+        allow_exit_node: bool,
+        lan_cidrs: Vec<String>,
+        default_relay_group: Option<String>,
+    ) -> Result<aether_facade::FuseSettingsInfo, AetherError> {
+        self.inner.save_fuse_settings(
+            enabled,
+            display_name,
+            role,
+            listen_port,
+            allow_lan_access,
+            allow_exit_node,
+            lan_cidrs,
+            default_relay_group,
+        )
+    }
+
+    pub fn rotate_fuse_keypair(&self) -> Result<aether_facade::FuseSettingsInfo, AetherError> {
+        self.inner.rotate_fuse_keypair()
+    }
+
+    pub fn list_fuse_peers(&self) -> Result<Vec<aether_facade::FusePeerInfo>, AetherError> {
+        self.inner.list_fuse_peers()
+    }
+
+    pub fn get_fuse_status(&self) -> Result<Vec<aether_facade::FusePeerInfo>, AetherError> {
+        self.inner.get_fuse_status()
+    }
+
+    pub fn ping_fuse_peer(
+        &self,
+        device_id: String,
+    ) -> Result<aether_facade::FusePingResult, AetherError> {
+        self.inner.ping_fuse_peer(device_id)
+    }
+
+    pub fn set_fuse_peer_relay_group(
+        &self,
+        device_id: String,
+        relay_group: Option<String>,
+    ) -> Result<bool, AetherError> {
+        self.inner.set_fuse_peer_relay_group(device_id, relay_group)
+    }
+
+    pub fn remove_fuse_peer(&self, device_id: String) -> Result<bool, AetherError> {
+        self.inner.remove_fuse_peer(device_id)
+    }
+
+    pub fn export_fuse_qr_uri(&self, endpoints: Vec<String>) -> Result<String, AetherError> {
+        self.inner.export_fuse_qr_uri(endpoints)
+    }
+
+    pub fn import_fuse_qr_uri(
+        &self,
+        uri: String,
+    ) -> Result<aether_facade::FusePeerInfo, AetherError> {
+        self.inner.import_fuse_qr_uri(uri)
+    }
+
+    pub fn export_fuse_signaling_record(
+        &self,
+        lan_endpoints: Vec<String>,
+        wan_endpoints: Vec<String>,
+    ) -> Result<String, AetherError> {
+        self.inner
+            .export_fuse_signaling_record(lan_endpoints, wan_endpoints)
+    }
+
+    pub fn import_fuse_signaling_records(
+        &self,
+        records_json: Vec<String>,
+    ) -> Result<Vec<aether_facade::FusePeerInfo>, AetherError> {
+        self.inner.import_fuse_signaling_records(records_json)
+    }
+
+    pub fn add_fuse_quick_rule(
+        &self,
+        device_id: String,
+        match_kind: RuleMatchKind,
+        pattern: String,
+    ) -> Result<String, AetherError> {
+        self.inner
+            .add_fuse_quick_rule(device_id, match_kind, pattern)
+    }
 }
 
 /// Adapter that converts [`TelemetrySink`] callbacks into [`TelemetryEvent`]s.

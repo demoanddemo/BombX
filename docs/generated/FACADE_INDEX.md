@@ -50,6 +50,19 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `list_rules(&self) -> Result<Vec<RuleView>, AetherError>`
 - `add_user_rule(&self, match_kind: RuleMatchKind, pattern: String, action: RuleAction) -> Result<String, AetherError>`
 - `delete_user_rule(&self, rule_id: String) -> Result<(), AetherError>`
+- `get_fuse_settings(&self) -> Result<FuseSettingsInfo, AetherError>`
+- `save_fuse_settings(&self, enabled: bool, display_name: String, role: FuseDeviceRole, listen_port: u16, allow_lan_access: bool, allow_exit_node: bool, lan_cidrs: Vec<String>, default_relay_group: Option<String>) -> Result<FuseSettingsInfo, AetherError>`
+- `rotate_fuse_keypair(&self) -> Result<FuseSettingsInfo, AetherError>`
+- `list_fuse_peers(&self) -> Result<Vec<FusePeerInfo>, AetherError>`
+- `get_fuse_status(&self) -> Result<Vec<FusePeerInfo>, AetherError>`
+- `ping_fuse_peer(&self, device_id: String) -> Result<FusePingResult, AetherError>`
+- `set_fuse_peer_relay_group(&self, device_id: String, relay_group: Option<String>) -> Result<bool, AetherError>`
+- `remove_fuse_peer(&self, device_id: String) -> Result<bool, AetherError>`
+- `export_fuse_qr_uri(&self, endpoints: Vec<String>) -> Result<String, AetherError>`
+- `import_fuse_qr_uri(&self, uri: String) -> Result<FusePeerInfo, AetherError>`
+- `export_fuse_signaling_record(&self, lan_endpoints: Vec<String>, wan_endpoints: Vec<String>) -> Result<String, AetherError>`
+- `import_fuse_signaling_records(&self, records_json: Vec<String>) -> Result<Vec<FusePeerInfo>, AetherError>`
+- `add_fuse_quick_rule(&self, device_id: String, match_kind: RuleMatchKind, pattern: String) -> Result<String, AetherError>`
 - `test_domain_rule(&self, domain: String) -> Result<RuleTestResult, AetherError>`
 - `fetch_remote_ruleset(&self, url: String, name: String) -> Result<u32, AetherError>`
 - `list_host_mappings(&self) -> Result<Vec<HostMappingView>, AetherError>`
@@ -253,6 +266,10 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `SubscriptionImportOptions` | `url: String`, `name: Option<String>`, `user_agent: Option<String>`, `max_nodes: Option<u32>`, `filter_pattern: Option<String>`, `allow_insecure: Option<bool>`, `udp_relay: Option<bool>`, `tcp_fast_open: Option<bool>` |
 | struct | `UnlockServiceResult` | `service: String`, `status: String`, `region: String`, `detail: String`, `latency_ms: u32` |
 | struct | `UnlockCheckReport` | `exit_ip: String`, `country_code: String`, `colo: String`, `exit_latency_ms: u32`, `services: Vec<UnlockServiceResult>` |
+| enum | `FuseDeviceRole` | `Client`, `Host` |
+| struct | `FuseSettingsInfo` | `enabled: bool`, `device_id: String`, `display_name: String`, `role: FuseDeviceRole`, `listen_port: u16`, `virtual_ip: String`, `public_key_b64: String`, `fingerprint: String`, `allow_lan_access: bool`, `allow_exit_node: bool`, `lan_cidrs: Vec<String>`, `default_relay_group: Option<String>` |
+| struct | `FusePeerInfo` | `device_id: String`, `display_name: String`, `public_key_b64: String`, `fingerprint: String`, `role: FuseDeviceRole`, `virtual_ip: String`, `allow_lan_access: bool`, `allow_exit_node: bool`, `lan_cidrs: Vec<String>`, `relay_group: Option<String>`, `static_endpoints: Vec<String>`, `lan_endpoints: Vec<String>`, `wan_endpoints: Vec<String>`, `source: String`, `updated_at_ms: u64`, `path_kind: String`, `active_endpoint: Option<String>`, `rtt_ms: Option<u32>`, `rx_bytes: u64`, `tx_bytes: u64`, `last_handshake_ms: u64` |
+| struct | `FusePingResult` | `device_id: String`, `path_kind: String`, `rtt_ms: Option<u32>` |
 | struct | `SpeedtestResult` | `download_mbps: f64`, `bytes_transferred: u64`, `ttfb_ms: u32`, `elapsed_ms: u32`, `server_name: String`, `route: String` |
 | struct | `SiteDiagnosis` | `host: String`, `port: u16`, `tunnel_connected: bool`, `matched_rule: String`, `action: String`, `node: String`, `route_reason: String`, `resolved_ips: Vec<String>`, `fake_ip: bool`, `dns_ms: Option<u32>`, `connect_ms: Option<u32>`, `tls_ms: Option<u32>`, `ttfb_ms: Option<u32>`, `http_status: Option<u16>`, `failed_at: Option<String>`, `error: Option<String>`, `ok: bool`, `verdict: String`, `report_text: String` |
 | struct | `RuleSimulationReport` | `host: String`, `port: u16`, `matched_rule: String`, `matched_source: String`, `final_action: String`, `resolved_node: String`, `evaluated_count: u32`, `matched_index: Option<u32>`, `skipped_sample: Vec<String>` |

@@ -77,6 +77,135 @@ impl From<aether_facade::AetherError> for AetherError {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FuseDeviceRole {
+    Client,
+    Host,
+}
+
+impl From<aether_facade::FuseDeviceRole> for FuseDeviceRole {
+    fn from(v: aether_facade::FuseDeviceRole) -> Self {
+        match v {
+            aether_facade::FuseDeviceRole::Client => Self::Client,
+            aether_facade::FuseDeviceRole::Host => Self::Host,
+        }
+    }
+}
+
+impl From<FuseDeviceRole> for aether_facade::FuseDeviceRole {
+    fn from(v: FuseDeviceRole) -> Self {
+        match v {
+            FuseDeviceRole::Client => Self::Client,
+            FuseDeviceRole::Host => Self::Host,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FuseSettingsInfo {
+    pub enabled: bool,
+    pub device_id: String,
+    pub display_name: String,
+    pub role: FuseDeviceRole,
+    pub listen_port: u16,
+    pub virtual_ip: String,
+    pub public_key_b64: String,
+    pub fingerprint: String,
+    pub allow_lan_access: bool,
+    pub allow_exit_node: bool,
+    pub lan_cidrs: Vec<String>,
+    pub default_relay_group: Option<String>,
+}
+
+impl From<aether_facade::FuseSettingsInfo> for FuseSettingsInfo {
+    fn from(v: aether_facade::FuseSettingsInfo) -> Self {
+        Self {
+            enabled: v.enabled,
+            device_id: v.device_id,
+            display_name: v.display_name,
+            role: v.role.into(),
+            listen_port: v.listen_port,
+            virtual_ip: v.virtual_ip,
+            public_key_b64: v.public_key_b64,
+            fingerprint: v.fingerprint,
+            allow_lan_access: v.allow_lan_access,
+            allow_exit_node: v.allow_exit_node,
+            lan_cidrs: v.lan_cidrs,
+            default_relay_group: v.default_relay_group,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FusePeerInfo {
+    pub device_id: String,
+    pub display_name: String,
+    pub public_key_b64: String,
+    pub fingerprint: String,
+    pub role: FuseDeviceRole,
+    pub virtual_ip: String,
+    pub allow_lan_access: bool,
+    pub allow_exit_node: bool,
+    pub lan_cidrs: Vec<String>,
+    pub relay_group: Option<String>,
+    pub static_endpoints: Vec<String>,
+    pub lan_endpoints: Vec<String>,
+    pub wan_endpoints: Vec<String>,
+    pub source: String,
+    pub updated_at_ms: u64,
+    pub path_kind: String,
+    pub active_endpoint: Option<String>,
+    pub rtt_ms: Option<u32>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub last_handshake_ms: u64,
+}
+
+impl From<aether_facade::FusePeerInfo> for FusePeerInfo {
+    fn from(v: aether_facade::FusePeerInfo) -> Self {
+        Self {
+            device_id: v.device_id,
+            display_name: v.display_name,
+            public_key_b64: v.public_key_b64,
+            fingerprint: v.fingerprint,
+            role: v.role.into(),
+            virtual_ip: v.virtual_ip,
+            allow_lan_access: v.allow_lan_access,
+            allow_exit_node: v.allow_exit_node,
+            lan_cidrs: v.lan_cidrs,
+            relay_group: v.relay_group,
+            static_endpoints: v.static_endpoints,
+            lan_endpoints: v.lan_endpoints,
+            wan_endpoints: v.wan_endpoints,
+            source: v.source,
+            updated_at_ms: v.updated_at_ms,
+            path_kind: v.path_kind,
+            active_endpoint: v.active_endpoint,
+            rtt_ms: v.rtt_ms,
+            rx_bytes: v.rx_bytes,
+            tx_bytes: v.tx_bytes,
+            last_handshake_ms: v.last_handshake_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FusePingResult {
+    pub device_id: String,
+    pub path_kind: String,
+    pub rtt_ms: Option<u32>,
+}
+
+impl From<aether_facade::FusePingResult> for FusePingResult {
+    fn from(v: aether_facade::FusePingResult) -> Self {
+        Self {
+            device_id: v.device_id,
+            path_kind: v.path_kind,
+            rtt_ms: v.rtt_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ProxyProtocol {
     Vless,
     Vmess,
@@ -4050,6 +4179,128 @@ impl ControlPlaneFacade {
         self.inner
             .get_tailscale_status()
             .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    // -----------------------------------------------------------------------
+    // Fuse (引信) Device Mesh (M4.16 T7)
+    // -----------------------------------------------------------------------
+
+    pub fn get_fuse_settings(&self) -> Result<FuseSettingsInfo, AetherError> {
+        self.inner
+            .get_fuse_settings()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_fuse_settings(
+        &self,
+        enabled: bool,
+        display_name: String,
+        role: FuseDeviceRole,
+        listen_port: u16,
+        allow_lan_access: bool,
+        allow_exit_node: bool,
+        lan_cidrs: Vec<String>,
+        default_relay_group: Option<String>,
+    ) -> Result<FuseSettingsInfo, AetherError> {
+        self.inner
+            .save_fuse_settings(
+                enabled,
+                display_name,
+                role.into(),
+                listen_port,
+                allow_lan_access,
+                allow_exit_node,
+                lan_cidrs,
+                default_relay_group,
+            )
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn rotate_fuse_keypair(&self) -> Result<FuseSettingsInfo, AetherError> {
+        self.inner
+            .rotate_fuse_keypair()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_fuse_peers(&self) -> Result<Vec<FusePeerInfo>, AetherError> {
+        self.inner
+            .list_fuse_peers()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn get_fuse_status(&self) -> Result<Vec<FusePeerInfo>, AetherError> {
+        self.inner
+            .get_fuse_status()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn ping_fuse_peer(&self, device_id: String) -> Result<FusePingResult, AetherError> {
+        self.inner
+            .ping_fuse_peer(device_id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_fuse_peer_relay_group(
+        &self,
+        device_id: String,
+        relay_group: Option<String>,
+    ) -> Result<bool, AetherError> {
+        self.inner
+            .set_fuse_peer_relay_group(device_id, relay_group)
+            .map_err(Into::into)
+    }
+
+    pub fn remove_fuse_peer(&self, device_id: String) -> Result<bool, AetherError> {
+        self.inner.remove_fuse_peer(device_id).map_err(Into::into)
+    }
+
+    pub fn export_fuse_qr_uri(&self, endpoints: Vec<String>) -> Result<String, AetherError> {
+        self.inner.export_fuse_qr_uri(endpoints).map_err(Into::into)
+    }
+
+    pub fn import_fuse_qr_uri(&self, uri: String) -> Result<FusePeerInfo, AetherError> {
+        self.inner
+            .import_fuse_qr_uri(uri)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn export_fuse_signaling_record(
+        &self,
+        lan_endpoints: Vec<String>,
+        wan_endpoints: Vec<String>,
+    ) -> Result<String, AetherError> {
+        self.inner
+            .export_fuse_signaling_record(lan_endpoints, wan_endpoints)
+            .map_err(Into::into)
+    }
+
+    pub fn import_fuse_signaling_records(
+        &self,
+        records_json: Vec<String>,
+    ) -> Result<Vec<FusePeerInfo>, AetherError> {
+        self.inner
+            .import_fuse_signaling_records(records_json)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn add_fuse_quick_rule(
+        &self,
+        device_id: String,
+        match_kind: RuleMatchKind,
+        pattern: String,
+    ) -> Result<String, AetherError> {
+        self.inner
+            .add_fuse_quick_rule(device_id, match_kind.into(), pattern)
             .map_err(Into::into)
     }
 }

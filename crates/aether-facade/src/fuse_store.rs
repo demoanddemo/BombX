@@ -879,3 +879,152 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 fn storage_err(e: aether_storage::StorageError) -> AetherError {
     AetherError::new(ErrorCode::StorageError, e.to_string(), false)
 }
+
+/// Builds a [`aether_runtime::FuseRuntimeConfig`] from SQLite settings +
+/// `fuse_peers`. Returns `Ok(None)` when Fuse is disabled (zero data-plane
+/// overhead). Private X25519 keys are NEVER included.
+pub fn build_runtime_config(
+    storage: &Storage,
+) -> Result<Option<aether_runtime::FuseRuntimeConfig>, AetherError> {
+    let settings = load_local_settings(storage)?;
+    if !settings.enabled {
+        return Ok(None);
+    }
+    let stored_peers = storage.list_fuse_peers().map_err(storage_err)?;
+    let local_device_id = if settings.device_id.is_empty() {
+        "local-device".to_string()
+    } else {
+        settings.device_id.clone()
+    };
+    let local_vip = allocate_virtual_ip(&local_device_id, &[]);
+    let mut used_ips = vec![local_vip];
+    let mut runtime_peers = Vec::with_capacity(stored_peers.len());
+
+    for p in stored_peers {
+        let Ok(public_key) = decode_public_key_b64(&p.public_key_b64) else {
+            continue;
+        };
+        let virtual_ip = parse_virtual_ip(&p.virtual_ip)
+            .unwrap_or_else(|_| allocate_virtual_ip(&p.device_id, &used_ips));
+        used_ips.push(virtual_ip);
+        let lan_cidrs: Vec<String> = serde_json::from_str(&p.lan_cidrs_json).unwrap_or_default();
+        let static_endpoints: Vec<String> =
+            serde_json::from_str(&p.static_endpoints_json).unwrap_or_default();
+        let lan_endpoints: Vec<String> =
+            serde_json::from_str(&p.lan_endpoints_json).unwrap_or_default();
+        let wan_endpoints: Vec<String> =
+            serde_json::from_str(&p.wan_endpoints_json).unwrap_or_default();
+        let mut combined = Vec::new();
+        for ep in lan_endpoints
+            .into_iter()
+            .chain(wan_endpoints)
+            .chain(static_endpoints)
+        {
+            if !combined.contains(&ep) {
+                combined.push(ep);
+            }
+        }
+        runtime_peers.push(aether_runtime::FusePeerRuntime {
+            device_id: p.device_id,
+            display_name: p.display_name,
+            public_key,
+            virtual_ip,
+            allow_lan_access: p.allow_lan_access,
+            allow_exit_node: p.allow_exit_node,
+            lan_cidrs,
+            relay_group: p.relay_group,
+            static_endpoints: combined,
+        });
+    }
+
+    Ok(Some(aether_runtime::FuseRuntimeConfig {
+        enabled: true,
+        device_id: local_device_id,
+        display_name: settings.display_name,
+        role: settings.role,
+        listen_port: settings.listen_port,
+        virtual_ip: local_vip,
+        allow_lan_access: settings.allow_lan_access,
+        allow_exit_node: settings.allow_exit_node,
+        default_relay_group: settings.default_relay_group,
+        peers: runtime_peers,
+    }))
+}
+
+/// Atomically publishes live peer endpoints to `shared/state/fuse_endpoints.bin`
+/// using write-temp + rename (SPEC §5.7, ADR-0027).
+pub fn publish_endpoints_file(
+    storage: &Storage,
+    shared_dir: &std::path::Path,
+) -> Result<u64, AetherError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static GEN_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1);
+    let prev = GEN_COUNTER.load(Ordering::Relaxed);
+    let generation = now_ms.max(prev.saturating_add(1));
+    GEN_COUNTER.store(generation, Ordering::Relaxed);
+
+    let stored_peers = storage.list_fuse_peers().map_err(storage_err)?;
+    let peers = stored_peers
+        .into_iter()
+        .map(|p| {
+            let lan_endpoints: Vec<String> =
+                serde_json::from_str(&p.lan_endpoints_json).unwrap_or_default();
+            let mut wan_endpoints: Vec<String> =
+                serde_json::from_str(&p.wan_endpoints_json).unwrap_or_default();
+            let static_endpoints: Vec<String> =
+                serde_json::from_str(&p.static_endpoints_json).unwrap_or_default();
+            for ep in static_endpoints {
+                if !lan_endpoints.contains(&ep) && !wan_endpoints.contains(&ep) {
+                    wan_endpoints.push(ep);
+                }
+            }
+            aether_runtime::FusePeerEndpoints {
+                device_id: p.device_id,
+                lan_endpoints,
+                wan_endpoints,
+                updated_at_ms: p.updated_at_ms.max(0) as u64,
+            }
+        })
+        .collect();
+
+    let state = aether_runtime::FuseEndpointsState {
+        generation,
+        updated_at_ms: now_ms,
+        peers,
+    };
+    let bytes = aether_runtime::encode_fuse_endpoints(&state)
+        .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
+
+    let state_dir = shared_dir.join("state");
+    std::fs::create_dir_all(&state_dir).map_err(|e| {
+        AetherError::new(
+            ErrorCode::StorageError,
+            format!("create shared/state failed: {e}"),
+            true,
+        )
+    })?;
+    let tmp = state_dir.join(format!("fuse_endpoints.bin.tmp.{generation}"));
+    let final_path = state_dir.join("fuse_endpoints.bin");
+    std::fs::write(&tmp, &bytes).map_err(|e| {
+        AetherError::new(
+            ErrorCode::StorageError,
+            format!("write fuse_endpoints temp failed: {e}"),
+            true,
+        )
+    })?;
+    std::fs::rename(&tmp, &final_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        AetherError::new(
+            ErrorCode::StorageError,
+            format!("rename fuse_endpoints failed: {e}"),
+            true,
+        )
+    })?;
+    Ok(generation)
+}
