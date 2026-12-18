@@ -35,3 +35,8 @@ m1_fuzz_seconds_per_target = 300
 # --- M3 behaviour
 failover_switch_ms_max = 3000
 inspector_rule_apply_ms_max = 500
+
+# --- M4.15 scripts and MITM (Q36, owner approved 2026-12-18)
+ios_script_heap_mib_max = 6
+script_timeout_ms_max = 2000
+http_body_buffer_kib_max = 2048
