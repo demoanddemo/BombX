@@ -32,6 +32,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | M4.15 F3 (local Mac mini, at `201c53e`): `cargo test -p aether-facade --all-features --test f3_tailscale_key`; `cargo test -p aether-engine --test tailscale_auth_key`; `scripts/build_apple_xcframework.sh`; `scripts/gates/baseline.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` Debug; `devicectl device install` | 0 / 0 / 0 / 0 / 0 / 0 / 0 | `f3_tailscale_key` 1/1, `tailscale_auth_key` 1/1; both XCFrameworks `OK: Built`; baseline `RESULT: PASS`; `BUILD SUCCEEDED`; installed on the iPhone 13 Pro Max (not launched; owner checks the Tailscale settings page and the key migration) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64) | 0 | `RESULT: PASS` (12/12) after phone-check fix F3; also `cargo test -p aether-facade --lib --all-features -- tailscale_conf secret_store` 7, `--test f3_tailscale_key` 1, `cargo test -p aether-engine --test tailscale_auth_key` 1, clippy `--workspace --all-targets --all-features -D warnings` clean, `scripts/gen_uniffi_bindings.sh` OK (Swift has `hasTailscaleAuthKey` / `deleteTailscaleAuthKey`). Swift not compiled in the cloud |
 | 2026-12-18 | F2 phone check (owner, iPhone, at `69f4846`) | — | HTTP 请求 list with no HTTP rules shows decrypted HTTPS (`https://example.com/`, `/s.js`) and plain HTTP requests |
 | 2026-12-18 | M4.15 F2 (local Mac mini, at `d11f040`): `cargo test -p aether-engine --all-features --test http_records --test http_engine`; `scripts/build_apple_xcframework.sh`; `scripts/gates/baseline.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` Debug; `devicectl device install` | 0 / 0 / 0 / 0 / 0 / 0 | `http_engine` 14/14, `http_records` 10/10; both XCFrameworks `OK: Built`; baseline `RESULT: PASS`; `BUILD SUCCEEDED`; installed on the iPhone 13 Pro Max (not launched; owner checks the HTTP request list) |
@@ -141,7 +142,7 @@
 
 ## Known failures / blockers
 - M4.15 T11 iOS tunnel link failure (`___chkstk_darwin`) fixed in `d8db7c7`; XCFrameworks and iOS build OK at `5e9f3e9`.
-- Tailscale auth key stored in plaintext in the App Group `UserDefaults` (`apple/Sources/App/SettingsTabView.swift:753`, `@AppStorage("ts_auth_key")`), seen on the iPhone during the M4.15 batch-A check; violates the keychain-only secrets red line (SPEC §5.4). Owner advised to rotate the key; code fix for the cloud task.
+- Tailscale auth key moved to the Keychain in `201c53e` (F3); built and installed, awaits the owner's on-device check. Owner advised to rotate the old key.
 - M4.15 T9 local failures at `4bee691` (sandbox OOM test, ios-sim bindgen triple) fixed in `43e4044`; re-check PASS.
 - None new from M4.13. Working tree after the iOS / macOS build holds only untracked XcodeGen / UniFFI output (`apple/AetherProxy.xcodeproj/`, `apple/Generated/`, `apple/Info-*.plist`); not source, never commit.
 - M0/M3 `[A-mac]` steps (XCFramework + XcodeGen + `xcodebuild` SwiftUI App & PacketTunnel) need a macOS runner / owner Mac execution.
