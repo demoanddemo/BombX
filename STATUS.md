@@ -26,6 +26,8 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `584443c`) | 0 | `RESULT: PASS` (12 steps incl. the new `cargo available on PATH`). First run FAIL in `tests workspace`: `aether-rules --test priority_vectors` could not read its fixture because a test binary built earlier from a deleted temp worktree (sharing `target/`, gate patch check) was reused; after `cargo clean -p aether-rules` PASS. Not a T10 problem |
+| 2026-12-18 | M4.15 T10 acceptance (local Mac mini, at `584443c`): `cargo test -p aether-ir --test script_entries`; `cargo test -p aether-facade --test m415_scripts` | 0 / 0 | `script_entries` 7/7; `m415_scripts` 8/8. No Xcode build (owner: not needed; phone check in progress, app not touched) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` (12/12) after M4.15 T10 (with the owner's `f733bbe` gate change); also `cargo test -p aether-ir --test script_entries` 7/7, `cargo test -p aether-facade --test m415_scripts` 8/8 (twice), `aether-storage` tests, `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `43e4044`) | 0 | `RESULT: PASS` after the M4.15 T9 fix |
 | 2026-12-18 | M4.15 T9 re-check (local Mac mini, at `43e4044`): `cargo test -p aether-script`; `cargo build -p aether-script --target aarch64-apple-ios`; `--target aarch64-apple-ios-sim` | 0 / 0 / 0 | tests 54 passed; iOS device build OK; iOS Simulator build OK (`rquickjs-sys` rebuilt with `.cargo/config.toml` `BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim = --target=arm64-apple-ios-simulator`) |
