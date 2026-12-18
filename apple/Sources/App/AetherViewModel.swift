@@ -2311,6 +2311,8 @@ final class AetherViewModel: ObservableObject {
                    let pid = self.activeProfileId
                        ?? self.subscriptions.first(where: { $0.nodeCount > 0 })?.profileId
                        ?? self.subscriptions.first?.profileId
+                       ?? self.configFiles.first(where: { $0.isActive })?.profileId
+                       ?? self.configFiles.first?.profileId
                 {
                     let _ = try? facade.compileAndActivate(profileId: pid)
                 }

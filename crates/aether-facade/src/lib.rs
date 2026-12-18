@@ -4506,16 +4506,38 @@ mod control_plane_impl {
             .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
 
         let mut groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
+        let mut effective_pin_rules = pin_rules;
         if let Some(ref fuse_cfg) = runtime_profile.fuse {
             for peer in &fuse_cfg.peers {
                 let target = aether_ir::fuse::format_fuse_target(&peer.device_id);
                 if !groups.contains(&target) {
-                    groups.push(target);
+                    groups.push(target.clone());
                 }
+                let domain = format!("{}.fuse", peer.device_id);
+                effective_pin_rules.push(SourceRule::DomainExact {
+                    domain: domain.clone(),
+                    target: target.clone(),
+                });
+                effective_pin_rules.push(SourceRule::DomainSuffix {
+                    suffix: domain,
+                    target: target.clone(),
+                });
+                let vip = std::net::Ipv4Addr::from(peer.virtual_ip);
+                effective_pin_rules.push(SourceRule::IpCidr {
+                    cidr: format!("{vip}/32"),
+                    target,
+                    no_resolve: true,
+                });
             }
         }
-        let tagged_rules =
-            build_tagged_rules(state, &profile, profile_id, pin_rules, &groups, &[])?;
+        let tagged_rules = build_tagged_rules(
+            state,
+            &profile,
+            profile_id,
+            effective_pin_rules,
+            &groups,
+            &[],
+        )?;
         let (compiled_rules, rule_count) =
             compile_tagged_rules(state, &tagged_rules, groups, generation)?;
 
@@ -9257,15 +9279,7 @@ impl ControlPlaneFacade {
         } else {
             None
         };
-        let active_profile = guard.active_profile_id.clone();
-        if let Some(pid) = active_profile {
-            let _ = control_plane_impl::compile_and_activate(
-                &mut guard,
-                &self.shared_dir,
-                &self.ipc_endpoint,
-                &pid,
-            );
-        }
+        let _ = Self::recompile_for_fuse(&mut guard, &self.shared_dir, &self.ipc_endpoint);
         Ok(fuse_settings_to_info(&current, pub_info.as_ref()))
     }
 
@@ -9284,16 +9298,8 @@ impl ControlPlaneFacade {
         })?;
         let settings = crate::fuse_store::load_local_settings(store)?;
         let pub_info = crate::fuse_store::rotate_local_keypair()?;
-        let active_profile = guard.active_profile_id.clone();
-        if settings.enabled
-            && let Some(pid) = active_profile
-        {
-            let _ = control_plane_impl::compile_and_activate(
-                &mut guard,
-                &self.shared_dir,
-                &self.ipc_endpoint,
-                &pid,
-            );
+        if settings.enabled {
+            let _ = Self::recompile_for_fuse(&mut guard, &self.shared_dir, &self.ipc_endpoint);
         }
         Ok(fuse_settings_to_info(&settings, Some(&pub_info)))
     }
@@ -9393,15 +9399,7 @@ impl ControlPlaneFacade {
             .set_fuse_peer_relay_group(&norm, clean.as_deref())
             .map_err(control_plane_impl::map_storage_err)?;
         if updated {
-            let active_profile = guard.active_profile_id.clone();
-            if let Some(pid) = active_profile {
-                let _ = control_plane_impl::compile_and_activate(
-                    &mut guard,
-                    &self.shared_dir,
-                    &self.ipc_endpoint,
-                    &pid,
-                );
-            }
+            let _ = Self::recompile_for_fuse(&mut guard, &self.shared_dir, &self.ipc_endpoint);
         }
         Ok(updated)
     }
@@ -9427,15 +9425,7 @@ impl ControlPlaneFacade {
                 store,
                 std::path::Path::new(&self.shared_dir),
             );
-            let active_profile = guard.active_profile_id.clone();
-            if let Some(pid) = active_profile {
-                let _ = control_plane_impl::compile_and_activate(
-                    &mut guard,
-                    &self.shared_dir,
-                    &self.ipc_endpoint,
-                    &pid,
-                );
-            }
+            let _ = Self::recompile_for_fuse(&mut guard, &self.shared_dir, &self.ipc_endpoint);
         }
         Ok(deleted)
     }
@@ -9511,15 +9501,7 @@ impl ControlPlaneFacade {
             store,
             std::path::Path::new(&self.shared_dir),
         );
-        let active_profile = guard.active_profile_id.clone();
-        if let Some(pid) = active_profile {
-            let _ = control_plane_impl::compile_and_activate(
-                &mut guard,
-                &self.shared_dir,
-                &self.ipc_endpoint,
-                &pid,
-            );
-        }
+        let _ = Self::recompile_for_fuse(&mut guard, &self.shared_dir, &self.ipc_endpoint);
         Ok(stored_peer_to_info(stored))
     }
 
@@ -9625,15 +9607,28 @@ impl ControlPlaneFacade {
         let updated = store
             .list_fuse_peers()
             .map_err(control_plane_impl::map_storage_err)?;
-        if new_peer_added && let Some(pid) = guard.active_profile_id.clone() {
-            let _ = control_plane_impl::compile_and_activate(
-                &mut guard,
-                &self.shared_dir,
-                &self.ipc_endpoint,
-                &pid,
-            );
+        if new_peer_added {
+            let _ = Self::recompile_for_fuse(&mut guard, &self.shared_dir, &self.ipc_endpoint);
         }
         Ok(updated.into_iter().map(stored_peer_to_info).collect())
+    }
+
+    fn recompile_for_fuse(
+        guard: &mut control_plane_impl::ControlPlaneState,
+        shared_dir: &str,
+        ipc_endpoint: &str,
+    ) -> Result<CompileSummary, AetherError> {
+        let target_pid = guard
+            .active_profile_id
+            .clone()
+            .or_else(|| guard.active_config_id.clone())
+            .or_else(|| guard.profiles.keys().next().cloned())
+            .unwrap_or_else(|| {
+                let pid = "fuse-direct".to_string();
+                guard.profiles.entry(pid.clone()).or_default();
+                pid
+            });
+        control_plane_impl::compile_and_activate(guard, shared_dir, ipc_endpoint, &target_pid)
     }
 
     /// One-tap helper for creating a user override rule targeting `FUSE:<device_id>`.
