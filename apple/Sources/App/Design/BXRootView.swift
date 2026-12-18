@@ -36,6 +36,8 @@ struct BXRootView: View {
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
     @State private var tab: BXTab = .now
     @State private var showSettings = false
+    /// Hides the bar while typing so it does not ride up on the keyboard.
+    @State private var keyboardVisible = false
 
     init(vm: AetherViewModel) {
         self.vm = vm
@@ -54,18 +56,32 @@ struct BXRootView: View {
 
     var body: some View {
         #if os(iOS)
-        TabView(selection: $tab) {
-            page(BXNowView(vm: vm)).tag(BXTab.now)
-            page(BXExitsView(vm: vm)).tag(BXTab.exits)
-            if !isBeginnerMode {
-                page(DataTabView(vm: vm)).tag(BXTab.flow)
-                page(ConfigTabView(vm: vm)).tag(BXTab.playbook)
+        // The bar sits under the pages, not on top of them: a safe-area
+        // inset added outside a page's NavigationStack does not reach the
+        // page or the pages pushed inside it, so an overlay covered the
+        // last rows and the pinned buttons on 出口 (step 4 phone check).
+        VStack(spacing: 0) {
+            TabView(selection: $tab) {
+                page(BXNowView(vm: vm)).tag(BXTab.now)
+                page(BXExitsView(vm: vm)).tag(BXTab.exits)
+                if !isBeginnerMode {
+                    page(DataTabView(vm: vm)).tag(BXTab.flow)
+                    page(ConfigTabView(vm: vm)).tag(BXTab.playbook)
+                }
+            }
+            if !keyboardVisible {
+                BXTabBar(selection: $tab, tabs: visibleTabs)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                    .frame(maxWidth: .infinity)
+                    .background(BX.Palette.ink.ignoresSafeArea(edges: .bottom))
             }
         }
-        .overlay(alignment: .bottom) {
-            BXTabBar(selection: $tab, tabs: visibleTabs)
-                .padding(.bottom, 4)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
         }
         .environment(\.bxOpenSettings, { showSettings = true })
         .environment(\.bxSelectTab, { target in
@@ -94,13 +110,10 @@ struct BXRootView: View {
         #endif
     }
 
-    /// Leaves room under each page for the floating bar so the last rows can
-    /// scroll clear of it.
+    /// Hides the system tab bar under each page; the floating bar below
+    /// the TabView replaces it.
     private func page<Content: View>(_ content: Content) -> some View {
         content
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Color.clear.frame(height: BX.Metric.tabBarHeight + 8)
-            }
             #if os(iOS)
             .toolbar(.hidden, for: .tabBar)
             #endif
