@@ -437,9 +437,18 @@ struct BXFigureTile: View {
 // MARK: - Region letters for a node
 
 extension NodeDisplayHelper {
-    /// Two region letters for a node (HK, JP …), read from the same lookup as
-    /// the old flag so both always agree; nil when the region is unknown.
+    /// Two region letters for a node (HK, JP …), or "LAN" for private/local
+    /// servers, read from `regionTag` first then the flag lookup; nil when
+    /// the region is unknown.
     static func regionCode(for node: NodeView) -> String? {
+        if let tag = node.regionTag?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           !tag.isEmpty
+        {
+            if tag == "LAN" { return "LAN" }
+            if tag.count == 2 && tag.unicodeScalars.allSatisfy({ $0.value >= 65 && $0.value <= 90 }) {
+                return tag
+            }
+        }
         let flag = flagEmoji(for: node)
         let letters = flag.unicodeScalars.compactMap { scalar -> Character? in
             guard scalar.value >= 0x1F1E6 && scalar.value <= 0x1F1FF else { return nil }

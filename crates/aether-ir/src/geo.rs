@@ -11,7 +11,7 @@
 //! returns `IrError::ParseFailed` on malformed input; nothing here panics.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::model::IrError;
 
@@ -112,6 +112,16 @@ pub fn extract_geoip(
         return Ok(out);
     }
     extract_geoip_dat(data, &wanted_upper)
+}
+
+/// Looks up the uppercase ISO country code for a single IP address in a MaxMind
+/// DB (`.mmdb`) or a v2fly `geoip.dat`. Returns `None` if not found or invalid.
+#[must_use]
+pub fn lookup_geoip(data: &[u8], ip: IpAddr) -> Option<String> {
+    if let Ok(db) = Mmdb::open(data) {
+        return db.lookup_country(ip);
+    }
+    lookup_geoip_dat(data, ip)
 }
 
 /// Extracts CIDRs for the wanted autonomous system numbers from a MaxMind ASN DB.
@@ -265,6 +275,73 @@ fn extract_geoip_dat(
         return Err(geo_err("not a MaxMind DB or v2fly geoip.dat"));
     }
     Ok(out)
+}
+
+fn lookup_geoip_dat(data: &[u8], ip: IpAddr) -> Option<String> {
+    let mut top = Pb::new(data);
+    while let Ok(Some((field, val))) = top.next_field() {
+        let (1, PbVal::Bytes(entry)) = (field, val) else {
+            continue;
+        };
+        let Ok(Some(code)) = dat_entry_code(entry) else {
+            continue;
+        };
+        let mut msg = Pb::new(entry);
+        while let Ok(Some((f, v))) = msg.next_field() {
+            let (2, PbVal::Bytes(cidr)) = (f, v) else {
+                continue;
+            };
+            if dat_cidr_contains(cidr, ip) {
+                return Some(code.to_ascii_uppercase());
+            }
+        }
+    }
+    None
+}
+
+fn dat_cidr_contains(buf: &[u8], target: IpAddr) -> bool {
+    let mut ip_bytes: Option<&[u8]> = None;
+    let mut prefix = 0u64;
+    let mut msg = Pb::new(buf);
+    while let Ok(Some((f, v))) = msg.next_field() {
+        match (f, v) {
+            (1, PbVal::Bytes(b)) => ip_bytes = Some(b),
+            (2, PbVal::Varint(p)) => prefix = p,
+            _ => {}
+        }
+    }
+    let Some(bytes) = ip_bytes else {
+        return false;
+    };
+    match (target, bytes.len()) {
+        (IpAddr::V4(v4), 4) => {
+            let Ok(arr) = <[u8; 4]>::try_from(bytes) else {
+                return false;
+            };
+            if prefix > 32 {
+                return false;
+            }
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX << (32 - prefix as u32);
+            (u32::from(v4) & mask) == (u32::from(Ipv4Addr::from(arr)) & mask)
+        }
+        (IpAddr::V6(v6), 16) => {
+            let Ok(arr) = <[u8; 16]>::try_from(bytes) else {
+                return false;
+            };
+            if prefix > 128 {
+                return false;
+            }
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX << (128 - prefix as u32);
+            (u128::from(v6) & mask) == (u128::from(Ipv6Addr::from(arr)) & mask)
+        }
+        _ => false,
+    }
 }
 
 fn parse_dat_cidr(buf: &[u8]) -> Result<Option<String>, IrError> {
@@ -596,6 +673,34 @@ impl<'a> Mmdb<'a> {
 
     fn record(&self, data_off: usize) -> Option<MmVal> {
         mm_decode(self.data, data_off, 0).ok().map(|(v, _)| v)
+    }
+
+    fn lookup_country(&self, ip: IpAddr) -> Option<String> {
+        let (mut node, bits, total_bits): (u32, u128, u32) = match ip {
+            IpAddr::V4(v4) => {
+                let start = self.ipv4_start().ok()??;
+                (start, u128::from(u32::from(v4)), 32)
+            }
+            IpAddr::V6(v6) => {
+                if self.ip_bits != 128 {
+                    return None;
+                }
+                (0, u128::from(v6), 128)
+            }
+        };
+        for shift in (0..total_bits).rev() {
+            if node >= self.node_count {
+                break;
+            }
+            let (left, right) = self.node(node).ok()?;
+            let bit = (bits >> shift) & 1;
+            node = if bit == 0 { left } else { right };
+        }
+        if node <= self.node_count {
+            return None;
+        }
+        let data_off = usize::try_from(node.checked_sub(self.node_count)?.checked_sub(16)?).ok()?;
+        self.country_code(data_off)
     }
 
     fn country_code(&self, data_off: usize) -> Option<String> {

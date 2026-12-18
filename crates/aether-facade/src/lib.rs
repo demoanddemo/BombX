@@ -1560,6 +1560,9 @@ mod control_plane_impl {
         pub active_config_id: Option<String>,
         pub routing_mode: RoutingMode,
         pub node_rtts: HashMap<String, u32>,
+        /// Cached detected region codes (`US`, `JP`, `LAN`, …) for nodes whose
+        /// display names carry no region tag (GeoIP on probe + unlock check).
+        pub node_regions: HashMap<String, String>,
         pub rule_sets: HashMap<String, Vec<SourceRule>>,
         /// Fetched bodies of QX `[server_remote]` / Loon `[Remote Proxy]`
         /// lists by URL (M4.14 T3); persisted as `remote_proxy:<url>` settings.
@@ -3757,11 +3760,20 @@ mod control_plane_impl {
                     port: n.port,
                     // Profiles saved before a parser read the region, and
                     // exits added by hand, have no tag: read it from the
-                    // name now so every exit shows its region.
+                    // name, then cached GeoIP/unlock/LAN detection, then
+                    // literal private IP check.
                     region_tag: n
                         .region_tag
                         .clone()
-                        .or_else(|| aether_ir::extract_region_tag(&n.name)),
+                        .or_else(|| aether_ir::extract_region_tag(&n.name))
+                        .or_else(|| state.node_regions.get(&n.id).cloned())
+                        .or_else(|| {
+                            n.server
+                                .parse::<std::net::IpAddr>()
+                                .ok()
+                                .filter(|ip| is_private_or_local_ip(*ip))
+                                .map(|_| "LAN".to_string())
+                        }),
                     detour_node_id: n.detour.clone(),
                     health_score: rtt_to_health_score(rtt_ms),
                     rtt_ms,
@@ -5776,16 +5788,91 @@ mod control_plane_impl {
         })
     }
 
-    pub fn probe_nodes_tcp(targets: Vec<(String, String, u16)>) -> HashMap<String, u32> {
+    pub const NODE_REGIONS_CACHE_KEY: &str = "node_regions_cache";
+
+    pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || (o[0] == 100 && (o[1] & 0xC0) == 64)
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unicast_link_local()
+                    || (v6.segments()[0] & 0xFE00) == 0xFC00
+            }
+        }
+    }
+
+    pub fn save_node_regions(state: &ControlPlaneState) {
+        if let Some(store) = state.storage.as_ref()
+            && let Ok(json) = serde_json::to_string(&state.node_regions)
+        {
+            let _ = store.set_setting(NODE_REGIONS_CACHE_KEY, &json);
+        }
+    }
+
+    pub fn resolve_node_ips(
+        targets: Vec<(String, String, u16)>,
+    ) -> Vec<(String, std::net::IpAddr)> {
         if targets.is_empty() {
-            return HashMap::new();
+            return Vec::new();
         }
         let handle = std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             else {
-                return HashMap::new();
+                return Vec::new();
+            };
+            rt.block_on(async move {
+                let mut join_set = tokio::task::JoinSet::new();
+                for (id, server, port) in targets {
+                    join_set.spawn(async move {
+                        if let Ok(ip) = server.parse::<std::net::IpAddr>() {
+                            return Some((id, ip));
+                        }
+                        let addr = format!("{server}:{port}");
+                        let res = tokio::time::timeout(
+                            std::time::Duration::from_millis(1200),
+                            tokio::net::lookup_host(&addr),
+                        )
+                        .await;
+                        if let Ok(Ok(mut addrs)) = res
+                            && let Some(sa) = addrs.next()
+                        {
+                            return Some((id, sa.ip()));
+                        }
+                        None
+                    });
+                }
+                let mut out = Vec::new();
+                while let Some(joined) = join_set.join_next().await {
+                    if let Ok(Some(item)) = joined {
+                        out.push(item);
+                    }
+                }
+                out
+            })
+        });
+        handle.join().unwrap_or_default()
+    }
+
+    pub fn probe_nodes_tcp(
+        targets: Vec<(String, String, u16)>,
+    ) -> (HashMap<String, u32>, Vec<(String, std::net::IpAddr)>) {
+        if targets.is_empty() {
+            return (HashMap::new(), Vec::new());
+        }
+        let handle = std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return (HashMap::new(), Vec::new());
             };
             rt.block_on(async move {
                 let mut join_set = tokio::task::JoinSet::new();
@@ -5799,23 +5886,33 @@ mod control_plane_impl {
                         )
                         .await;
                         match res {
-                            Ok(Ok(_stream)) => {
+                            Ok(Ok(stream)) => {
+                                let ip = stream.peer_addr().ok().map(|sa| sa.ip());
                                 let ms = u32::try_from(start.elapsed().as_millis())
                                     .unwrap_or(u32::MAX)
                                     .max(1);
-                                (id, Some(ms))
+                                (id, Some(ms), ip)
                             }
-                            _ => (id, None),
+                            _ => {
+                                let ip = server.parse::<std::net::IpAddr>().ok();
+                                (id, None, ip)
+                            }
                         }
                     });
                 }
                 let mut rtts = HashMap::new();
+                let mut ips = Vec::new();
                 while let Some(joined) = join_set.join_next().await {
-                    if let Ok((id, Some(ms))) = joined {
-                        rtts.insert(id, ms);
+                    if let Ok((id, rtt, ip)) = joined {
+                        if let Some(ms) = rtt {
+                            rtts.insert(id.clone(), ms);
+                        }
+                        if let Some(ip) = ip {
+                            ips.push((id, ip));
+                        }
                     }
                 }
-                rtts
+                (rtts, ips)
             })
         });
         handle.join().unwrap_or_default()
@@ -7983,9 +8080,16 @@ impl ControlPlaneFacade {
         let selections = storage
             .list_selections()
             .map_err(control_plane_impl::map_storage_err)?;
+        let node_regions: std::collections::HashMap<String, String> = storage
+            .get_setting(control_plane_impl::NODE_REGIONS_CACHE_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
         let mut state = control_plane_impl::ControlPlaneState {
             storage: Some(storage),
             selections,
+            node_regions,
             geo_dir: Some(std::path::Path::new(&data_dir).join("geo")),
             ..Default::default()
         };
@@ -8358,25 +8462,49 @@ impl ControlPlaneFacade {
     /// so RTT reflects true remote network latency (bypassing local `utun`/`smoltcp`).
     /// Falls back to local TCP connect when the tunnel is stopped.
     pub fn probe_all_nodes(&self) -> Result<Vec<NodeView>, AetherError> {
-        let rtts =
+        let (targets, unknown_region_targets, geo_dir) = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let nodes = control_plane_impl::list_nodes(&guard, None);
+            let all_targets: Vec<(String, String, u16)> = nodes
+                .iter()
+                .map(|n| (n.id.clone(), n.server.clone(), n.port))
+                .collect();
+            let unknown: Vec<(String, String, u16)> = nodes
+                .iter()
+                .filter(|n| n.region_tag.is_none())
+                .map(|n| (n.id.clone(), n.server.clone(), n.port))
+                .collect();
+            (all_targets, unknown, guard.geo_dir.clone())
+        };
+
+        let (rtts, mut resolved_ips) =
             if let Some(ipc_rtts) = control_plane_impl::probe_nodes_via_ipc(&self.ipc_endpoint) {
-                ipc_rtts
+                let ips = control_plane_impl::resolve_node_ips(unknown_region_targets);
+                (ipc_rtts, ips)
             } else {
-                let targets: Vec<(String, String, u16)> = {
-                    let guard = self.state.lock().map_err(|_| {
-                        AetherError::new(
-                            ErrorCode::InternalError,
-                            "control-plane state lock poisoned",
-                            false,
-                        )
-                    })?;
-                    control_plane_impl::list_nodes(&guard, None)
-                        .into_iter()
-                        .map(|n| (n.id, n.server, n.port))
-                        .collect()
-                };
                 control_plane_impl::probe_nodes_tcp(targets)
             };
+
+        // Classify private/local IPs as LAN and look up public IPs in local GeoIP DB.
+        let mut detected_regions: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut public_ips: Vec<(String, std::net::IpAddr)> = Vec::new();
+        for (id, ip) in resolved_ips.drain(..) {
+            if control_plane_impl::is_private_or_local_ip(ip) {
+                detected_regions.insert(id, "LAN".to_string());
+            } else {
+                public_ips.push((id, ip));
+            }
+        }
+        for (id, code) in geo_data::lookup_ips_countries(geo_dir.as_deref(), &public_ips) {
+            detected_regions.insert(id, code);
+        }
 
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
@@ -8388,6 +8516,18 @@ impl ControlPlaneFacade {
         guard.node_rtts.clear();
         for (id, ms) in rtts {
             guard.node_rtts.insert(id, ms);
+        }
+        if !detected_regions.is_empty() {
+            let mut changed = false;
+            for (id, code) in detected_regions {
+                if guard.node_regions.get(&id).map(String::as_str) != Some(code.as_str()) {
+                    guard.node_regions.insert(id, code);
+                    changed = true;
+                }
+            }
+            if changed {
+                control_plane_impl::save_node_regions(&guard);
+            }
         }
         Ok(control_plane_impl::list_nodes(&guard, None))
     }
@@ -9383,7 +9523,7 @@ impl ControlPlaneFacade {
                                 .map(|n| (n.id, n.server, n.port))
                                 .collect()
                         };
-                        control_plane_impl::probe_nodes_tcp(targets)
+                        control_plane_impl::probe_nodes_tcp(targets).0
                     };
                 let mut guard = state_probe
                     .lock()
@@ -9624,8 +9764,25 @@ impl ControlPlaneFacade {
     }
 
     /// Runs concurrent Exit IP + AI & Streaming unlock checks (ChatGPT, Claude, Gemini, Netflix, YouTube, Disney+).
+    /// Also records the detected real exit country code for the currently active node when valid.
     pub fn run_unlock_check(&self) -> Result<UnlockCheckReport, AetherError> {
-        unlock_check::run_unlock_check()
+        let report = unlock_check::run_unlock_check()?;
+        let code = report.country_code.trim().to_ascii_uppercase();
+        if code.len() == 2
+            && code.bytes().all(|b| b.is_ascii_alphabetic())
+            && let Ok(mut guard) = self.state.lock()
+        {
+            let active_node_id = control_plane_impl::list_groups(&guard)
+                .into_iter()
+                .find_map(|g| g.active_node_id);
+            if let Some(node_id) = active_node_id
+                && guard.node_regions.get(&node_id).map(String::as_str) != Some(code.as_str())
+            {
+                guard.node_regions.insert(node_id, code);
+                control_plane_impl::save_node_regions(&guard);
+            }
+        }
+        Ok(report)
     }
 
     /// Runs a real bounded 5 MB HTTPS download throughput speedtest against Cloudflare Global Edge.

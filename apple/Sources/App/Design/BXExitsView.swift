@@ -757,6 +757,7 @@ struct BXExitsView: View {
     static func regionName(_ code: String) -> String {
         guard !code.isEmpty else { return "未识别地区" }
         let short: [String: String] = [
+            "LAN": "局域网",
             "HK": "香港", "TW": "台湾", "MO": "澳门", "CN": "中国大陆", "JP": "日本",
             "KR": "韩国", "SG": "新加坡", "US": "美国", "GB": "英国", "DE": "德国",
             "FR": "法国", "NL": "荷兰", "CA": "加拿大", "AU": "澳大利亚", "IN": "印度",

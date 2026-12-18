@@ -229,6 +229,34 @@ pub fn refresh(
     status(store, Some(dir))
 }
 
+/// Looks up ISO country codes for a batch of `(node_id, ip)` pairs against the
+/// locally downloaded `geoip.db` (if present). Reads the file at most once.
+#[must_use]
+pub fn lookup_ips_countries(
+    dir: Option<&Path>,
+    targets: &[(String, std::net::IpAddr)],
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if targets.is_empty() {
+        return out;
+    }
+    let Some(dir) = dir else {
+        return out;
+    };
+    let Ok(bytes) = std::fs::read(file_path(dir, GeoKind::GeoIp)) else {
+        return out;
+    };
+    for (id, ip) in targets {
+        if let Some(code) = geo::lookup_geoip(&bytes, *ip)
+            && code.len() == 2
+            && code.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            out.insert(id.clone(), code);
+        }
+    }
+    out
+}
+
 fn collect_wanted(
     rules: &[SourceRule],
     rule_sets: &HashMap<String, Vec<SourceRule>>,

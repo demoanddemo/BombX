@@ -196,3 +196,44 @@ fn ip_asn_rule_parses_with_and_without_as_prefix() {
     ));
     assert!(parse_rule_line("IP-ASN,cloudflare,Proxy").is_err());
 }
+
+#[test]
+fn lookup_geoip_mmdb_and_dat() {
+    use aether_ir::geo::lookup_geoip;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    for rs in [24u16, 28, 32] {
+        let db4 = country_db(4, rs);
+        assert_eq!(
+            lookup_geoip(&db4, IpAddr::V4(Ipv4Addr::new(1, 0, 1, 5))).as_deref(),
+            Some("CN")
+        );
+        assert_eq!(
+            lookup_geoip(&db4, IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))).as_deref(),
+            Some("US")
+        );
+        let db6 = country_db(6, rs);
+        assert_eq!(
+            lookup_geoip(&db6, IpAddr::V4(Ipv4Addr::new(1, 0, 1, 5))).as_deref(),
+            Some("CN")
+        );
+    }
+
+    let dat = geoip_dat(&[("jp", &["103.5.140.0/24"]), ("us", &["2001:4860::/32"])]);
+    assert_eq!(
+        lookup_geoip(&dat, IpAddr::V4(Ipv4Addr::new(103, 5, 140, 77))).as_deref(),
+        Some("JP")
+    );
+    assert_eq!(
+        lookup_geoip(&dat, IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))),
+        None
+    );
+    assert_eq!(
+        lookup_geoip(
+            &dat,
+            IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888))
+        )
+        .as_deref(),
+        Some("US")
+    );
+}
