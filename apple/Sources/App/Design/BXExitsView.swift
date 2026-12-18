@@ -1,7 +1,8 @@
 import SwiftUI
 import AetherKit
 
-/// 出口 (redesign step 4): which lines use which exit, every exit as a card
+/// 出口 (redesign step 4): every line (policy group) with its members on top,
+/// then the exit pool as a list or cards
 /// grouped by region, sources as a filter, and one button that tests them
 /// all. Presentation only: every action calls an existing view-model method.
 struct BXExitsView: View {
@@ -38,9 +39,43 @@ struct BXExitsView: View {
     @State private var deleteTarget: SubscriptionView?
     @State private var showReport = false
     @State private var reportTargetName = ""
+    /// The policy group the exit pool follows: tapping an exit switches this
+    /// group, and its current exit is the highlighted card.
+    @State private var focusedGroupId: String?
+    @AppStorage(BXLayoutStyle.exitsKey) private var poolStyleRaw: String = BXLayoutStyle.cardCompact.rawValue
 
     private var arrangement: Arrangement {
         Arrangement(rawValue: arrangementRaw) ?? .recommended
+    }
+
+    private var poolStyle: BXLayoutStyle {
+        BXLayoutStyle(rawValue: poolStyleRaw) ?? .cardCompact
+    }
+
+    private var poolStyleBinding: Binding<BXLayoutStyle> {
+        Binding(get: { poolStyle }, set: { newValue in
+            withAnimation(.easeInOut(duration: 0.2)) { poolStyleRaw = newValue.rawValue }
+        })
+    }
+
+    /// The group the pool follows, falling back to the first group. A group
+    /// whose members are only other groups or built-in targets is not
+    /// followed, since an exit can't be put into it.
+    private var poolGroup: GroupView? {
+        if let id = focusedGroupId,
+           let group = vm.groups.first(where: { $0.id == id }),
+           group.memberIds.contains(where: { member in vm.nodes.contains { $0.id == member } }) {
+            return group
+        }
+        return vm.groups.first
+    }
+
+    private var poolActiveId: String? {
+        poolGroup?.activeNodeId ?? vm.activeNodeId
+    }
+
+    private var poolGroupId: String {
+        poolGroup?.id ?? vm.defaultGroupId
     }
 
     var body: some View {
@@ -49,8 +84,13 @@ struct BXExitsView: View {
                 VStack(alignment: .leading, spacing: BX.Metric.gap) {
                     header
                     if !vm.groups.isEmpty {
-                        linesCard
+                        BXPolicyGroupsSection(
+                            vm: vm,
+                            probedThisSession: probedThisSession,
+                            focusedGroupId: $focusedGroupId
+                        )
                     }
+                    poolHeader
                     arrangementChips
                     if arrangement == .source {
                         sourcesList
@@ -179,95 +219,27 @@ struct BXExitsView: View {
         .accessibilityLabel("添加出口")
     }
 
-    // MARK: - Lines
+    // MARK: - Exit pool
 
-    private var linesCard: some View {
-        BXCard(padding: 6) {
-            Text("线路 · 谁走哪个出口")
-                .font(BX.Typo.section)
-                .foregroundStyle(BX.Palette.text)
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                ForEach(vm.groups, id: \.id) { group in
-                    NavigationLink {
-                        BXLineDetailView(vm: vm, groupId: group.id)
-                    } label: {
-                        lineRow(group)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Divider().overlay(BX.Palette.divider).padding(.horizontal, 12)
-                linkRow(
-                    title: "智能选路",
-                    note: vm.smartUpgradeCandidates.isEmpty ? nil : "\(vm.smartUpgradeCandidates.count) 个组可升级"
-                ) { SmartGroupsView(vm: vm) }
-                linkRow(title: "线路设置", note: nil) { GroupsSettingsView(vm: vm) }
-            }
-        }
-    }
-
-    private func lineRow(_ group: GroupView) -> some View {
-        let active = group.activeNodeId.flatMap { id in vm.nodes.first(where: { $0.id == id }) }
-        let activeName = active?.name ?? group.activeNodeId ?? "未选"
-        return HStack(spacing: 10) {
+    private var poolHeader: some View {
+        HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(group.name)
-                    .font(BX.Typo.rowTitle)
+                Text("出口池")
+                    .font(BX.Typo.section)
                     .foregroundStyle(BX.Palette.text)
-                    .lineLimit(1)
-                Text(BXExitsView.strategyNote(group.strategy))
-                    .font(BX.Typo.note)
-                    .foregroundStyle(BX.Palette.text2)
+                    .accessibilityAddTraits(.isHeader)
+                if vm.groups.count > 1, let group = poolGroup {
+                    Text("点出口会换到「\(group.name)」")
+                        .font(BX.Typo.note)
+                        .foregroundStyle(BX.Palette.text2)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
-            Text(activeName)
-                .font(BX.Typo.body)
-                .foregroundStyle(BX.Palette.text)
-                .lineLimit(1)
-            if let ms = active?.rttMs {
-                Text("\(ms)")
-                    .font(BX.Typo.figureNote)
-                    .foregroundStyle(BX.Palette.text2)
-            }
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(BX.Palette.text3)
+            BXLayoutMenu(style: poolStyleBinding, sectionName: "出口池")
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 52)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-
-    private func linkRow<Destination: View>(
-        title: String,
-        note: String?,
-        @ViewBuilder destination: @escaping () -> Destination
-    ) -> some View {
-        NavigationLink {
-            destination()
-        } label: {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(BX.Typo.rowTitle)
-                    .foregroundStyle(BX.Palette.text)
-                Spacer(minLength: 8)
-                if let note {
-                    Text(note)
-                        .font(BX.Typo.note)
-                        .foregroundStyle(BX.Palette.amber)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BX.Palette.text3)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        .padding(.leading, 4)
+        .padding(.top, 6)
     }
 
     // MARK: - Arrangement
@@ -296,7 +268,7 @@ struct BXExitsView: View {
     }
 
     private var sections: [ExitSection] {
-        let activeId = vm.activeNodeId
+        let activeId = poolActiveId
         let byLatency: (NodeView, NodeView) -> Bool = { a, b in
             let ra = a.rttMs ?? UInt32.max
             let rb = b.rttMs ?? UInt32.max
@@ -376,72 +348,184 @@ struct BXExitsView: View {
                             .foregroundStyle(BX.Palette.text2)
                     }
                     .padding(.horizontal, 4)
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                        spacing: 10
-                    ) {
-                        ForEach(section.nodes, id: \.id) { node in
-                            exitCard(node)
-                        }
-                    }
+                    exitGroup(section.nodes)
                 }
             }
         }
     }
 
-    private func exitCard(_ node: NodeView) -> some View {
-        let isCurrent = vm.activeNodeId == node.id
-        let timedOut = node.rttMs == nil && probedThisSession
-        let latencyText: String = {
-            if let ms = node.rttMs { return "\(ms)" }
-            return timedOut ? "超时" : "—"
-        }()
-        let detail = isCurrent ? "正在使用" : NodeDisplayHelper.protocolSubtitle(for: node)
-        return Button {
-            BXHaptics.tap()
-            vm.selectNode(groupId: vm.defaultGroupId, nodeId: node.id)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    BXRegionBadge(code: NodeDisplayHelper.regionCode(for: node), isCurrent: isCurrent, size: 30)
-                    Text(node.name)
-                        .font(BX.Typo.rowTitle)
-                        .foregroundStyle(BX.Palette.text)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
+    @ViewBuilder
+    private func exitGroup(_ nodes: [NodeView]) -> some View {
+        switch poolStyle {
+        case .list:
+            BXCard(padding: 6) {
+                VStack(spacing: 0) {
+                    ForEach(nodes, id: \.id) { node in
+                        exitRow(node)
+                    }
                 }
-                HStack(spacing: 8) {
-                    BXLatencyBar(rttMs: node.rttMs, isCurrent: isCurrent)
-                    Text(latencyText)
-                        .font(BX.Typo.figureNote.weight(.semibold))
-                        .foregroundStyle(timedOut ? BX.Palette.amber : BX.Palette.text)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-                Text(detail)
-                    .font(BX.Typo.note)
-                    .foregroundStyle(isCurrent ? BX.Palette.ember : BX.Palette.text2)
-                    .lineLimit(1)
             }
-            .padding(12)
+        case .cardFull:
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                spacing: 10
+            ) {
+                ForEach(nodes, id: \.id) { node in
+                    exitCard(node, compact: false)
+                }
+            }
+        case .cardCompact:
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
+                spacing: 8
+            ) {
+                ForEach(nodes, id: \.id) { node in
+                    exitCard(node, compact: true)
+                }
+            }
+        }
+    }
+
+    private struct ExitFacts {
+        let isCurrent: Bool
+        let timedOut: Bool
+        let latencyText: String
+    }
+
+    private func facts(_ node: NodeView) -> ExitFacts {
+        let isCurrent = poolActiveId == node.id
+        let timedOut = node.rttMs == nil && probedThisSession
+        let latencyText: String
+        if let ms = node.rttMs {
+            latencyText = "\(ms)"
+        } else {
+            latencyText = timedOut ? "超时" : "—"
+        }
+        return ExitFacts(isCurrent: isCurrent, timedOut: timedOut, latencyText: latencyText)
+    }
+
+    private func pick(_ node: NodeView) {
+        BXHaptics.tap()
+        vm.selectNode(groupId: poolGroupId, nodeId: node.id)
+    }
+
+    /// Region name and protocol, for the full card and the list row.
+    private func regionDetail(_ node: NodeView) -> String {
+        let region = NodeDisplayHelper.regionCode(for: node).map { BXExitsView.regionName($0) }
+        let proto = NodeDisplayHelper.protocolSubtitle(for: node)
+        return [region, proto].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func exitCard(_ node: NodeView, compact: Bool) -> some View {
+        let f = facts(node)
+        return Button {
+            pick(node)
+        } label: {
+            Group {
+                if compact {
+                    compactCardBody(node, f)
+                } else {
+                    fullCardBody(node, f)
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
-                    .fill(BX.Palette.surface)
+                RoundedRectangle(cornerRadius: compact ? 12 : BX.Metric.tileRadius, style: .continuous)
+                    .fill(f.isCurrent ? BX.Palette.emberSoft : BX.Palette.surface)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
-                    .strokeBorder(isCurrent ? BX.Palette.ember : BX.Palette.stroke, lineWidth: isCurrent ? 1.5 : 1)
+                RoundedRectangle(cornerRadius: compact ? 12 : BX.Metric.tileRadius, style: .continuous)
+                    .strokeBorder(f.isCurrent ? BX.Palette.ember : BX.Palette.stroke, lineWidth: f.isCurrent ? 1.5 : 1)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(exitSpokenLabel(node, isCurrent: isCurrent, timedOut: timedOut))
-        .accessibilityHint(isCurrent ? "" : "设为当前出口")
+        .accessibilityLabel(exitSpokenLabel(node, isCurrent: f.isCurrent, timedOut: f.timedOut))
+        .accessibilityHint(f.isCurrent ? "" : "设为当前出口")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityAddTraits(f.isCurrent ? .isSelected : [])
+    }
+
+    private func fullCardBody(_ node: NodeView, _ f: ExitFacts) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                BXRegionBadge(code: NodeDisplayHelper.regionCode(for: node), isCurrent: f.isCurrent, size: 30)
+                Text(node.name)
+                    .font(BX.Typo.rowTitle)
+                    .foregroundStyle(BX.Palette.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                BXLatencyBar(rttMs: node.rttMs, isCurrent: f.isCurrent)
+                Text(f.latencyText)
+                    .font(BX.Typo.figureNote.weight(.semibold))
+                    .foregroundStyle(f.timedOut ? BX.Palette.amber : BX.Palette.text)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            Text(f.isCurrent ? "正在使用 · \(regionDetail(node))" : regionDetail(node))
+                .font(BX.Typo.note)
+                .foregroundStyle(f.isCurrent ? BX.Palette.ember : BX.Palette.text2)
+                .lineLimit(1)
+        }
+        .padding(12)
+    }
+
+    private func compactCardBody(_ node: NodeView, _ f: ExitFacts) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(node.name)
+                .font(BX.Typo.note.weight(.semibold))
+                .foregroundStyle(BX.Palette.text)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading)
+            Text(f.latencyText)
+                .font(BX.Typo.figureNote.weight(.semibold))
+                .foregroundStyle(f.timedOut ? BX.Palette.amber : (f.isCurrent ? BX.Palette.ember : BX.Palette.text2))
+                .lineLimit(1)
+        }
+        .padding(8)
+    }
+
+    private func exitRow(_ node: NodeView) -> some View {
+        let f = facts(node)
+        return Button {
+            pick(node)
+        } label: {
+            HStack(spacing: 10) {
+                BXRegionBadge(code: NodeDisplayHelper.regionCode(for: node), isCurrent: f.isCurrent, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(node.name)
+                        .font(BX.Typo.body)
+                        .foregroundStyle(BX.Palette.text)
+                        .lineLimit(1)
+                    Text(regionDetail(node))
+                        .font(BX.Typo.note)
+                        .foregroundStyle(BX.Palette.text3)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(f.latencyText)
+                    .font(BX.Typo.figureNote)
+                    .foregroundStyle(f.timedOut ? BX.Palette.amber : BX.Palette.text2)
+                Image(systemName: "checkmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(BX.Palette.ember)
+                    .opacity(f.isCurrent ? 1 : 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(exitSpokenLabel(node, isCurrent: f.isCurrent, timedOut: f.timedOut))
+        .accessibilityHint(f.isCurrent ? "" : "设为当前出口")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(f.isCurrent ? .isSelected : [])
     }
 
     private func exitSpokenLabel(_ node: NodeView, isCurrent: Bool, timedOut: Bool) -> String {
