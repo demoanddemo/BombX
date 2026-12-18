@@ -392,6 +392,127 @@ async fn fetch_async(url: String, ua: String) -> Result<FetchedSubscription, Aet
     })
 }
 
+/// Connects to `host:port` trying resolved IPv4 addresses before IPv6 and
+/// falling back to the next resolved IP when TCP connect or TLS handshake fails
+/// (e.g. a single CDN edge resets TLS ClientHello).
+async fn connect_and_request(
+    parsed: &ParsedUrl,
+    ua: &str,
+    max_body: usize,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), AetherError> {
+    let addr = format!("{}:{}", parsed.host, parsed.port);
+    let mut addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(&addr)
+        .await
+        .map_err(|e| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                format!("failed to resolve {addr}: {e}"),
+                true,
+            )
+        })?
+        .collect();
+    if addrs.is_empty() {
+        return Err(AetherError::new(
+            ErrorCode::InternalError,
+            format!("no IP addresses resolved for {addr}"),
+            true,
+        ));
+    }
+    // Prefer IPv4 first, then IPv6; cap attempts so a dead host fails promptly.
+    addrs.sort_by_key(|sa| usize::from(sa.is_ipv6()));
+    addrs.truncate(4);
+
+    let tls_connector = if parsed.scheme == "https" {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    format!("TLS config error: {e}"),
+                    false,
+                )
+            })?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let server_name = ServerName::try_from(parsed.host.clone()).map_err(|_| {
+            AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid TLS server name: {}", parsed.host),
+                false,
+            )
+        })?;
+        Some((TlsConnector::from(Arc::new(config)), server_name))
+    } else {
+        None
+    };
+
+    let mut last_err: Option<AetherError> = None;
+    for sa in addrs {
+        let tcp = match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(sa)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                last_err = Some(AetherError::new(
+                    ErrorCode::InternalError,
+                    format!("failed to connect to {addr} ({sa}): {e}"),
+                    true,
+                ));
+                continue;
+            }
+            Err(_) => {
+                last_err = Some(AetherError::new(
+                    ErrorCode::InternalError,
+                    format!("connect timeout for {addr} ({sa})"),
+                    true,
+                ));
+                continue;
+            }
+        };
+
+        if let Some((ref connector, ref server_name)) = tls_connector {
+            let mut tls = match tokio::time::timeout(
+                Duration::from_secs(10),
+                connector.connect(server_name.clone(), tcp),
+            )
+            .await
+            {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    last_err = Some(AetherError::new(
+                        ErrorCode::InternalError,
+                        format!("TLS handshake failed ({sa}): {e}"),
+                        true,
+                    ));
+                    continue;
+                }
+                Err(_) => {
+                    last_err = Some(AetherError::new(
+                        ErrorCode::InternalError,
+                        format!("TLS handshake timeout ({sa})"),
+                        true,
+                    ));
+                    continue;
+                }
+            };
+            return send_http_request(&mut tls, parsed, ua, max_body).await;
+        }
+        let mut tcp = tcp;
+        return send_http_request(&mut tcp, parsed, ua, max_body).await;
+    }
+
+    Err(last_err.unwrap_or_else(|| {
+        AetherError::new(
+            ErrorCode::InternalError,
+            format!("failed to connect to {addr}"),
+            true,
+        )
+    }))
+}
+
 /// GET with redirects; returns the final response headers and raw body bytes.
 async fn fetch_raw_async(
     url: String,
@@ -401,51 +522,7 @@ async fn fetch_raw_async(
     let mut current_url = url;
     for _ in 0..=MAX_REDIRECTS {
         let parsed = parse_http_url(&current_url)?;
-        let addr = format!("{}:{}", parsed.host, parsed.port);
-        let tcp = TcpStream::connect(&addr).await.map_err(|e| {
-            AetherError::new(
-                ErrorCode::InternalError,
-                format!("failed to connect to {addr}: {e}"),
-                true,
-            )
-        })?;
-
-        let (status, headers, body_bytes) = if parsed.scheme == "https" {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            #[allow(deprecated)]
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .map_err(|e| {
-                    AetherError::new(
-                        ErrorCode::InternalError,
-                        format!("TLS config error: {e}"),
-                        false,
-                    )
-                })?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let connector = TlsConnector::from(Arc::new(config));
-            let server_name = ServerName::try_from(parsed.host.clone()).map_err(|_| {
-                AetherError::new(
-                    ErrorCode::InvalidArgument,
-                    format!("invalid TLS server name: {}", parsed.host),
-                    false,
-                )
-            })?;
-            let mut tls = connector.connect(server_name, tcp).await.map_err(|e| {
-                AetherError::new(
-                    ErrorCode::InternalError,
-                    format!("TLS handshake failed: {e}"),
-                    true,
-                )
-            })?;
-            send_http_request(&mut tls, &parsed, &ua, max_body).await?
-        } else {
-            let mut tcp = tcp;
-            send_http_request(&mut tcp, &parsed, &ua, max_body).await?
-        };
+        let (status, headers, body_bytes) = connect_and_request(&parsed, &ua, max_body).await?;
 
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if let Some((_, loc)) = headers.iter().find(|(k, _)| k == "location") {
