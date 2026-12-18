@@ -8,7 +8,10 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use aether_ipc::{IpcConnectionSummary, IpcHostSource, IpcRouteKind};
 use aether_rules::{Action, MatchDecision, MatchHit, Network};
 use aether_runtime::{BuiltInTarget, GroupMember};
 use async_trait::async_trait;
@@ -26,6 +29,7 @@ use crate::rewrite::RewriteRule;
 use crate::route::{
     ConnMeta, HitRouter, ResolveThenRouteOutbound, RoutedOutbound, default_rule_resolver,
 };
+use crate::trace::DecisionLog;
 
 /// Persisted local inbound configuration read from `shared/state/inbound.conf`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,28 +215,44 @@ async fn handle_socks5(
         }
     };
 
-    let Some(outbound) = pick_outbound(&generations, &selections, &target, None) else {
+    let route = pick_inbound_route(&generations, &selections, &target, None);
+    let (conn_id, mut summary) = begin_inbound_decision(&target, &route);
+    let Some(outbound) = route.outbound else {
+        summary.is_active = false;
+        summary.error_reason = Some("rejected by rule".to_string());
+        DecisionLog::global().update(&summary);
         let _ = client
             .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await;
         return Ok(());
     };
-    let outbound = mitm_wrap(&generations, outbound, &target);
+    let outbound = mitm_wrap(&generations, outbound, &target, Some(conn_id));
 
+    let dial_start = Instant::now();
     let mut upstream = match outbound.dial_tcp(&target, None).await {
         Ok(s) => s,
-        Err(_) => {
+        Err(err) => {
+            summary.is_active = false;
+            summary.error_reason = Some(err.to_string());
+            DecisionLog::global().update(&summary);
             let _ = client
                 .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await;
             return Ok(());
         }
     };
+    summary.handshake_ms = u32::try_from(dial_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+    DecisionLog::global().update(&summary);
 
     client
         .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
         .await?;
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
+        summary.upload_bytes = up;
+        summary.download_bytes = down;
+    }
+    summary.is_active = false;
+    DecisionLog::global().update(&summary);
     Ok(())
 }
 
@@ -269,18 +289,29 @@ async fn handle_http(
             let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
             return Ok(());
         };
-        let Some(outbound) = pick_outbound(&generations, &selections, &target, None) else {
+        let route = pick_inbound_route(&generations, &selections, &target, None);
+        let (conn_id, mut summary) = begin_inbound_decision(&target, &route);
+        let Some(outbound) = route.outbound else {
+            summary.is_active = false;
+            summary.error_reason = Some("rejected by rule".to_string());
+            DecisionLog::global().update(&summary);
             let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
             return Ok(());
         };
-        let outbound = mitm_wrap(&generations, outbound, &target);
+        let outbound = mitm_wrap(&generations, outbound, &target, Some(conn_id));
+        let dial_start = Instant::now();
         let mut upstream = match outbound.dial_tcp(&target, None).await {
             Ok(s) => s,
-            Err(_) => {
+            Err(err) => {
+                summary.is_active = false;
+                summary.error_reason = Some(err.to_string());
+                DecisionLog::global().update(&summary);
                 let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
                 return Ok(());
             }
         };
+        summary.handshake_ms = u32::try_from(dial_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        DecisionLog::global().update(&summary);
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
@@ -288,7 +319,12 @@ async fn handle_http(
         if !extra.is_empty() {
             upstream.write_all(extra).await?;
         }
-        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
+            summary.upload_bytes = up.saturating_add(extra.len() as u64);
+            summary.download_bytes = down;
+        }
+        summary.is_active = false;
+        DecisionLog::global().update(&summary);
         return Ok(());
     }
 
@@ -302,15 +338,18 @@ async fn handle_http(
     {
         lists.push(rules);
     }
+    let conn_id = DecisionLog::global().next_conn_id();
     let cfg = EngineConfig {
         rules: RuleChain(lists),
         mode: Mode::Proxy,
         skip_verify: false,
-        conn_id: None,
+        conn_id: Some(conn_id),
     };
     let dialer: Arc<dyn HttpDialer> = Arc::new(ProxyDialer {
         generations,
         selections,
+        conn_id,
+        recorded: AtomicBool::new(false),
     });
     serve(client, raw, cfg, dialer, None).await;
     Ok(())
@@ -321,6 +360,8 @@ async fn handle_http(
 struct ProxyDialer {
     generations: Arc<GenerationStore>,
     selections: Arc<SelectionStore>,
+    conn_id: u64,
+    recorded: AtomicBool,
 }
 
 #[async_trait]
@@ -330,14 +371,44 @@ impl HttpDialer for ProxyDialer {
         target: &TargetAddr,
         user_agent: Option<&str>,
     ) -> Result<BoxedStream, EngineError> {
-        let outbound = pick_outbound(&self.generations, &self.selections, target, user_agent)
-            .ok_or_else(|| {
-                EngineError::Io(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "rejected by rule",
-                ))
-            })?;
-        outbound.dial_tcp(target, None).await
+        let route = pick_inbound_route(&self.generations, &self.selections, target, user_agent);
+        let first = !self.recorded.swap(true, Ordering::Relaxed);
+        let mut summary = if first {
+            Some(begin_inbound_decision_with_id(self.conn_id, target, &route))
+        } else {
+            None
+        };
+        let Some(outbound) = route.outbound else {
+            if let Some(ref mut s) = summary {
+                s.is_active = false;
+                s.error_reason = Some("rejected by rule".to_string());
+                DecisionLog::global().update(s);
+            }
+            return Err(EngineError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "rejected by rule",
+            )));
+        };
+        let dial_start = Instant::now();
+        match outbound.dial_tcp(target, None).await {
+            Ok(stream) => {
+                if let Some(ref mut s) = summary {
+                    s.handshake_ms =
+                        u32::try_from(dial_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+                    s.is_active = false;
+                    DecisionLog::global().update(s);
+                }
+                Ok(stream)
+            }
+            Err(err) => {
+                if let Some(ref mut s) = summary {
+                    s.is_active = false;
+                    s.error_reason = Some(err.to_string());
+                    DecisionLog::global().update(s);
+                }
+                Err(err)
+            }
+        }
     }
 }
 
@@ -364,18 +435,83 @@ fn parse_host_port(raw: &str, default_port: u16) -> Option<TargetAddr> {
     Some(TargetAddr::Domain(s.to_string(), default_port))
 }
 
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+struct InboundRoute {
+    generation_id: u64,
+    route_kind: IpcRouteKind,
+    rule_priority: u32,
+    chain: Vec<String>,
+    outbound: Option<Arc<dyn Outbound>>,
+}
+
+fn begin_inbound_decision(
+    target: &TargetAddr,
+    route: &InboundRoute,
+) -> (u64, IpcConnectionSummary) {
+    let conn_id = DecisionLog::global().next_conn_id();
+    let summary = begin_inbound_decision_with_id(conn_id, target, route);
+    (conn_id, summary)
+}
+
+fn begin_inbound_decision_with_id(
+    conn_id: u64,
+    target: &TargetAddr,
+    route: &InboundRoute,
+) -> IpcConnectionSummary {
+    let (host, dst_ip, dst_port, host_source) = match target {
+        TargetAddr::Domain(d, p) => (d.clone(), None, *p, IpcHostSource::ProxyRequest),
+        TargetAddr::Ip(sa) => (
+            sa.ip().to_string(),
+            Some(sa.ip().to_string()),
+            sa.port(),
+            IpcHostSource::IpLiteral,
+        ),
+    };
+    let summary = IpcConnectionSummary {
+        conn_id,
+        started_at_ms: now_epoch_ms(),
+        host,
+        dst_ip,
+        dst_port,
+        is_udp: false,
+        dns_ms: 0,
+        handshake_ms: 0,
+        rule_priority: (route.rule_priority != aether_rules::format::NO_PRIORITY)
+            .then_some(route.rule_priority),
+        outbound_chain: route.chain.clone(),
+        upload_bytes: 0,
+        download_bytes: 0,
+        is_active: true,
+        error_reason: None,
+    };
+    DecisionLog::global().begin(
+        route.generation_id,
+        summary.clone(),
+        host_source,
+        route.route_kind,
+    );
+    summary
+}
+
 /// Lets HTTPS decryption take the tunnelled bytes when the target is listed
-/// (ADR-0022); otherwise returns the routed outbound unchanged.
+/// (ADR-0022), writing its verdict into `conn_id`'s decision record (F4);
+/// otherwise returns the routed outbound unchanged.
 fn mitm_wrap(
     generations: &GenerationStore,
     outbound: Arc<dyn Outbound>,
     target: &TargetAddr,
+    conn_id: Option<u64>,
 ) -> Arc<dyn Outbound> {
     let host = match target {
         TargetAddr::Domain(d, _) => Some(d.as_str()),
         TargetAddr::Ip(_) => None,
     };
-    MitmRuntime::global().wrap_current(generations, outbound, host, target.port())
+    MitmRuntime::global().wrap_current_traced(generations, outbound, host, target.port(), conn_id)
 }
 
 /// Every local-inbound connection is TCP; `user_agent` is only known for a
@@ -386,8 +522,54 @@ pub(crate) fn pick_outbound(
     target: &TargetAddr,
     user_agent: Option<&str>,
 ) -> Option<Arc<dyn Outbound>> {
+    pick_inbound_route(generations, selections, target, user_agent).outbound
+}
+
+fn route_from_hit(
+    loaded: &LoadedGeneration,
+    selections: &SelectionStore,
+    hit: MatchHit,
+) -> InboundRoute {
+    let outbound = outbound_for_hit(loaded, selections, hit);
+    let chain = match (&hit.action, &outbound) {
+        (Action::Reject | Action::RejectDrop, _) => vec!["REJECT".to_string()],
+        (Action::Direct, _) => vec!["DIRECT".to_string()],
+        (Action::ProxyGroup(idx), Some(ob)) => {
+            let mut c = Vec::new();
+            if let Some(g) = loaded.profile.groups.get(*idx as usize) {
+                c.push(g.name.clone());
+            }
+            let ob_id = ob.id().to_string();
+            if c.last().map(String::as_str) != Some(ob_id.as_str()) {
+                c.push(ob_id);
+            }
+            c
+        }
+        (_, None) => vec!["REJECT".to_string()],
+    };
+    InboundRoute {
+        generation_id: loaded.generation,
+        route_kind: IpcRouteKind::Rules,
+        rule_priority: hit.priority,
+        chain,
+        outbound,
+    }
+}
+
+fn pick_inbound_route(
+    generations: &GenerationStore,
+    selections: &Arc<SelectionStore>,
+    target: &TargetAddr,
+    user_agent: Option<&str>,
+) -> InboundRoute {
     let Some(loaded) = generations.current() else {
-        return Some(Arc::new(DirectOutbound));
+        return InboundRoute {
+            generation_id: 0,
+            route_kind: IpcRouteKind::NoProfile,
+            rule_priority: aether_rules::format::NO_PRIORITY,
+            chain: vec!["DIRECT".to_string()],
+            outbound: Some(Arc::new(DirectOutbound)),
+        };
     };
     let (host, ip, port) = match target {
         TargetAddr::Domain(h, p) => (Some(h.as_str()), None, *p),
@@ -398,8 +580,14 @@ pub(crate) fn pick_outbound(
         && let Some(mode) = ov.mode
     {
         return match mode {
-            crate::netpolicy::ModeOverride::Direct => Some(Arc::new(DirectOutbound)),
-            crate::netpolicy::ModeOverride::Global(idx) => outbound_for_hit(
+            crate::netpolicy::ModeOverride::Direct => InboundRoute {
+                generation_id: loaded.generation,
+                route_kind: IpcRouteKind::Rules,
+                rule_priority: aether_rules::format::NO_PRIORITY,
+                chain: vec!["DIRECT".to_string()],
+                outbound: Some(Arc::new(DirectOutbound)),
+            },
+            crate::netpolicy::ModeOverride::Global(idx) => route_from_hit(
                 &loaded,
                 selections,
                 MatchHit {
@@ -413,10 +601,10 @@ pub(crate) fn pick_outbound(
     let mut meta = ConnMeta::new(port, Network::Tcp);
     meta.user_agent = user_agent.map(str::to_string);
     match loaded.matcher.decide_input(&meta.input(host, ip)) {
-        MatchDecision::Decided(hit) => outbound_for_hit(&loaded, selections, hit),
+        MatchDecision::Decided(hit) => route_from_hit(&loaded, selections, hit),
         MatchDecision::NeedResolve(best) => {
             let Some(h) = host else {
-                return outbound_for_hit(&loaded, selections, best);
+                return route_from_hit(&loaded, selections, best);
             };
             // A resolving IP rule could still win (ARULE_FORMAT §4.2): resolve at dial time.
             let router_loaded = Arc::clone(&loaded);
@@ -430,16 +618,23 @@ pub(crate) fn pick_outbound(
                     }
                 })
             });
-            Some(Arc::new(
-                ResolveThenRouteOutbound::new(
-                    Arc::clone(&loaded),
-                    h.to_string(),
-                    best,
-                    router,
-                    default_rule_resolver(),
-                )
-                .with_meta(meta),
-            ))
+            let fallback_route = route_from_hit(&loaded, selections, best);
+            InboundRoute {
+                generation_id: loaded.generation,
+                route_kind: IpcRouteKind::Rules,
+                rule_priority: best.priority,
+                chain: fallback_route.chain,
+                outbound: Some(Arc::new(
+                    ResolveThenRouteOutbound::new(
+                        Arc::clone(&loaded),
+                        h.to_string(),
+                        best,
+                        router,
+                        default_rule_resolver(),
+                    )
+                    .with_meta(meta),
+                )),
+            }
         }
     }
 }
