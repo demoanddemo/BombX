@@ -150,6 +150,21 @@
 
 ---
 
+## Milestone 4.16：Fuse 设备互联（工作名，类似 Surge Ponte；未开工）
+
+**来源**：维护者 2026-12-18 "可以把这个也加进来"。排在 M4.15 之后；M4.15 完成（门禁 + `[H]` 签字）前不开工。开工前先写 `docs/plans/M4.16.md` 和 ADR，停下等审批；名字、iOS 能否当被访问端等见 OPEN_QUESTIONS Q47–Q52。
+
+- [ ] 同一 Apple ID 下的 BombX 设备互相发现并组网，设备信息与公钥经 iCloud 同步（Q49）
+- [ ] 访问另一台设备上的服务：`设备名.fuse:端口`（后缀待定，Q47）
+- [ ] 把一台 Mac 当跳板进它所在的内网：规则写 `IP-CIDR,192.168.30.0/24,FUSE:MyMacMini`（导入 Surge 配置时 `DEVICE:` 按同义处理，Q47）
+- [ ] 通道按优先级自动选：同一局域网直连 → NAT 打洞直连（含 IPv6）→ 经支持 UDP 的代理节点中转（耗代理流量，Q50）；状态页显示当前走哪条
+- [ ] 端到端加密，复用已有的 WireGuard（boringtun）与 Tailscale 直连代码（ADR-0011 / 0021 的 STUN、Disco、按往返时间选路）（Q51）
+- [ ] 被访问端：macOS（Q48 定 iOS 是否也做）；访问端：iOS、macOS
+- 门禁（草案，写计划时细化）：[A] 两个进程内节点在模拟 NAT 下握手、打洞失败退到中转、密钥轮换、`FUSE:` 策略编译与匹配；[A-mac] iOS / macOS 构建；[H] iPhone 在 5G 下打开家里 Mac 上的网页、经 Mac 访问家里 NAS、Mac 换网后自动重连、抓包确认中转节点看不到明文
+- 可能新增预算键（隧道内存），由维护者写进 `budgets.toml`
+
+---
+
 ## Milestone 5：Flutter 跨端（Android / Windows / Linux）
 
 - [ ] `flutter_app/` 经 `aether-frb` 接入 `ControlPlaneFacade`，零业务逻辑重写
