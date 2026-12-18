@@ -77,6 +77,8 @@ final class AetherViewModel: ObservableObject {
     @Published var recentConnections: [ConnectionSummary] = []
     @Published var connectionTrace: ConnectionTrace?
     @Published var connectionTraceError: String?
+    /// Why the tunnel's connection list could not be read (nil = read fine).
+    @Published var connectionsError: String?
     @Published var latestTick: TrafficTick? = nil
     /// Highest extension footprint seen since the app opened (bytes).
     @Published var peakTunnelMemoryBytes: UInt64 = 0
@@ -123,6 +125,12 @@ final class AetherViewModel: ObservableObject {
 
     private var facade: ControlPlaneFacade?
     private var telemetryToken: UInt64?
+    /// Bumped on every subscription, so a drop reported by an old sink is ignored.
+    private var telemetryEpoch: UInt64 = 0
+    /// Wait before the next re-subscribe after the telemetry stream dropped.
+    private var telemetryRetryDelay: UInt64 = 2
+    private var telemetryRetryScheduled = false
+    private var sceneIsActive = true
     private var tunnelManager: NETunnelProviderManager?
     private var vpnStatusObserver: NSObjectProtocol?
 
@@ -135,6 +143,9 @@ final class AetherViewModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.syncTunnelStatus()
+                if self?.tunnelManager?.connection.status == .connected {
+                    self?.subscribeTelemetryIfNeeded()
+                }
             }
         }
         Task { await loadTunnelManager() }
@@ -167,10 +178,12 @@ final class AetherViewModel: ObservableObject {
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            sceneIsActive = true
             subscribeTelemetryIfNeeded()
             refreshViews()
             refreshDueSubscriptions()
         case .background:
+            sceneIsActive = false
             unsubscribeTelemetryIfNeeded()
         default:
             break
@@ -863,9 +876,18 @@ final class AetherViewModel: ObservableObject {
     /// was closed show up too.
     func refreshConnectionsFromDecisionLog() {
         guard let facade else { return }
+        subscribeTelemetryIfNeeded()
         Task.detached {
-            guard let list = try? facade.listRecentConnections(limit: 200) else { return }
-            await MainActor.run { self.receiveConnections(list) }
+            let result = Result { try facade.listRecentConnections(limit: 200) }
+            await MainActor.run {
+                switch result {
+                case .success(let list):
+                    self.connectionsError = nil
+                    self.receiveConnections(list)
+                case .failure(let error):
+                    self.connectionsError = describeError(error)
+                }
+            }
         }
     }
 
@@ -2156,9 +2178,35 @@ final class AetherViewModel: ObservableObject {
 
     private func subscribeTelemetryIfNeeded() {
         guard telemetryToken == nil, let facade else { return }
-        let sink = SwiftTelemetrySink(viewModel: self)
+        telemetryEpoch &+= 1
+        let sink = SwiftTelemetrySink(viewModel: self, epoch: telemetryEpoch)
         if let token = try? facade.subscribeTelemetry(sink: sink) {
             self.telemetryToken = token
+        }
+    }
+
+    /// The telemetry stream closed (often because the app subscribed before
+    /// the tunnel's IPC was listening). That says nothing about the VPN, so the
+    /// status comes from Network Extension; while the tunnel is up and the app
+    /// is in front, subscribe again with a growing wait (2 s up to 30 s).
+    fileprivate func telemetryDropped(epoch: UInt64) {
+        guard epoch == telemetryEpoch else { return }
+        if let token = telemetryToken, let facade {
+            let _ = try? facade.unsubscribeTelemetry(token: token)
+        }
+        telemetryToken = nil
+        syncTunnelStatus()
+        guard !telemetryRetryScheduled else { return }
+        telemetryRetryScheduled = true
+        let delay = telemetryRetryDelay
+        telemetryRetryDelay = min(telemetryRetryDelay * 2, 30)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard let self else { return }
+            self.telemetryRetryScheduled = false
+            guard self.sceneIsActive,
+                  self.tunnelManager?.connection.status == .connected else { return }
+            self.subscribeTelemetryIfNeeded()
         }
     }
 
@@ -2169,6 +2217,7 @@ final class AetherViewModel: ObservableObject {
     }
 
     fileprivate func receiveTick(_ tick: TrafficTick) {
+        self.telemetryRetryDelay = 2
         self.latestTick = tick
         if tick.memoryFootprintBytes > self.peakTunnelMemoryBytes {
             self.peakTunnelMemoryBytes = tick.memoryFootprintBytes
@@ -2200,9 +2249,11 @@ final class AetherViewModel: ObservableObject {
 
 private final class SwiftTelemetrySink: TelemetrySink, @unchecked Sendable {
     private weak var viewModel: AetherViewModel?
+    private let epoch: UInt64
 
-    init(viewModel: AetherViewModel) {
+    init(viewModel: AetherViewModel, epoch: UInt64) {
         self.viewModel = viewModel
+        self.epoch = epoch
     }
 
     func onTrafficTick(tick: TrafficTick) {
@@ -2224,9 +2275,9 @@ private final class SwiftTelemetrySink: TelemetrySink, @unchecked Sendable {
     }
 
     func onDisconnected(reason: String) {
+        let epoch = self.epoch
         Task { @MainActor [weak self] in
-            self?.viewModel?.statusText = "Disconnected (\(reason))"
-            self?.viewModel?.isConnected = false
+            self?.viewModel?.telemetryDropped(epoch: epoch)
         }
     }
 }

@@ -4592,6 +4592,11 @@ mod control_plane_impl {
                         aether_ipc::client::IpcClientError::Timeout => {
                             AetherError::new(ErrorCode::IpcTimeout, e.to_string(), true)
                         }
+                        // The tunnel answered with an error, so it is running:
+                        // do not report it as disconnected (M4.15 phone check).
+                        aether_ipc::client::IpcClientError::Remote { .. } => {
+                            AetherError::new(ErrorCode::InternalError, e.to_string(), true)
+                        }
                         _ => AetherError::new(ErrorCode::IpcDisconnected, e.to_string(), true),
                     })
             })

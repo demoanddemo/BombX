@@ -11,7 +11,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::{
     ClientFrame, IpcCodecError, IpcErrorCode, IpcEvent, IpcRequest, IpcResponse, PROTOCOL_VERSION,
-    SNAPSHOT_LIMIT_MAX, ServerFrame, TELEMETRY_QUEUE_FRAMES, read_frame, write_frame,
+    SNAPSHOT_LIMIT_MAX, ServerFrame, TELEMETRY_QUEUE_FRAMES, encode_frame, read_frame,
 };
 
 /// Boxed future returned by [`IpcHandler::handle`].
@@ -153,6 +153,42 @@ impl TelemetryHub {
     }
 }
 
+/// Writes one server frame. A frame too large to encode does not close the
+/// connection: a `Response` becomes an `Error` frame for the same request id
+/// (`Internal`, "response too large"), an `Event` is dropped like any other
+/// droppable telemetry (`docs/IPC_PROTOCOL.md` §2, §4.3).
+async fn write_server_frame<W>(writer: &mut W, frame: &ServerFrame) -> Result<(), IpcCodecError>
+where
+    W: AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let bytes = match encode_frame(frame) {
+        Ok(bytes) => bytes,
+        Err(IpcCodecError::InvalidLength { .. } | IpcCodecError::EncodeFailed(_)) => match frame {
+            ServerFrame::Response { id, .. } => encode_frame(&ServerFrame::Error {
+                id: Some(*id),
+                code: IpcErrorCode::Internal,
+                message: "response too large for one IPC frame".to_string(),
+            })?,
+            ServerFrame::Event { .. } => return Ok(()),
+            ServerFrame::Error { .. } => {
+                return Err(IpcCodecError::EncodeFailed(
+                    "error frame too large".to_string(),
+                ));
+            }
+        },
+        Err(e) => return Err(e),
+    };
+    writer
+        .write_all(&bytes)
+        .await
+        .map_err(|e| IpcCodecError::Io(e.to_string()))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| IpcCodecError::Io(e.to_string()))
+}
+
 /// Serves a single IPC byte stream according to `docs/IPC_PROTOCOL.md` §2–§4.
 pub async fn serve_stream<S, H>(stream: S, handler: Arc<H>, hub: Arc<TelemetryHub>)
 where
@@ -174,7 +210,7 @@ where
                     maybe_frame = resp_rx.recv() => {
                         match maybe_frame {
                             Some(frame) => {
-                                if write_frame(&mut writer, &frame).await.is_err() {
+                                if write_server_frame(&mut writer, &frame).await.is_err() {
                                     break;
                                 }
                             }
@@ -189,7 +225,7 @@ where
                     }
                     ev = q.recv() => {
                         let frame = ServerFrame::Event { event: ev };
-                        if write_frame(&mut writer, &frame).await.is_err() {
+                        if write_server_frame(&mut writer, &frame).await.is_err() {
                             break;
                         }
                     }
@@ -200,7 +236,7 @@ where
                     maybe_frame = resp_rx.recv() => {
                         match maybe_frame {
                             Some(frame) => {
-                                if write_frame(&mut writer, &frame).await.is_err() {
+                                if write_server_frame(&mut writer, &frame).await.is_err() {
                                     break;
                                 }
                             }

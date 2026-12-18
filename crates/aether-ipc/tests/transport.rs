@@ -319,3 +319,92 @@ async fn platform_endpoint_roundtrip() {
     let _ = shutdown_tx.send(());
     server_handle.await.unwrap().expect("server clean shutdown");
 }
+
+/// Answers `GetRecentConnections` with more than one frame can hold and every
+/// other request like the echo handler.
+struct OversizeHandler;
+
+impl IpcHandler for OversizeHandler {
+    fn handle(&self, req: IpcRequest) -> HandlerFuture<'_> {
+        Box::pin(async move {
+            match req {
+                IpcRequest::GetRecentConnections { .. } => {
+                    let trace = aether_ipc::IpcConnectionTrace {
+                        generation: 1,
+                        summary: aether_ipc::IpcConnectionSummary {
+                            conn_id: 1,
+                            started_at_ms: 0,
+                            host: "x".repeat(MAX_FRAME_LEN as usize),
+                            dst_ip: None,
+                            dst_port: 443,
+                            is_udp: false,
+                            dns_ms: 0,
+                            handshake_ms: 0,
+                            rule_priority: None,
+                            outbound_chain: Vec::new(),
+                            upload_bytes: 0,
+                            download_bytes: 0,
+                            is_active: false,
+                            error_reason: None,
+                        },
+                        host_source: aether_ipc::IpcHostSource::IpLiteral,
+                        route_kind: aether_ipc::IpcRouteKind::Rules,
+                        resolve: None,
+                        fallback_used: false,
+                        smart: None,
+                        mitm: None,
+                    };
+                    Ok(IpcResponse::RecentConnections {
+                        traces: vec![trace],
+                    })
+                }
+                other => EchoHandler.handle(other).await,
+            }
+        })
+    }
+}
+
+/// A response too large for one frame comes back as an error for that
+/// request, and the connection stays usable (M4.15 phone check: an oversized
+/// connection list used to close the connection, which read as "tunnel not
+/// running").
+#[cfg(unix)]
+#[tokio::test]
+async fn oversized_response_becomes_error_and_keeps_connection() {
+    let endpoint = std::env::temp_dir()
+        .join(format!("aether-ipc-oversize-{}.sock", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let hub = Arc::new(TelemetryHub::new());
+    let ep_clone = endpoint.clone();
+    let server_handle = tokio::spawn(async move {
+        run_server(ep_clone, Arc::new(OversizeHandler), hub, shutdown_rx).await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = IpcClient::connect(&endpoint).await.expect("connect");
+    let err = client
+        .request(
+            IpcRequest::GetRecentConnections { limit: 200 },
+            Duration::from_secs(2),
+        )
+        .await
+        .expect_err("too large to send");
+    match err {
+        IpcClientError::Remote { code, message } => {
+            assert_eq!(code, IpcErrorCode::Internal);
+            assert!(message.contains("too large"), "{message}");
+        }
+        other => panic!("expected a remote error, got {other:?}"),
+    }
+    let pong = client
+        .request(IpcRequest::Ping { seq: 7 }, Duration::from_secs(2))
+        .await
+        .expect("connection still open");
+    assert_eq!(pong, IpcResponse::Pong { seq: 7 });
+
+    drop(client);
+    let _ = shutdown_tx.send(());
+    server_handle.await.unwrap().expect("server clean shutdown");
+}

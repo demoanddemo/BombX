@@ -37,6 +37,7 @@ struct InspectorView: View {
                 if showHttp {
                     httpRecordRows
                 } else {
+                    connectionStateRow
                     ForEach(filteredConnections, id: \.connId) { conn in
                         Button {
                             selectedConnection = conn
@@ -86,6 +87,20 @@ struct InspectorView: View {
 }
 
 private extension InspectorView {
+    /// Says why the list is empty instead of showing nothing.
+    @ViewBuilder
+    var connectionStateRow: some View {
+        if let error = vm.connectionsError {
+            Text("读不到隧道的连接记录：\(error)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else if vm.recentConnections.isEmpty {
+            Text("还没有连接记录。隧道连上后，经过它的连接会出现在这里，下拉可以刷新。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder
     var httpRecordRows: some View {
         if !vm.httpRecordsAvailable {

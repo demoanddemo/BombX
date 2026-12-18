@@ -224,3 +224,91 @@ async fn failed_resolve_is_reported_as_error() {
     assert!(trace.resolved_ip.is_none());
     assert!(trace.error.is_some());
 }
+
+/// A decision-log entry as large as real ones get: long host, emoji node
+/// names, a smart group with 8 candidates and failed attempts, an error.
+fn big_trace_log(log: &DecisionLog, count: u64) {
+    use aether_ipc::{
+        IpcFailPhase, IpcSmartCandidate, IpcSmartReason, IpcSmartRetry, IpcSmartTrace,
+    };
+    let node =
+        |i: u64| format!("🇭🇰 香港 IPLC 专线 {i:02} | 倍率 1.5x | Netflix / Disney+ / HBO 解锁");
+    for id in 1..=count {
+        let mut s = summary(id);
+        s.host = format!("very-long-subdomain-{id}.static.content-delivery.example-cdn.com");
+        s.outbound_chain = vec!["智能选择".to_string(), node(id % 8)];
+        s.error_reason = Some("TLS handshake with the node failed: unexpected end of file while reading the server certificate chain".to_string());
+        log.begin(9, s, IpcHostSource::FakeIpReverse, IpcRouteKind::Rules);
+        log.set_smart(
+            id,
+            IpcSmartTrace {
+                group_id: "智能选择".to_string(),
+                site_key: "example-cdn.com".to_string(),
+                reason: IpcSmartReason::Failover,
+                candidates: (0..8)
+                    .map(|i| IpcSmartCandidate {
+                        node_id: node(i),
+                        cost: 1234,
+                        latency_ms: 87,
+                        success_permille: 990,
+                        samples: 4321,
+                        health: "healthy".to_string(),
+                    })
+                    .collect(),
+                chosen_node: Some(node(3)),
+                retries: (0..3)
+                    .map(|i| IpcSmartRetry {
+                        node_id: node(i),
+                        phase: IpcFailPhase::Handshake,
+                    })
+                    .collect(),
+            },
+        );
+    }
+}
+
+#[test]
+fn recent_answer_always_fits_one_ipc_frame() {
+    let log = DecisionLog::with_capacity(limits::DECISION_LOG_CAPACITY);
+    big_trace_log(&log, 256);
+    let recent = log.recent(200);
+    let frame = aether_ipc::ServerFrame::Response {
+        id: 1,
+        body: aether_ipc::IpcResponse::RecentConnections {
+            traces: recent.clone(),
+        },
+    };
+    let bytes = aether_ipc::encode_frame(&frame).expect("answer must fit one frame");
+    assert!(bytes.len() <= aether_ipc::MAX_FRAME_LEN as usize);
+    assert!(!recent.is_empty());
+    assert!(recent.len() < 200, "this many large entries are trimmed");
+    let ids: Vec<u64> = recent.iter().map(|t| t.summary.conn_id).collect();
+    assert_eq!(*ids.last().unwrap(), 256, "newest entry always included");
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "oldest first");
+
+    // About 1.3 KB per entry, like a smart group with long node names: the
+    // same 200 entries untrimmed do not fit one frame, which is what left the
+    // Inspector list empty.
+    let all = DecisionLog::with_capacity(256);
+    big_trace_log(&all, 200);
+    let untrimmed: Vec<_> = (1..=200).filter_map(|id| all.get(id)).collect();
+    let too_big = aether_ipc::encode_frame(&aether_ipc::ServerFrame::Response {
+        id: 1,
+        body: aether_ipc::IpcResponse::RecentConnections { traces: untrimmed },
+    });
+    assert!(too_big.is_err(), "fixture is larger than one frame");
+}
+
+#[test]
+fn recent_keeps_every_small_entry() {
+    let log = DecisionLog::with_capacity(limits::DECISION_LOG_CAPACITY);
+    for id in 1..=256 {
+        log.begin(
+            1,
+            summary(id),
+            IpcHostSource::FakeIpReverse,
+            IpcRouteKind::Rules,
+        );
+    }
+    assert_eq!(log.recent(200).len(), 200);
+}

@@ -28,6 +28,7 @@
 
 - `PROTOCOL_VERSION = 1`；帧头长度 `FRAME_HEADER_LEN = 5`。
 - `length` **必须**满足 `1 ≤ length ≤ MAX_FRAME_LEN`（256 KiB）。不满足时**直接关闭连接**，不回错误帧，也不读取 payload（防止 OOM）。
+- 服务端**自己要发**的帧超过 `MAX_FRAME_LEN` 时不关闭连接：`Response` 换成同一 id 的 `ServerFrame::Error { code: Internal, message: "response too large for one IPC frame" }`，`Event` 直接丢弃（与遥测丢帧相同）。连接继续可用（M4.15 真机检查后补充）。
 - **版本检查**：接收方**必须**先检查 version 字节，确认一致后才能解码 payload。
   - 服务端收到不同版本的帧时：用**自己的**版本号回一个 `ServerFrame::Error { id: None, code: VersionMismatch, .. }`，然后关闭连接。
   - 客户端看到回帧的 version 字节与自己不同时：不解码 payload，直接向上层报告 `ErrorCode::IpcProtocolMismatch`。
@@ -53,7 +54,7 @@ pub enum IpcRequest {
     UnsubscribeTelemetry,
     GetHealthSnapshot,
     GetConnectionTrace { conn_id: u64 },        // v1.2 追加（ADR-0015）
-    GetRecentConnections { limit: u16 },        // v1.2 追加；≤ SNAPSHOT_LIMIT_MAX，旧→新
+    GetRecentConnections { limit: u16 },        // v1.2 追加；≤ SNAPSHOT_LIMIT_MAX，旧→新；编码后超过 192 KiB 时从最旧的开始省略，保证一帧装得下
     GetSmartStatus { group_id: Option<String> },           // v1.4（ADR-0017）；None = 所有智能组
     GetNodeStats { node_id: String, site: Option<String> }, // v1.4；site None = 节点整体
     ProbeNode { node_id: String, test_url: Option<String> },// v1.4；手动测速，不受调度器限制

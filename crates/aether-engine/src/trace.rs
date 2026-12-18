@@ -123,14 +123,29 @@ impl DecisionLog {
     }
 
     /// Up to `min(limit, SNAPSHOT_LIMIT_MAX)` most recent entries, oldest first.
+    ///
+    /// The entries also fit in [`limits::DECISION_LOG_RESPONSE_BYTES_MAX`]
+    /// encoded bytes: when long host / node names would make the answer too
+    /// large for one IPC frame, the oldest entries are left out, so the list
+    /// never fails as a whole (M4.15 phone check: empty Inspector list).
     #[must_use]
     pub fn recent(&self, limit: u16) -> Vec<IpcConnectionTrace> {
         let max_items = usize::from(limit.min(SNAPSHOT_LIMIT_MAX));
         let Ok(guard) = self.inner.lock() else {
             return Vec::new();
         };
-        let skip = guard.len().saturating_sub(max_items);
-        guard.iter().skip(skip).cloned().collect()
+        let mut picked: Vec<IpcConnectionTrace> = Vec::with_capacity(max_items.min(guard.len()));
+        let mut bytes = 0usize;
+        for trace in guard.iter().rev().take(max_items) {
+            let size = encoded_size(trace);
+            if bytes.saturating_add(size) > limits::DECISION_LOG_RESPONSE_BYTES_MAX {
+                break;
+            }
+            bytes = bytes.saturating_add(size);
+            picked.push(trace.clone());
+        }
+        picked.reverse();
+        picked
     }
 
     #[must_use]
@@ -142,6 +157,16 @@ impl DecisionLog {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Postcard size of one entry; an entry that cannot be encoded counts as
+/// too large to send.
+fn encoded_size(trace: &IpcConnectionTrace) -> usize {
+    postcard::serialize_with_flavor::<_, postcard::ser_flavors::Size, usize>(
+        trace,
+        postcard::ser_flavors::Size::default(),
+    )
+    .unwrap_or(usize::MAX)
 }
 
 /// Latest physical memory footprint of the host process (the iOS tunnel

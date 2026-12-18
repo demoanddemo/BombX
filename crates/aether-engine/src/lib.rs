@@ -58,6 +58,11 @@ pub mod limits {
     /// Routing decisions kept for the rule debugger's decision chain (ADR-0015);
     /// about 400 B each.
     pub const DECISION_LOG_CAPACITY: usize = 256;
+    /// Encoded size budget for one `RecentConnections` answer: well under
+    /// `aether_ipc::MAX_FRAME_LEN` (256 KiB), so a full log of long host and
+    /// node names never makes the frame too large to send. Oldest entries are
+    /// left out first.
+    pub const DECISION_LOG_RESPONSE_BYTES_MAX: usize = 192 * 1024;
     // Persistent log (ADR-0020, Q27 / Q28).
     /// Log lines buffered in memory before a write.
     pub const LOG_BUFFER_BYTES: usize = 64 * 1024;
