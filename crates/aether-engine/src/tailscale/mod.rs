@@ -64,7 +64,7 @@ impl Outbound for TailscaleOutbound {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TailscaleConfig {
     pub enabled: bool,
     pub auth_key: String,
@@ -74,6 +74,31 @@ pub struct TailscaleConfig {
     pub use_subnets: bool,
     pub device_id: String,
 }
+
+impl std::fmt::Debug for TailscaleConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TailscaleConfig")
+            .field("enabled", &self.enabled)
+            .field(
+                "auth_key",
+                &if self.auth_key.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("control_url", &self.control_url)
+            .field("exit_node", &self.exit_node)
+            .field("always_derp", &self.always_derp)
+            .field("use_subnets", &self.use_subnets)
+            .field("device_id", &self.device_id)
+            .finish()
+    }
+}
+
+/// Where the tunnel gets the auth key when `tailscale.conf` has none: the
+/// Keychain on Apple (owner's phone check F3), set by the data-plane facade.
+pub type AuthKeySource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 impl TailscaleConfig {
     /// Loads `shared/state/tailscale.conf` (simple `key=value` lines).
@@ -205,6 +230,8 @@ pub struct TailscaleManager {
     net_epoch: tokio::sync::watch::Sender<u64>,
     /// Path of each open peer tunnel, by peer node key.
     paths: PathTable,
+    /// Auth key when the conf file has none (Keychain, F3).
+    auth_key_source: RwLock<Option<AuthKeySource>>,
 }
 
 type PathTable = Arc<std::sync::Mutex<HashMap<[u8; 32], PathStatus>>>;
@@ -225,7 +252,29 @@ impl TailscaleManager {
             state: RwLock::new(None),
             net_epoch: tokio::sync::watch::channel(0).0,
             paths: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            auth_key_source: RwLock::new(None),
         })
+    }
+
+    /// Sets where the auth key comes from when `tailscale.conf` has none.
+    pub fn set_auth_key_source(&self, source: AuthKeySource) {
+        if let Ok(mut g) = self.auth_key_source.write() {
+            *g = Some(source);
+        }
+    }
+
+    /// `tailscale.conf` plus the auth key from the source when the file
+    /// holds none (a key still in an older file wins until it is moved).
+    #[must_use]
+    pub fn load_config(&self) -> TailscaleConfig {
+        let mut cfg = TailscaleConfig::load_from_shared_dir(&self.shared_dir);
+        if cfg.auth_key.trim().is_empty() {
+            let source = self.auth_key_source.read().ok().and_then(|g| g.clone());
+            if let Some(key) = source.and_then(|f| f()) {
+                cfg.auth_key = key;
+            }
+        }
+        cfg
     }
 
     /// The device changed network: every peer tunnel re-runs STUN, refreshes
@@ -248,7 +297,7 @@ impl TailscaleManager {
         handle.spawn(async move {
             let mut last_cfg = TailscaleConfig::default();
             loop {
-                let cfg = TailscaleConfig::load_from_shared_dir(&mgr.shared_dir);
+                let cfg = mgr.load_config();
                 if !cfg.enabled || cfg.auth_key.trim().is_empty() {
                     if let Ok(mut g) = mgr.state.write() {
                         *g = None;

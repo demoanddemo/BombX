@@ -48,6 +48,7 @@ mod rule_debug;
 mod script_keystore;
 #[cfg(feature = "control-plane")]
 mod scripts;
+mod secret_store;
 #[cfg(feature = "control-plane")]
 mod site_diagnosis;
 #[cfg(feature = "control-plane")]
@@ -56,6 +57,8 @@ mod smart_config;
 mod smart_explain;
 #[cfg(feature = "control-plane")]
 mod sub_fetch;
+#[cfg(feature = "control-plane")]
+mod tailscale_conf;
 #[cfg(feature = "control-plane")]
 mod unlock_check;
 #[cfg(feature = "control-plane")]
@@ -7983,6 +7986,11 @@ impl ControlPlaneFacade {
         control_plane_impl::hydrate_from_storage(&mut state, &shared_dir)?;
         // M4.15 T7: M4.5 rewrite rules become HTTP rules (once; idempotent).
         control_plane_impl::migrate_legacy_rewrite(&mut state)?;
+        // F3: a Tailscale auth key left in an older tailscale.conf moves to the Keychain.
+        tailscale_conf::migrate_file_key(
+            std::path::Path::new(&shared_dir),
+            secret_store::platform_store().as_ref(),
+        );
         Ok(Self {
             data_dir,
             shared_dir,
@@ -10153,6 +10161,9 @@ impl ControlPlaneFacade {
 
     /// Atomically publishes native Tailscale / Headscale configuration to
     /// `shared/state/tailscale.conf` so `PacketTunnel` / daemon reloads it live (ADR-0011).
+    /// The auth key goes to the Keychain, not the file (F3): a non-empty
+    /// `auth_key` replaces the saved key, an empty one keeps it. Platforms
+    /// without a Keychain keep the key in the file.
     #[allow(clippy::too_many_arguments)]
     pub fn save_tailscale_config(
         &self,
@@ -10164,23 +10175,39 @@ impl ControlPlaneFacade {
         use_subnets: bool,
         device_id: String,
     ) -> Result<(), AetherError> {
-        let state_dir = std::path::Path::new(&self.shared_dir).join("state");
-        std::fs::create_dir_all(&state_dir)
-            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
-        let conf = format!(
-            "enabled={enabled}\nauth_key={}\ncontrol_url={}\nexit_node={}\nalways_derp={always_derp}\nuse_subnets={use_subnets}\ndevice_id={}\n",
-            auth_key.trim().replace('\n', ""),
-            control_url.trim().replace('\n', ""),
-            exit_node.trim().replace('\n', ""),
-            device_id.trim().replace('\n', ""),
-        );
-        let tmp = state_dir.join("tailscale.conf.tmp");
-        let final_path = state_dir.join("tailscale.conf");
-        std::fs::write(&tmp, conf.as_bytes())
-            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
-        std::fs::rename(&tmp, &final_path)
-            .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))?;
-        Ok(())
+        let auth_key = zeroize::Zeroizing::new(auth_key);
+        let settings = tailscale_conf::TailscaleSettings {
+            enabled,
+            control_url,
+            exit_node,
+            always_derp,
+            use_subnets,
+            device_id,
+        };
+        tailscale_conf::save(
+            std::path::Path::new(&self.shared_dir),
+            secret_store::platform_store().as_ref(),
+            &settings,
+            &auth_key,
+        )
+    }
+
+    /// Whether a Tailscale auth key is saved (F3). The key itself is never
+    /// handed back to the UI.
+    pub fn has_tailscale_auth_key(&self) -> Result<bool, AetherError> {
+        tailscale_conf::has_key(
+            std::path::Path::new(&self.shared_dir),
+            secret_store::platform_store().as_ref(),
+        )
+    }
+
+    /// Deletes the saved Tailscale auth key (Keychain and file); the tunnel
+    /// then stops Tailscale on its next check (F3).
+    pub fn delete_tailscale_auth_key(&self) -> Result<(), AetherError> {
+        tailscale_conf::delete_key(
+            std::path::Path::new(&self.shared_dir),
+            secret_store::platform_store().as_ref(),
+        )
     }
 
     /// Reads the latest Tailscale runtime status snapshot written by `DataPlaneFacade`.
@@ -10636,6 +10663,14 @@ impl DataPlaneFacade {
 
         let tailscale_mgr =
             aether_engine::tailscale::TailscaleManager::new(std::path::PathBuf::from(&shared_dir));
+        // F3: the auth key comes from the Keychain, not tailscale.conf.
+        tailscale_mgr.set_auth_key_source(std::sync::Arc::new(|| {
+            crate::secret_store::platform_store()
+                .load(crate::secret_store::SecretItem::TailscaleAuthKey)
+                .ok()
+                .flatten()
+                .map(|k| k.as_str().to_string())
+        }));
         tailscale_mgr.spawn_background(runtime.handle());
         let tailscale_for_net = std::sync::Arc::clone(&tailscale_mgr);
 

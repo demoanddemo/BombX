@@ -750,8 +750,11 @@ private struct TailscaleSettingsSubView: View {
     private var enabled: Bool = false
     @AppStorage("ts_low_power", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var lowPowerMode: Bool = true
-    @AppStorage("ts_auth_key", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
-    private var authKey: String = ""
+    /// A new key being typed; saved keys live in the Keychain (F3) and never
+    /// come back to the UI.
+    @State private var authKey: String = ""
+    @State private var hasSavedKey = false
+    @State private var showDeleteKeyAlert = false
     @AppStorage("ts_control_url", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var controlUrl: String = ""
     @AppStorage("ts_exit_node", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
@@ -783,8 +786,31 @@ private struct TailscaleSettingsSubView: View {
         return line
     }
 
+    /// Where older builds kept the key (App Group `UserDefaults`).
+    private static let legacyKeyName = "ts_auth_key"
+
+    /// Older builds kept the key in `UserDefaults`: hand it to the Keychain
+    /// once and remove it from there.
+    private func moveLegacyKey() {
+        let defaults = UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier)
+        guard let legacy = defaults?.string(forKey: Self.legacyKeyName) else { return }
+        if legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || vm.saveTailscaleConfig(
+                enabled: enabled,
+                authKey: legacy,
+                controlUrl: controlUrl,
+                exitNode: exitNode,
+                alwaysDerp: alwaysDerp,
+                useSubnets: useSubnets,
+                deviceId: deviceId
+            )
+        {
+            defaults?.removeObject(forKey: Self.legacyKeyName)
+        }
+    }
+
     private func syncToEngine() {
-        vm.saveTailscaleConfig(
+        let saved = vm.saveTailscaleConfig(
             enabled: enabled,
             authKey: authKey,
             controlUrl: controlUrl,
@@ -793,7 +819,12 @@ private struct TailscaleSettingsSubView: View {
             useSubnets: useSubnets,
             deviceId: deviceId
         )
-        savedNotice = true
+        if saved && !authKey.isEmpty {
+            authKey = ""
+            showKey = false
+        }
+        hasSavedKey = vm.hasTailscaleAuthKey()
+        savedNotice = saved
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             vm.refreshTailscaleStatus()
         }
@@ -924,8 +955,22 @@ private struct TailscaleSettingsSubView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if hasSavedKey {
+                    HStack {
+                        Label("已保存在钥匙串", systemImage: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("删除密钥", role: .destructive) {
+                            showDeleteKeyAlert = true
+                        }
+                        .font(.caption)
+                    }
+                }
             } footer: {
-                Text("使用来自 Tailscale 管理控制台的可复用或临时认证密钥。")
+                Text(hasSavedKey
+                     ? "密钥保存在本机钥匙串里，不会显示出来。要换密钥，输入新的再点「保存并同步到隧道」。"
+                     : "使用来自 Tailscale 管理控制台的可复用或临时认证密钥。输入后点「保存并同步到隧道」，密钥会存进本机钥匙串。")
             }
 
             Section {
@@ -1002,10 +1047,24 @@ private struct TailscaleSettingsSubView: View {
         } message: {
             Text("已为当前设备生成新的 Tailscale 标识（\(deviceId.prefix(8))...）。")
         }
+        .alert("删除 Tailscale 密钥", isPresented: $showDeleteKeyAlert) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                vm.deleteTailscaleAuthKey()
+                hasSavedKey = vm.hasTailscaleAuthKey()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    vm.refreshTailscaleStatus()
+                }
+            }
+        } message: {
+            Text("删除后 Tailscale 会断开，要再用需要重新输入密钥。")
+        }
         .onAppear {
             if deviceId.isEmpty {
                 deviceId = UUID().uuidString
             }
+            moveLegacyKey()
+            hasSavedKey = vm.hasTailscaleAuthKey()
             vm.refreshTailscaleStatus()
         }
         .onChange(of: alwaysDerp) { _ in syncToEngine() }

@@ -163,6 +163,8 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError>`
 - `ai_diagnose_issue(&self, symptom: String, target_host: Option<String>) -> Result<AiDiagnosisReport, AetherError>`
 - `save_tailscale_config(&self, enabled: bool, auth_key: String, control_url: String, exit_node: String, always_derp: bool, use_subnets: bool, device_id: String) -> Result<(), AetherError>`
+- `has_tailscale_auth_key(&self) -> Result<bool, AetherError>`
+- `delete_tailscale_auth_key(&self) -> Result<(), AetherError>`
 - `get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError>`
 
 ## `DataPlaneFacade` — feature `data-plane`

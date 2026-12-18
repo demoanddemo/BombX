@@ -169,6 +169,7 @@ final class AetherViewModel: ObservableObject {
                 sharedDir: sharedDir.path,
                 ipcEndpoint: ipcPath
             )
+            dropLegacyTailscaleKeyIfMoved()
             refreshViews()
         } catch {
             self.lastError = "Init failed: \(describeError(error))"
@@ -1981,6 +1982,9 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
+    /// Saves the Tailscale settings. A non-empty `authKey` replaces the key
+    /// saved in the Keychain; an empty one keeps it. True when saved.
+    @discardableResult
     func saveTailscaleConfig(
         enabled: Bool,
         authKey: String,
@@ -1989,8 +1993,8 @@ final class AetherViewModel: ObservableObject {
         alwaysDerp: Bool,
         useSubnets: Bool,
         deviceId: String
-    ) {
-        guard let facade else { return }
+    ) -> Bool {
+        guard let facade else { return false }
         do {
             try facade.saveTailscaleConfig(
                 enabled: enabled,
@@ -2001,6 +2005,34 @@ final class AetherViewModel: ObservableObject {
                 useSubnets: useSubnets,
                 deviceId: deviceId
             )
+            self.lastError = nil
+            return true
+        } catch {
+            self.lastError = describeError(error)
+            return false
+        }
+    }
+
+    /// Older builds also kept the Tailscale key in App Group `UserDefaults`.
+    /// The core moves the copy in `tailscale.conf` to the Keychain at init;
+    /// once the Keychain has a key the `UserDefaults` copy goes too (F3).
+    /// Otherwise the Tailscale page hands it over when it opens.
+    private func dropLegacyTailscaleKeyIfMoved() {
+        let defaults = UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier)
+        guard defaults?.object(forKey: "ts_auth_key") != nil, hasTailscaleAuthKey() else { return }
+        defaults?.removeObject(forKey: "ts_auth_key")
+    }
+
+    /// Whether a Tailscale auth key is saved (the key itself never comes back).
+    func hasTailscaleAuthKey() -> Bool {
+        guard let facade else { return false }
+        return (try? facade.hasTailscaleAuthKey()) ?? false
+    }
+
+    func deleteTailscaleAuthKey() {
+        guard let facade else { return }
+        do {
+            try facade.deleteTailscaleAuthKey()
             self.lastError = nil
         } catch {
             self.lastError = describeError(error)

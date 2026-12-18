@@ -294,6 +294,8 @@ shared/
 | 脚本正文、Map Local 数据 | SQLite（控制面下载，记 SHA-256） | 控制面 | 发布进 `gen-N/scripts/`、`gen-N/http/` |
 | 脚本持久存储（`$persistentStore` / `$prefs`） | `state/script_store.bin`（加密，密钥在 Keychain） | 数据面 | 控制面列键 / 清空经 IPC 交给数据面执行，避免两个进程同时写 |
 | MITM 临时放行列表、HTTP 请求记录 | 数据面内存 | 数据面 | IPC `GetMitmStatus` / `GetHttpRecords` 拉取，易失 |
+| Tailscale 设置（启用、控制服务器、出口节点等） | `state/tailscale.conf` | 控制面 | 数据面每 5 秒读一次 |
+| Tailscale 认证密钥（维护者真机检查 F3） | Keychain 共享访问组（服务 `BombX Secrets`，`AfterFirstUnlockThisDeviceOnly`，不进 iCloud） | 控制面 | 数据面只读；**禁止**进 `UserDefaults`、SQLite、`tailscale.conf`（没有 Keychain 的平台例外，仍写在 `tailscale.conf`）、导出、同步、日志；UI 只知道"已保存"，读不回密钥 |
 
 ### 5.9 `aether-runtime`
 只放 `runtime.bin` 的类型定义与编解码（ADR-0004）。**禁止**加入解析器、I/O 或 SQLite。

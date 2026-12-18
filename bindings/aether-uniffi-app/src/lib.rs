@@ -3614,6 +3614,16 @@ impl ControlPlaneFacade {
             .map_err(Into::into)
     }
 
+    /// Whether a Tailscale auth key is saved in the Keychain (F3).
+    pub fn has_tailscale_auth_key(&self) -> Result<bool, AetherError> {
+        self.inner.has_tailscale_auth_key().map_err(Into::into)
+    }
+
+    /// Deletes the saved Tailscale auth key (F3).
+    pub fn delete_tailscale_auth_key(&self) -> Result<(), AetherError> {
+        self.inner.delete_tailscale_auth_key().map_err(Into::into)
+    }
+
     pub fn get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError> {
         self.inner
             .get_tailscale_status()

@@ -746,6 +746,16 @@ impl FrbControlPlane {
         )
     }
 
+    /// Whether a Tailscale auth key is saved in the Keychain (F3).
+    pub fn has_tailscale_auth_key(&self) -> Result<bool, AetherError> {
+        self.inner.has_tailscale_auth_key()
+    }
+
+    /// Deletes the saved Tailscale auth key (F3).
+    pub fn delete_tailscale_auth_key(&self) -> Result<(), AetherError> {
+        self.inner.delete_tailscale_auth_key()
+    }
+
     pub fn get_tailscale_status(&self) -> Result<TailscaleStatusView, AetherError> {
         self.inner.get_tailscale_status()
     }
