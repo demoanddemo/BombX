@@ -50,6 +50,7 @@ struct BXStrategyView: View {
 
     @State private var showWifiUpload = false
     @State private var showExport = false
+    @State private var showConfigPresets = false
 
     @State private var searchingFiles = false
     @State private var fileQuery = ""
@@ -141,6 +142,9 @@ struct BXStrategyView: View {
             .sheet(isPresented: $showUrlImportSheet) {
                 urlImportSheet
             }
+            .sheet(isPresented: $showConfigPresets) {
+                BXConfigPresetsSheet(vm: vm)
+            }
             #if os(iOS)
             .sheet(isPresented: $showQRScanner) {
                 QRCodeScannerView { payload in
@@ -192,6 +196,12 @@ struct BXStrategyView: View {
 
     private var addMenu: some View {
         Menu {
+            Button {
+                showConfigPresets = true
+            } label: {
+                Label("热门规则配置模板", systemImage: "sparkles")
+            }
+            Divider()
             Button {
                 showFileImporter = true
             } label: {
@@ -398,6 +408,41 @@ struct BXStrategyView: View {
             sectionTitle("导入、导出与遥控")
             BXCard(padding: 0) {
                 VStack(spacing: 0) {
+                    Button {
+                        BXHaptics.tap()
+                        showConfigPresets = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(BX.Palette.ember)
+                                .frame(width: 24)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("热门规则配置模板")
+                                    .font(BX.Typo.rowTitle)
+                                    .foregroundStyle(BX.Palette.text)
+                                Text("内置国内直连、白名单、AI 分流与社区热门去广告规则")
+                                    .font(BX.Typo.note)
+                                    .foregroundStyle(BX.Palette.text2)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Text("纯规则")
+                                .font(BX.Typo.figureNote)
+                                .foregroundStyle(BX.Palette.ember)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(BX.Palette.text3)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: BX.Metric.minTap)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    rowDivider
                     navRow(
                         symbol: "wifi.router",
                         title: "家庭控制台 & Wi-Fi 上传",
@@ -577,19 +622,19 @@ struct BXStrategyView: View {
 
             if vm.configFiles.isEmpty {
                 BXCard {
-                    Text("还没有本地配置文件。你可以从文件、URL 或二维码导入，或者恢复一份默认模板。")
+                    Text("还没有本地配置文件。你可以直接添加热门规则模板，或从文件、URL、二维码导入。")
                         .font(BX.Typo.body)
                         .foregroundStyle(BX.Palette.text2)
                     HStack(spacing: 10) {
-                        Button("从文件导入") {
+                        Button("热门规则模板") {
                             BXHaptics.tap()
-                            showFileImporter = true
+                            showConfigPresets = true
                         }
                         .buttonStyle(BXCapsuleButtonStyle(tone: .primary))
 
-                        Button("默认模板") {
+                        Button("从文件导入") {
                             BXHaptics.tap()
-                            showResetConfirm = true
+                            showFileImporter = true
                         }
                         .buttonStyle(BXCapsuleButtonStyle(tone: .quiet))
                     }
