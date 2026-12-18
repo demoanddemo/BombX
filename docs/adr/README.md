@@ -21,3 +21,4 @@
 | 0023 | 脚本引擎 QuickJS-ng（部分取代 ADR-0010 §2） | Accepted |
 | 0024 | `runtime.bin` schema 5、代际脚本文件、加密脚本存储 | Accepted |
 | 0025 | 模块：格式、参数、合并顺序、更新确认 | Accepted |
+| 0026 | iOS 界面改版「航线」：四个去处、设置收进面板、自己的视觉语言 | Proposed |

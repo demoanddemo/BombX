@@ -1,0 +1,439 @@
+import SwiftUI
+
+// Building blocks of the 「航线」 redesign. Presentation only: every value
+// shown comes from the view model, nothing here decides routing.
+
+// MARK: - Card
+
+/// A rounded surface with a hairline outline, the base of every block.
+struct BXCard<Content: View>: View {
+    var padding: CGFloat = BX.Metric.cardPadding
+    var radius: CGFloat = BX.Metric.cardRadius
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BX.Metric.gap) {
+            content()
+        }
+        .padding(padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(BX.Palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(BX.Palette.stroke, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Buttons
+
+/// Full-width capsule button: ember when it starts something (连接),
+/// quiet when it stops it (断开). Never a toggle switch.
+struct BXCapsuleButtonStyle: ButtonStyle {
+    enum Tone { case primary, quiet }
+    var tone: Tone = .primary
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(.headline, design: .default).weight(.semibold))
+            .foregroundStyle(tone == .primary ? BX.Palette.onEmber : BX.Palette.text)
+            .frame(maxWidth: .infinity, minHeight: BX.Metric.primaryButtonHeight)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tone == .primary ? BX.Palette.ember : BX.Palette.raised)
+            )
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .contentShape(Capsule(style: .continuous))
+    }
+}
+
+/// Round 44 pt icon button used at the top right of a page.
+struct BXRoundIconButton: View {
+    let kind: BXIconKind
+    let label: String
+    var tint: Color = BX.Palette.soft
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            BXHaptics.tap()
+            action()
+        } label: {
+            BXIcon(kind: kind, size: 20)
+                .foregroundStyle(tint)
+                .frame(width: BX.Metric.minTap, height: BX.Metric.minTap)
+                .background(Circle().fill(BX.Palette.surface))
+                .overlay(Circle().strokeBorder(BX.Palette.stroke, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Chips and segments
+
+/// A capsule filter chip (全部 / 代理 / 直连 …).
+struct BXChip: View {
+    let title: String
+    var count: Int? = nil
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            BXHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                if let count {
+                    Text("\(count)").font(BX.Typo.figureNote)
+                }
+            }
+            .font(BX.Typo.rowTitle)
+            .foregroundStyle(isSelected ? BX.Palette.onEmber : BX.Palette.text2)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(Capsule(style: .continuous).fill(isSelected ? BX.Palette.ember : BX.Palette.surface))
+            .overlay(Capsule(style: .continuous).strokeBorder(isSelected ? Color.clear : BX.Palette.stroke, lineWidth: 1))
+            .frame(minHeight: BX.Metric.minTap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Three-way segmented control in the new style (智能分流 / 全程代理 / 直连).
+struct BXSegmented<Value: Hashable>: View {
+    let options: [(value: Value, title: String)]
+    @Binding var selection: Value
+    var accessibilityTitle: String = ""
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(options.indices, id: \.self) { i in
+                let option = options[i]
+                let selected = option.value == selection
+                Button {
+                    guard !selected else { return }
+                    BXHaptics.tap()
+                    selection = option.value
+                } label: {
+                    Text(option.title)
+                        .font(BX.Typo.rowTitle)
+                        .foregroundStyle(selected ? BX.Palette.text : BX.Palette.text2)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(selected ? BX.Palette.raised : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: BX.Metric.segmentRadius, style: .continuous)
+                .fill(BX.Palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: BX.Metric.segmentRadius, style: .continuous)
+                .strokeBorder(BX.Palette.stroke, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(accessibilityTitle)
+    }
+}
+
+// MARK: - Region badge
+
+/// Two-letter region badge (HK, JP …) in place of flag emoji.
+struct BXRegionBadge: View {
+    /// Region letters, or nil when the region is unknown.
+    let code: String?
+    var isCurrent: Bool = false
+    var size: CGFloat = 36
+
+    var body: some View {
+        Text(code ?? "··")
+            .font(BX.Typo.badge)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(isCurrent ? BX.Palette.ember : BX.Palette.soft)
+            .frame(width: size, height: size)
+            .background(
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .fill(isCurrent ? BX.Palette.emberSoft : BX.Palette.badge)
+            )
+            .accessibilityLabel(code.map { "地区 \($0)" } ?? "地区未知")
+    }
+}
+
+// MARK: - Where traffic goes
+
+/// Where a request went. Always drawn with a shape and a colour so it reads
+/// without colour vision too.
+enum BXDestination {
+    case proxy, direct, blocked, attention
+
+    var color: Color {
+        switch self {
+        case .proxy: return BX.Palette.ember
+        case .direct: return BX.Palette.tide
+        case .blocked: return BX.Palette.blocked
+        case .attention: return BX.Palette.amber
+        }
+    }
+
+    var spokenName: String {
+        switch self {
+        case .proxy: return "代理"
+        case .direct: return "直连"
+        case .blocked: return "拦截"
+        case .attention: return "需要你看"
+        }
+    }
+}
+
+/// Filled dot = proxy, hollow square = direct, cross = blocked,
+/// triangle = needs a look.
+struct BXRouteGlyph: View {
+    let destination: BXDestination
+    var size: CGFloat = 10
+
+    var body: some View {
+        Group {
+            switch destination {
+            case .proxy:
+                Circle().fill(destination.color)
+            case .direct:
+                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                    .strokeBorder(destination.color, lineWidth: max(1.5, size * 0.18))
+            case .blocked:
+                BXCrossShape()
+                    .stroke(destination.color, style: StrokeStyle(lineWidth: max(1.5, size * 0.2), lineCap: .round))
+            case .attention:
+                BXTriangleShape().fill(destination.color)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel(destination.spokenName)
+    }
+}
+
+struct BXCrossShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let i = rect.width * 0.15
+        p.move(to: CGPoint(x: rect.minX + i, y: rect.minY + i))
+        p.addLine(to: CGPoint(x: rect.maxX - i, y: rect.maxY - i))
+        p.move(to: CGPoint(x: rect.maxX - i, y: rect.minY + i))
+        p.addLine(to: CGPoint(x: rect.minX + i, y: rect.maxY - i))
+        return p
+    }
+}
+
+struct BXTriangleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+// MARK: - Route line
+
+/// 设备 → 出口 → 互联网. Dashed ember line that flows while connected, grey
+/// dotted line when not. Still when Reduce Motion is on.
+struct BXRouteLine: View {
+    let isConnected: Bool
+    /// Spoken summary such as 已连接，出口香港 03，延迟 42 毫秒.
+    var accessibilitySummary: String
+    var deviceLabel: String = "这台设备"
+    var exitLabel: String = "出口"
+    var internetLabel: String = "互联网"
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Group {
+                if isConnected && !reduceMotion {
+                    TimelineView(.animation) { context in
+                        let t = context.date.timeIntervalSinceReferenceDate
+                        BXRouteLineCanvas(isConnected: true, phase: CGFloat(t.truncatingRemainder(dividingBy: 1)) * -10)
+                    }
+                } else {
+                    BXRouteLineCanvas(isConnected: isConnected, phase: 0)
+                }
+            }
+            .frame(height: 28)
+
+            HStack {
+                Text(deviceLabel).foregroundStyle(BX.Palette.text2)
+                Spacer(minLength: 8)
+                Text(exitLabel)
+                    .font(BX.Typo.note.weight(.semibold))
+                    .foregroundStyle(BX.Palette.text)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(internetLabel).foregroundStyle(BX.Palette.text2)
+            }
+            .font(BX.Typo.note)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
+    }
+}
+
+private struct BXRouteLineCanvas: View {
+    let isConnected: Bool
+    let phase: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let y = geo.size.height / 2
+            let lineColor = isConnected ? BX.Palette.ember : BX.Palette.line
+            let dash: [CGFloat] = isConnected ? [6, 4] : [2, 6]
+            ZStack {
+                Path { p in
+                    p.move(to: CGPoint(x: 10, y: y))
+                    p.addLine(to: CGPoint(x: max(10, w - 10), y: y))
+                }
+                .stroke(lineColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt, dash: dash, dashPhase: phase))
+
+                endPoint.position(x: 10, y: y)
+                ZStack {
+                    Circle().fill(lineColor).frame(width: 20, height: 20)
+                    Circle().fill(BX.Palette.ink).frame(width: 8, height: 8)
+                }
+                .position(x: w / 2, y: y)
+                endPoint.position(x: max(10, w - 10), y: y)
+            }
+        }
+    }
+
+    private var endPoint: some View {
+        Circle()
+            .fill(BX.Palette.ink)
+            .overlay(Circle().strokeBorder(BX.Palette.soft, lineWidth: 2))
+            .frame(width: 12, height: 12)
+    }
+}
+
+// MARK: - Floating tab bar
+
+/// The four places of the new app.
+enum BXTab: String, CaseIterable, Identifiable {
+    case now, exits, flow, playbook
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .now: return "此刻"
+        case .exits: return "出口"
+        case .flow: return "流向"
+        case .playbook: return "策略"
+        }
+    }
+
+    var icon: BXIconKind {
+        switch self {
+        case .now: return .now
+        case .exits: return .exits
+        case .flow: return .flow
+        case .playbook: return .playbook
+        }
+    }
+}
+
+/// Floating capsule navigation with one button per place.
+struct BXTabBar: View {
+    @Binding var selection: BXTab
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(BXTab.allCases) { tab in
+                let selected = tab == selection
+                Button {
+                    guard !selected else { return }
+                    BXHaptics.tap()
+                    selection = tab
+                } label: {
+                    VStack(spacing: 3) {
+                        BXIcon(kind: tab.icon, size: 22)
+                        Text(tab.title).font(BX.Typo.tab)
+                    }
+                    .foregroundStyle(selected ? BX.Palette.ember : BX.Palette.text2)
+                    .frame(maxWidth: .infinity, minHeight: BX.Metric.minTap)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: BX.Metric.tabBarHeight)
+        .background(Capsule(style: .continuous).fill(BX.Palette.bar))
+        .overlay(Capsule(style: .continuous).strokeBorder(BX.Palette.line, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.18), radius: 12, y: 4)
+        .padding(.horizontal, 16)
+    }
+}
+
+// MARK: - Small figures
+
+/// A label above a monospaced figure with its unit (下行 8.4 MB/s).
+struct BXFigureTile: View {
+    let label: String
+    let value: String
+    var unit: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(BX.Typo.note).foregroundStyle(BX.Palette.text2)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value).font(BX.Typo.figure).foregroundStyle(BX.Palette.text)
+                if !unit.isEmpty {
+                    Text(unit).font(BX.Typo.figureNote).foregroundStyle(BX.Palette.text2)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
+                .fill(BX.Palette.surface)
+        )
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Region letters for a node
+
+extension NodeDisplayHelper {
+    /// Two region letters for a node (HK, JP …), read from the same lookup as
+    /// the old flag so both always agree; nil when the region is unknown.
+    static func regionCode(for node: NodeView) -> String? {
+        let flag = flagEmoji(for: node)
+        let letters = flag.unicodeScalars.compactMap { scalar -> Character? in
+            guard scalar.value >= 0x1F1E6 && scalar.value <= 0x1F1FF else { return nil }
+            return Character(UnicodeScalar(scalar.value - 0x1F1E6 + 65) ?? "?")
+        }
+        return letters.count == 2 ? String(letters) : nil
+    }
+}

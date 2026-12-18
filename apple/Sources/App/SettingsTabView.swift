@@ -273,6 +273,12 @@ struct SettingsTabView: View {
                     LabeledContent("版本", value: "\(shortVer) (Build \(buildVer))")
                     LabeledContent("内核引擎", value: "Project Aether Pure-Rust")
                     LabeledContent("全量协议", value: "VLESS / Trojan / SS / VMess / Hy2 / TUIC / WG / AnyTLS / S5 / HTTP")
+                    // Redesign step 1: look at the new building blocks on the phone.
+                    NavigationLink {
+                        DesignPreviewView()
+                    } label: {
+                        Label("新界面样式预览", systemImage: "paintpalette")
+                    }
                 }
 
                 if let msg = vm.backupMessage {
