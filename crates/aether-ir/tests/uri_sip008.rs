@@ -201,3 +201,28 @@ fn region_tag_extraction_handles_flags_keywords_and_none() {
     assert_eq!(extract_region_tag("AnyTLS Node"), None);
     assert_eq!(extract_region_tag("Lab SOCKS"), None);
 }
+
+#[test]
+fn region_tag_extraction_covers_common_subscription_names() {
+    let cases = [
+        ("Trojan | 🇭🇰 HK 01", Some("HK")),
+        ("香港 IEPL 02 [1.5x]", Some("HK")),
+        ("台灣 HiNet", Some("TW")),
+        ("美國 洛杉磯 01", Some("US")),
+        ("HKG-01", Some("HK")),
+        ("JPN Tokyo", Some("JP")),
+        ("SGP 03", Some("SG")),
+        ("USA-SJC-1", Some("US")),
+        ("韓國 首爾", Some("KR")),
+        ("澳门 01", Some("MO")),
+        ("印度尼西亚 01", Some("ID")),
+        ("印度 孟买", Some("IN")),
+        ("马来西亚 01", Some("MY")),
+        ("迪拜 01", Some("AE")),
+        ("Node in the cloud", None),
+        ("剩余流量：100GB", None),
+    ];
+    for (name, want) in cases {
+        assert_eq!(extract_region_tag(name).as_deref(), want, "{name}");
+    }
+}

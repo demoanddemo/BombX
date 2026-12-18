@@ -3755,7 +3755,13 @@ mod control_plane_impl {
                     protocol: map_protocol(n.protocol_kind()),
                     server: n.server.clone(),
                     port: n.port,
-                    region_tag: n.region_tag.clone(),
+                    // Profiles saved before a parser read the region, and
+                    // exits added by hand, have no tag: read it from the
+                    // name now so every exit shows its region.
+                    region_tag: n
+                        .region_tag
+                        .clone()
+                        .or_else(|| aether_ir::extract_region_tag(&n.name)),
                     detour_node_id: n.detour.clone(),
                     health_score: rtt_to_health_score(rtt_ms),
                     rtt_ms,

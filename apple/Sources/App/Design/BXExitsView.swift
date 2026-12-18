@@ -753,7 +753,7 @@ struct BXExitsView: View {
     /// Short Chinese region names for the region letters; falls back to the
     /// system name, then to the letters themselves.
     static func regionName(_ code: String) -> String {
-        guard !code.isEmpty else { return "其他" }
+        guard !code.isEmpty else { return "未识别地区" }
         let short: [String: String] = [
             "HK": "香港", "TW": "台湾", "MO": "澳门", "CN": "中国大陆", "JP": "日本",
             "KR": "韩国", "SG": "新加坡", "US": "美国", "GB": "英国", "DE": "德国",
