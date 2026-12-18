@@ -21,7 +21,7 @@ step "[A]" "IPC v1.6 codec (GetFuseStatus, FusePing) (T2)" \
   cargo test -p aether-ipc
 
 step "[A]" "Fuse Keychain keygen/rotation, peer storage, and QR pairing codec (T3)" \
-  cargo test -p aether-storage && cargo test -p aether-facade --test m416_fuse_store
+  bash -c "cargo test -p aether-storage && cargo test -p aether-facade --test m416_fuse_store"
 
 step "[A]" "Fuse 3-tier path ladder: LAN direct, simulated NAT hole-punching, proxy UDP relay fallback (T4)" \
   cargo test -p aether-engine --test fuse_transport
