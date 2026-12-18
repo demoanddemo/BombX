@@ -248,6 +248,7 @@ fn full_sample_profile(generation: u64) -> RuntimeProfile {
         },
         network_policies: Vec::new(),
         http: None,
+        fuse: None,
     }
 }
 
@@ -411,27 +412,41 @@ fn schema4_network_policies_round_trip() {
         },
     ];
     let encoded = encode_runtime_profile(&profile).expect("encode");
-    assert_eq!(peek_runtime_header(&encoded).unwrap().schema_version, 5);
+    assert_eq!(
+        peek_runtime_header(&encoded).unwrap().schema_version,
+        SCHEMA_VERSION
+    );
     assert_eq!(decode_runtime_profile(&encoded).expect("decode"), profile);
 
-    // The same profile written by a schema 4 writer: no trailing `http`.
-    let mut v4 = encoded.clone();
-    assert_eq!(v4.pop(), Some(0), "None encodes as a single 0 byte");
+    // The same profile written by a schema 5 writer: no trailing `fuse`.
+    let mut v5 = encoded.clone();
+    assert_eq!(v5.pop(), Some(0), "fuse: None encodes as a single 0 byte");
+    v5[4..6].copy_from_slice(&5u16.to_le_bytes());
+    let decoded5 = decode_runtime_profile(&v5).expect("v5 decodes");
+    assert_eq!(decoded5, profile);
+    assert!(decoded5.fuse.is_none());
+
+    // The same profile written by a schema 4 writer: no trailing `http` or `fuse`.
+    let mut v4 = v5.clone();
+    assert_eq!(v4.pop(), Some(0), "http: None encodes as a single 0 byte");
     v4[4..6].copy_from_slice(&4u16.to_le_bytes());
     let decoded = decode_runtime_profile(&v4).expect("v4 decodes");
     assert_eq!(decoded, profile);
     assert!(decoded.http.is_none());
+    assert!(decoded.fuse.is_none());
 }
 
 #[test]
 fn schema3_runtime_bin_still_decodes_without_policies() {
-    // A v3 payload is a v5 payload without the trailing `http` (None) and
-    // the (empty) policy list before it.
+    // A v3 payload is a v6 payload without the trailing `fuse` (None), `http` (None),
+    // and the (empty) policy list before them.
     let profile = full_sample_profile(12);
     assert!(profile.network_policies.is_empty());
     assert!(profile.http.is_none());
+    assert!(profile.fuse.is_none());
     let mut v3 = encode_runtime_profile(&profile).expect("encode");
-    assert_eq!(v3.pop(), Some(0), "None encodes as a single 0 byte");
+    assert_eq!(v3.pop(), Some(0), "fuse: None encodes as a single 0 byte");
+    assert_eq!(v3.pop(), Some(0), "http: None encodes as a single 0 byte");
     assert_eq!(v3.pop(), Some(0), "empty Vec encodes as a single 0 byte");
     v3[4..6].copy_from_slice(&3u16.to_le_bytes());
     assert_eq!(decode_runtime_profile(&v3).expect("v3 decodes"), profile);
@@ -563,14 +578,69 @@ fn schema5_http_round_trip() {
         peek_runtime_header(&encoded).unwrap().schema_version,
         SCHEMA_VERSION
     );
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 6);
     assert_eq!(decode_runtime_profile(&encoded).expect("decode"), profile);
 
     // A schema 4 reader's layout cannot be decoded from a profile with HTTP
-    // config: the header says 5, so it is never read as 4.
+    // config: the header says 6, so it is never read as 4.
     let mut as_v4 = encoded.clone();
     as_v4[4..6].copy_from_slice(&4u16.to_le_bytes());
     assert!(decode_runtime_profile(&as_v4).is_err());
+}
+
+#[test]
+fn schema6_fuse_and_endpoints_round_trip() {
+    use aether_runtime::{
+        FuseEndpointsState, FusePeerEndpoints, FusePeerRuntime, FuseRole, FuseRuntimeConfig,
+        decode_fuse_endpoints, encode_fuse_endpoints,
+    };
+
+    let mut profile = full_sample_profile(21);
+    profile.fuse = Some(FuseRuntimeConfig {
+        enabled: true,
+        device_id: "dev-mac-mini".into(),
+        display_name: "MyMacMini".into(),
+        role: FuseRole::Host,
+        listen_port: 51820,
+        virtual_ip: [100, 127, 0, 1],
+        allow_lan_access: true,
+        allow_exit_node: true,
+        default_relay_group: None,
+        peers: vec![FusePeerRuntime {
+            device_id: "dev-iphone".into(),
+            display_name: "MyiPhone".into(),
+            public_key: [7u8; 32],
+            virtual_ip: [100, 127, 0, 2],
+            allow_lan_access: true,
+            allow_exit_node: false,
+            lan_cidrs: vec!["192.168.30.0/24".into()],
+            relay_group: Some("Proxy".into()),
+            static_endpoints: vec!["192.168.30.10:51820".into()],
+        }],
+    });
+    let encoded = encode_runtime_profile(&profile).expect("encode v6");
+    assert_eq!(peek_runtime_header(&encoded).unwrap().schema_version, 6);
+    assert_eq!(
+        decode_runtime_profile(&encoded).expect("decode v6"),
+        profile
+    );
+
+    // `fuse_endpoints.bin` round-trip.
+    let eps = FuseEndpointsState {
+        generation: 21,
+        updated_at_ms: 1_700_000_000_000,
+        peers: vec![FusePeerEndpoints {
+            device_id: "dev-mac-mini".into(),
+            lan_endpoints: vec!["192.168.30.10:51820".into()],
+            wan_endpoints: vec!["203.0.113.5:41234".into()],
+            updated_at_ms: 1_700_000_000_000,
+        }],
+    };
+    let ep_bytes = encode_fuse_endpoints(&eps).expect("encode endpoints");
+    assert_eq!(
+        decode_fuse_endpoints(&ep_bytes).expect("decode endpoints"),
+        eps
+    );
 }
 
 #[test]

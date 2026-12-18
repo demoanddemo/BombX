@@ -138,6 +138,7 @@ fn write_generation(shared: &Path, scripts: &[(&str, &str, &[u8])]) {
         dns: RuntimeDnsConfig::default(),
         network_policies: Vec::new(),
         http: Some(http),
+        fuse: None,
     };
     std::fs::write(
         dir.join("runtime.bin"),

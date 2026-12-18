@@ -48,8 +48,10 @@ fn publishes_schema5_without_http_section() {
     let g1 = current_dir(&shared);
     let bytes = std::fs::read(g1.join("runtime.bin")).unwrap();
     let header = aether_runtime::peek_runtime_header(&bytes).unwrap();
-    assert_eq!(header.schema_version, 5);
-    assert_eq!(aether_runtime::SCHEMA_VERSION, 5);
+    assert_eq!(header.schema_version, aether_runtime::SCHEMA_VERSION);
+    const {
+        assert!(aether_runtime::SCHEMA_VERSION >= 5);
+    }
     let profile = aether_runtime::decode_runtime_profile(&bytes).unwrap();
     assert!(profile.http.is_none(), "no HTTP features → no HTTP section");
     assert!(!g1.join("scripts").exists());

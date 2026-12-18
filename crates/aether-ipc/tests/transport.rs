@@ -75,6 +75,12 @@ impl IpcHandler for EchoHandler {
                     entries: Vec::new(),
                 }),
                 IpcRequest::ClearScriptStore { .. } => Ok(IpcResponse::Ack),
+                IpcRequest::GetFuseStatus => Ok(IpcResponse::FuseStatus { peers: Vec::new() }),
+                IpcRequest::FusePing { device_id } => Ok(IpcResponse::FusePong {
+                    device_id,
+                    path_kind: "lan".to_string(),
+                    rtt_ms: Some(2),
+                }),
             }
         })
     }

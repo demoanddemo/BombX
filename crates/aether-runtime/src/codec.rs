@@ -10,8 +10,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::{
-    MAGIC, MIN_READ_SCHEMA_VERSION, SCHEMA_VERSION, SELECTION_MAGIC, model::RuntimeProfile,
-    model::RuntimeProfileV3, model::RuntimeProfileV4, model::SelectionState,
+    FUSE_ENDPOINTS_MAGIC, MAGIC, MIN_READ_SCHEMA_VERSION, SCHEMA_VERSION, SELECTION_MAGIC,
+    fuse::FuseEndpointsState, model::RuntimeProfile, model::RuntimeProfileV3,
+    model::RuntimeProfileV4, model::RuntimeProfileV5, model::SelectionState,
 };
 
 /// Fixed binary header size in bytes: `MAGIC (4) + SCHEMA_VERSION (2) + generation (8)`.
@@ -81,6 +82,10 @@ pub fn decode_runtime_profile(bytes: &[u8]) -> Result<RuntimeProfile, RuntimeErr
             let (h, old): (BinaryHeader, RuntimeProfileV4) = decode_with_header(bytes, MAGIC)?;
             (h, old.into())
         }
+        5 => {
+            let (h, old): (BinaryHeader, RuntimeProfileV5) = decode_with_header(bytes, MAGIC)?;
+            (h, old.into())
+        }
         _ => decode_with_header(bytes, MAGIC)?,
     };
     if header.generation != profile.generation {
@@ -101,6 +106,24 @@ pub fn encode_selection_state(state: &SelectionState) -> Result<Vec<u8>, Runtime
 pub fn decode_selection_state(bytes: &[u8]) -> Result<SelectionState, RuntimeError> {
     let (header, state): (BinaryHeader, SelectionState) =
         decode_with_header(bytes, SELECTION_MAGIC)?;
+    if header.generation != state.generation {
+        return Err(RuntimeError::GenerationMismatch {
+            header: header.generation,
+            payload: state.generation,
+        });
+    }
+    Ok(state)
+}
+
+/// Encodes a [`FuseEndpointsState`] into `state/fuse_endpoints.bin` (ADR-0027).
+pub fn encode_fuse_endpoints(state: &FuseEndpointsState) -> Result<Vec<u8>, RuntimeError> {
+    encode_with_header(FUSE_ENDPOINTS_MAGIC, state.generation, state)
+}
+
+/// Decodes and validates a [`FuseEndpointsState`] from `state/fuse_endpoints.bin`.
+pub fn decode_fuse_endpoints(bytes: &[u8]) -> Result<FuseEndpointsState, RuntimeError> {
+    let (header, state): (BinaryHeader, FuseEndpointsState) =
+        decode_with_header(bytes, FUSE_ENDPOINTS_MAGIC)?;
     if header.generation != state.generation {
         return Err(RuntimeError::GenerationMismatch {
             header: header.generation,

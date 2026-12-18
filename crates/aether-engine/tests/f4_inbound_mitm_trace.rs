@@ -49,6 +49,7 @@ fn load_mitm_generation(store: &GenerationStore, port: u16) {
             rules: Vec::new(),
             scripts: Vec::new(),
         }),
+        fuse: None,
     };
     let runtime_bytes = encode_runtime_profile(&profile).unwrap();
     std::fs::write(gen_dir.join("rules.arule"), &compiled.bytes).unwrap();

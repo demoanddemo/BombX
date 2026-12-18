@@ -64,6 +64,7 @@ fn loaded(generation: u64, policies: Vec<RuntimeNetworkPolicy>) -> Arc<LoadedGen
             dns: RuntimeDnsConfig::default(),
             network_policies: policies,
             http: None,
+            fuse: None,
         },
         matcher: matcher(generation),
         dir: None,

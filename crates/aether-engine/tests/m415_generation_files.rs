@@ -71,6 +71,7 @@ fn write_generation(
         dns: RuntimeDnsConfig::default(),
         network_policies: Vec::new(),
         http,
+        fuse: None,
     };
     std::fs::write(
         dir.join("runtime.bin"),

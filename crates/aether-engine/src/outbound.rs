@@ -737,6 +737,7 @@ mod tests {
             dns: RuntimeDnsConfig::default(),
             network_policies: Vec::new(),
             http: None,
+            fuse: None,
         };
 
         let reg = OutboundRegistry::from_runtime_profile(&profile);

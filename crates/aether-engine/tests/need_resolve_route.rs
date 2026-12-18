@@ -158,6 +158,7 @@ fn loaded(m: RuleMatcher) -> Arc<LoadedGeneration> {
             dns: RuntimeDnsConfig::default(),
             network_policies: Vec::new(),
             http: None,
+            fuse: None,
         },
         matcher: m,
         dir: None,

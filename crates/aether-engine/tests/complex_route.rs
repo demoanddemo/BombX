@@ -129,6 +129,7 @@ fn profile(generation: u64) -> RuntimeProfile {
         dns: RuntimeDnsConfig::default(),
         network_policies: Vec::new(),
         http: None,
+        fuse: None,
     }
 }
 

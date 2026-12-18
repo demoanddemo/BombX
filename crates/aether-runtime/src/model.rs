@@ -343,6 +343,9 @@ pub struct RuntimeProfile {
     /// Schema 5 (ADR-0024): MITM, rewrite rules and script entries; `None`
     /// when none is configured, and the data plane then builds nothing.
     pub http: Option<crate::http::HttpEngineConfig>,
+    /// Schema 6 (ADR-0027): Fuse device-mesh runtime config; `None` when
+    /// disabled (zero data-plane overhead).
+    pub fuse: Option<crate::fuse::FuseRuntimeConfig>,
 }
 
 /// Which network a [`RuntimeNetworkPolicy`] applies to (ADR-0019).
@@ -402,6 +405,7 @@ impl From<RuntimeProfileV3> for RuntimeProfile {
             dns: v.dns,
             network_policies: Vec::new(),
             http: None,
+            fuse: None,
         }
     }
 }
@@ -429,6 +433,36 @@ impl From<RuntimeProfileV4> for RuntimeProfile {
             dns: v.dns,
             network_policies: v.network_policies,
             http: None,
+            fuse: None,
+        }
+    }
+}
+
+/// Schema 5 layout, decoded only to read an old `runtime.bin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RuntimeProfileV5 {
+    pub generation: u64,
+    pub profile_id: String,
+    pub nodes: Vec<RuntimeNode>,
+    pub groups: Vec<RuntimeGroup>,
+    pub default_group_id: Option<String>,
+    pub dns: RuntimeDnsConfig,
+    pub network_policies: Vec<RuntimeNetworkPolicy>,
+    pub http: Option<crate::http::HttpEngineConfig>,
+}
+
+impl From<RuntimeProfileV5> for RuntimeProfile {
+    fn from(v: RuntimeProfileV5) -> Self {
+        Self {
+            generation: v.generation,
+            profile_id: v.profile_id,
+            nodes: v.nodes,
+            groups: v.groups,
+            default_group_id: v.default_group_id,
+            dns: v.dns,
+            network_policies: v.network_policies,
+            http: v.http,
+            fuse: None,
         }
     }
 }

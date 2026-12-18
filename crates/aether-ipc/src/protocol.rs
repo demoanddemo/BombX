@@ -80,6 +80,12 @@ pub enum IpcRequest {
     ClearScriptStore {
         script_name: Option<String>,
     },
+    /// v1.6 (ADR-0027): live status of all Fuse device-mesh peers.
+    GetFuseStatus,
+    /// v1.6 (ADR-0027): actively probe one Fuse peer and report path + RTT.
+    FusePing {
+        device_id: String,
+    },
 }
 
 /// Frame sent from the data plane to the control plane.
@@ -149,6 +155,17 @@ pub enum IpcResponse {
     /// v1.5: reply to `ListScriptStoreKeys` (keys + byte sizes only).
     ScriptStoreKeys {
         entries: Vec<IpcScriptStoreKey>,
+    },
+    /// v1.6 (ADR-0027): reply to `GetFuseStatus`.
+    FuseStatus {
+        peers: Vec<IpcFusePeerStatus>,
+    },
+    /// v1.6 (ADR-0027): reply to `FusePing`.
+    FusePong {
+        device_id: String,
+        /// `"lan"` / `"p2p"` / `"relay"` / `"offline"`.
+        path_kind: String,
+        rtt_ms: Option<u32>,
     },
 }
 
@@ -408,6 +425,20 @@ pub struct IpcScriptStoreKey {
     pub script_name: String,
     pub key: String,
     pub bytes: u32,
+}
+
+/// v1.6 (ADR-0027): live status of one Fuse device-mesh peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcFusePeerStatus {
+    pub device_id: String,
+    pub display_name: String,
+    /// `"lan"` / `"p2p"` / `"relay"` / `"offline"`.
+    pub path_kind: String,
+    pub active_endpoint: Option<String>,
+    pub rtt_ms: Option<u32>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub last_handshake_ms: u64,
 }
 
 /// v1.4: the smart-routing part of a decision record (spec S8).
