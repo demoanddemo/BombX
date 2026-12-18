@@ -144,7 +144,7 @@ struct DataTabView: View {
                     }
                 }
             }
-            .navigationTitle("数据")
+            .navigationTitle("流向")
             .alert("删除所有节点", isPresented: $showDeleteAllConfirm) {
                 Button("取消", role: .cancel) {}
                 Button("全部删除", role: .destructive) {

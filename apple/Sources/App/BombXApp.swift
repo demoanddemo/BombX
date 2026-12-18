@@ -52,29 +52,8 @@ struct BombXApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                HomeDashboardView(vm: vm)
-                    .tabItem {
-                        Label("首页", systemImage: "house")
-                    }
-
-                if !isBeginnerMode {
-                    ConfigTabView(vm: vm)
-                        .tabItem {
-                            Label("配置", systemImage: "folder")
-                        }
-
-                    DataTabView(vm: vm)
-                        .tabItem {
-                            Label("数据", systemImage: "waveform.path.ecg")
-                        }
-                }
-
-                SettingsTabView(vm: vm)
-                    .tabItem {
-                        Label("设置", systemImage: "gearshape")
-                    }
-            }
+            // Redesign 「航线」 step 2: four places and a settings panel (ADR-0026).
+            BXRootView(vm: vm)
             .preferredColorScheme(colorScheme)
             .overlay(alignment: .top) { ErrorToast(vm: vm) }
             .overlay(alignment: .top) { InfoToast(vm: vm) }

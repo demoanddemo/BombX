@@ -148,12 +148,12 @@ extension NSColor {
 }
 #endif
 
-/// Light tap feedback for the new controls, following the existing
-/// 触感反馈 switch (`haptic_feedback_enabled`).
+/// Light tap feedback for the new controls, following the 触感反馈 switch
+/// in settings (`app_haptics`).
 enum BXHaptics {
     static func tap() {
         #if os(iOS)
-        let enabled = UserDefaults.standard.object(forKey: "haptic_feedback_enabled") as? Bool ?? true
+        let enabled = UserDefaults.standard.object(forKey: "app_haptics") as? Bool ?? true
         guard enabled else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif

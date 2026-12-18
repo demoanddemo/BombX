@@ -32,6 +32,7 @@ struct SettingsTabView: View {
     private var customMtu: Int = 0
 
     @State private var showResetConfirm = false
+    @Environment(\.dismiss) private var dismissPanel
 
     var body: some View {
         NavigationStack {
@@ -288,6 +289,14 @@ struct SettingsTabView: View {
                 }
             }
             .navigationTitle("设置")
+            #if os(iOS)
+            .toolbar {
+                // Redesign step 2: settings open as a panel from 此刻.
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismissPanel() }
+                }
+            }
+            #endif
             .alert("重置应用配置", isPresented: $showResetConfirm) {
                 Button("取消", role: .cancel) {}
                 Button("确认重置", role: .destructive) {

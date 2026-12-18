@@ -361,10 +361,12 @@ enum BXTab: String, CaseIterable, Identifiable {
 /// Floating capsule navigation with one button per place.
 struct BXTabBar: View {
     @Binding var selection: BXTab
+    /// Places to show, in order (beginner mode shows fewer).
+    var tabs: [BXTab] = BXTab.allCases
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(BXTab.allCases) { tab in
+            ForEach(tabs) { tab in
                 let selected = tab == selection
                 Button {
                     guard !selected else { return }

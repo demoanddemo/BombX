@@ -475,7 +475,7 @@ struct HomeDashboardView: View {
                     }
                 }
             }
-            .navigationTitle(AetherSharedConstants.appName)
+            .navigationTitle("此刻")
             .alert(
                 "重命名订阅",
                 isPresented: Binding(
@@ -513,6 +513,10 @@ struct HomeDashboardView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                }
+                // Redesign step 2: settings moved from a tab to a panel.
+                ToolbarItem(placement: .automatic) {
+                    BXSettingsToolbarButton()
                 }
             }
             .navigationDestination(isPresented: $showAddNode) {

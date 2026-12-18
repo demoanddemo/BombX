@@ -200,7 +200,7 @@ struct ConfigTabView: View {
                     Text("圆点代表默认配置，复选标记代表正在使用的配置。")
                 }
             }
-            .navigationTitle("配置")
+            .navigationTitle("策略")
             .toolbar {
                 #if os(iOS)
                 ToolbarItem(placement: .navigationBarLeading) {
