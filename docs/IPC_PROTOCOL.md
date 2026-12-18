@@ -64,6 +64,8 @@ pub enum IpcRequest {
     RunScriptNow { script_name: String },       // v1.5（ADR-0023）；手动跑定时脚本，结果由应答带回
     ListScriptStoreKeys { script_name: Option<String> }, // v1.5（ADR-0024）；None = 所有脚本
     ClearScriptStore { script_name: Option<String> },    // v1.5；None = 清空整个存储
+    GetFuseStatus,                              // v1.6（ADR-0027）；所有 Fuse 对端的连接路径与 RTT
+    FusePing { device_id: String },             // v1.6（ADR-0027）；主动探活一个 Fuse 对端
 }
 
 // server -> client
@@ -87,6 +89,8 @@ pub enum IpcResponse {
     MitmStatus { status: IpcMitmStatus },                     // v1.5
     ScriptRun { result: IpcScriptRunResult },                 // v1.5；应答 RunScriptNow
     ScriptStoreKeys { entries: Vec<IpcScriptStoreKey> },      // v1.5；只有键名与字节数，不含值
+    FuseStatus { peers: Vec<IpcFusePeerStatus> },             // v1.6（ADR-0027）
+    FusePong { device_id: String, path_kind: String, rtt_ms: Option<u32> }, // v1.6；path_kind = lan / p2p / relay / offline
 }
 
 pub enum IpcEvent {

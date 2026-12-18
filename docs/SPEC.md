@@ -262,7 +262,8 @@ shared/
 │   └── http/             # 可选（ADR-0024）：Map Local 数据 <sha256>
 └── state/
     ├── selection.bin     # 手动选择的节点（postcard，带 generation）
-    └── script_store.bin  # 脚本持久存储（ADR-0024）：数据面写，AES-256-GCM，密钥在 Keychain
+    ├── script_store.bin  # 脚本持久存储（ADR-0024）：数据面写，AES-256-GCM，密钥在 Keychain
+    └── fuse_endpoints.bin # Fuse 对端实时端点（ADR-0027）：控制面 temp+rename 写入，数据面监听刷新
 ```
 
 `scripts/`、`http/` 与两个主文件一起在 `gen-<N>.tmp/` 里写好并 fsync，随目录整体 rename。数据面加载时校验 `runtime.bin` 引用的每个文件存在且 SHA-256 一致，否则按下文保留旧代并返回 `ValidationFailed`。
@@ -296,6 +297,8 @@ shared/
 | MITM 临时放行列表、HTTP 请求记录 | 数据面内存 | 数据面 | IPC `GetMitmStatus` / `GetHttpRecords` 拉取，易失 |
 | Tailscale 设置（启用、控制服务器、出口节点等） | `state/tailscale.conf` | 控制面 | 数据面每 5 秒读一次 |
 | Tailscale 认证密钥（维护者真机检查 F3） | Keychain 共享访问组（服务 `BombX Secrets`，`AfterFirstUnlockThisDeviceOnly`，不进 iCloud） | 控制面 | 数据面只读；**禁止**进 `UserDefaults`、SQLite、`tailscale.conf`（没有 Keychain 的平台例外，仍写在 `tailscale.conf`）、导出、同步、日志；UI 只知道"已保存"，读不回密钥 |
+| Fuse 设备列表与本机配置（ADR-0027） | SQLite `fuse_peers` + `state/fuse_endpoints.bin` | 控制面 | 对端公钥与权限编进 `runtime.bin` schema 6 的 `fuse` 段；实时 LAN/WAN Endpoint 经 `fuse_endpoints.bin` 热刷新 |
+| Fuse 本机 X25519 私钥（ADR-0027） | Keychain 共享访问组（`AfterFirstUnlockThisDeviceOnly`，不进 iCloud） | 控制面 | 数据面只读；**禁止**进 SQLite、`runtime.bin`、CloudKit、导出、日志；仅公钥进 iCloud / 二维码 |
 
 ### 5.9 `aether-runtime`
 只放 `runtime.bin` 的类型定义与编解码（ADR-0004）。**禁止**加入解析器、I/O 或 SQLite。

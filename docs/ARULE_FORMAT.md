@@ -88,6 +88,8 @@
 
 `DIRECT` **必须**在动作表中出现，因为它是默认动作。
 
+**Fuse 设备目标（M4.16，ADR-0027）**：规则目标 `FUSE:<device>`（导入 Surge 时 `DEVICE:<device>` 映射为 `FUSE:<device>`）在控制面编译期作为命名策略组 `FUSE:<device>` 写入 `runtime.bin` 策略组表，因此在 `rules.arule` v2 中仍编码为 `kind = 3 (ProxyGroup)` 指向对应 `group_index`，不改变 v2 二进制格式，且完全遵循按顺序首条命中语义。
+
 ### 3.6 `COMPLEX`（v2，ADR-0012）
 - 前 `entry_count × 24 B` 为条目，**必须按 `priority` 升序排列**（同一条 `RULE-SET` 展开出的多条可以同优先级）：
 
