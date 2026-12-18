@@ -128,6 +128,11 @@ final class AetherViewModel: ObservableObject {
     // M4.15 T17 modules
     @Published var selectedModuleDetail: ModuleDetail? = nil
     @Published var lastModuleUpdateOutcomes: [ModuleUpdateOutcome] = []
+    // M4.16 Fuse（引信·设备互联）
+    @Published var fuseSettings: FuseSettingsInfo? = nil
+    @Published var fusePeers: [FusePeerInfo] = []
+    @Published var fuseSyncMessage: String? = nil
+    @Published var isSyncingFuse: Bool = false
     /// Wi-Fi name the app itself read (works with the VPN off).
     @Published var currentWifiName: String? = nil
     /// Short success notice shown as a banner on any page.
@@ -207,6 +212,8 @@ final class AetherViewModel: ObservableObject {
             self.subscriptions = try facade.listSubscriptions()
             self.routingMode = try facade.getRoutingMode()
             self.networkPolicies = (try? facade.listNetworkPolicies()) ?? self.networkPolicies
+            self.fuseSettings = (try? facade.getFuseSettings()) ?? self.fuseSettings
+            self.fusePeers = (try? facade.listFusePeers()) ?? self.fusePeers
             self.groups = try facade.listGroups()
             self.smartUpgradeCandidates = (try? facade.smartUpgradeCandidates()) ?? []
             self.nodes = try facade.listNodes(groupId: nil)
@@ -2088,6 +2095,205 @@ final class AetherViewModel: ObservableObject {
     func refreshTailscaleStatus() {
         guard let facade else { return }
         self.tailscaleStatus = try? facade.getTailscaleStatus()
+    }
+
+    // MARK: - M4.16 Fuse（引信·设备互联）
+
+    func refreshFuseState() {
+        guard let facade else { return }
+        self.fuseSettings = (try? facade.getFuseSettings()) ?? self.fuseSettings
+        if let live = try? facade.getFuseStatus() {
+            self.fusePeers = live
+        } else if let stored = try? facade.listFusePeers() {
+            self.fusePeers = stored
+        }
+    }
+
+    @discardableResult
+    func saveFuseSettings(
+        enabled: Bool,
+        displayName: String,
+        role: FuseDeviceRole,
+        listenPort: UInt16,
+        allowLanAccess: Bool,
+        allowExitNode: Bool,
+        lanCidrs: [String],
+        defaultRelayGroup: String?
+    ) -> FuseSettingsInfo? {
+        guard let facade else { return nil }
+        do {
+            let updated = try facade.saveFuseSettings(
+                enabled: enabled,
+                displayName: displayName,
+                role: role,
+                listenPort: listenPort,
+                allowLanAccess: allowLanAccess,
+                allowExitNode: allowExitNode,
+                lanCidrs: lanCidrs,
+                defaultRelayGroup: defaultRelayGroup
+            )
+            self.fuseSettings = updated
+            self.lastError = nil
+            return updated
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func rotateFuseKeypair() -> FuseSettingsInfo? {
+        guard let facade else { return nil }
+        do {
+            let updated = try facade.rotateFuseKeypair()
+            self.fuseSettings = updated
+            self.lastError = nil
+            self.toastMessage = "已轮换本机引信密钥"
+            return updated
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func pingFusePeer(deviceId: String) -> FusePingResult? {
+        guard let facade else { return nil }
+        do {
+            let res = try facade.pingFusePeer(deviceId: deviceId)
+            self.refreshFuseState()
+            self.lastError = nil
+            return res
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    func setFusePeerRelayGroup(deviceId: String, relayGroup: String?) {
+        guard let facade else { return }
+        do {
+            _ = try facade.setFusePeerRelayGroup(deviceId: deviceId, relayGroup: relayGroup)
+            self.refreshFuseState()
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func removeFusePeer(deviceId: String) {
+        guard let facade else { return }
+        do {
+            _ = try facade.removeFusePeer(deviceId: deviceId)
+            self.refreshFuseState()
+            self.lastError = nil
+            self.toastMessage = "已移除并吊销设备授权"
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func exportFuseQrUri() -> String? {
+        guard let facade else { return nil }
+        let port = self.fuseSettings?.listenPort ?? 51821
+        let endpoints = FuseCloudSync.discoverLocalLanEndpoints(port: port == 0 ? 51821 : port)
+        do {
+            let uri = try facade.exportFuseQrUri(endpoints: endpoints)
+            self.lastError = nil
+            return uri
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func importFuseQrUri(_ uri: String) -> FusePeerInfo? {
+        guard let facade else { return nil }
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            let peer = try facade.importFuseQrUri(uri: trimmed)
+            self.refreshFuseState()
+            self.lastError = nil
+            self.toastMessage = "已配对引信设备「\(peer.displayName)」"
+            return peer
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func addFuseQuickRule(
+        deviceId: String,
+        matchKind: RuleMatchKind,
+        pattern: String
+    ) -> String? {
+        guard let facade else { return nil }
+        do {
+            let id = try facade.addFuseQuickRule(
+                deviceId: deviceId,
+                matchKind: matchKind,
+                pattern: pattern
+            )
+            self.refreshViews()
+            self.lastError = nil
+            self.toastMessage = "已添加引信分流规则：\(pattern)"
+            return id
+        } catch {
+            self.lastError = describeError(error)
+            return nil
+        }
+    }
+
+    func syncFuseWithCloudKit() {
+        guard let facade, !isSyncingFuse else { return }
+        isSyncingFuse = true
+        fuseSyncMessage = nil
+        let port = self.fuseSettings?.listenPort ?? 51821
+        let lanEndpoints = FuseCloudSync.discoverLocalLanEndpoints(port: port == 0 ? 51821 : port)
+        let shouldPublish = self.fuseSettings?.enabled == true
+        let deviceId = self.fuseSettings?.deviceId ?? ""
+        let localRecord: String? = shouldPublish
+            ? (try? facade.exportFuseSignalingRecord(lanEndpoints: lanEndpoints, wanEndpoints: []))
+            : nil
+
+        Task {
+            defer {
+                Task { @MainActor in
+                    self.isSyncingFuse = false
+                }
+            }
+            if let localRecord, !deviceId.isEmpty {
+                if case .failure(let err) = await FuseCloudSync.publishRecord(
+                    deviceId: deviceId,
+                    payloadJson: localRecord
+                ) {
+                    await MainActor.run {
+                        self.fuseSyncMessage = err.localizedDescriptionZh
+                    }
+                    return
+                }
+            }
+            switch await FuseCloudSync.fetchAllRecords() {
+            case .success(let records):
+                await MainActor.run {
+                    do {
+                        let merged = try facade.importFuseSignalingRecords(recordsJson: records)
+                        self.fusePeers = merged
+                        self.fuseSyncMessage = "云同步完成（\(merged.count) 台设备）"
+                        self.lastError = nil
+                    } catch {
+                        self.fuseSyncMessage = "同步解析失败：\(describeError(error))"
+                    }
+                }
+            case .failure(let err):
+                await MainActor.run {
+                    self.fuseSyncMessage = err.localizedDescriptionZh
+                }
+            }
+        }
     }
 
     func toggleTunnel() {

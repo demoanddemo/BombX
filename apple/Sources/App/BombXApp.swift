@@ -24,6 +24,10 @@ struct BombXApp: App {
     }
 
     private func handleDeepLink(_ url: URL) {
+        if FuseCloudSync.isFusePairingURL(url) {
+            _ = vm.importFuseQrUri(url.absoluteString)
+            return
+        }
         guard url.scheme?.lowercased() == "bombx" else { return }
         let host = (url.host ?? "").lowercased()
         switch host {

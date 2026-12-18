@@ -18,12 +18,14 @@ private struct BXRouteStep {
 /// What the user chose under "以后 <domain>".
 private enum BXPinChoice: Equatable {
     case line(String)
+    case fuse(deviceId: String, name: String)
     case direct
     case block
 
     var buttonTitle: String {
         switch self {
         case .line(let name): return "固定走线路「\(name)」"
+        case .fuse(_, let name): return "固定走引信设备「\(name)」"
         case .direct: return "改走直连"
         case .block: return "拦截"
         }
@@ -32,6 +34,7 @@ private enum BXPinChoice: Equatable {
     var shortText: String {
         switch self {
         case .line(let name): return "走线路「\(name)」"
+        case .fuse(_, let name): return "走引信设备「\(name)」"
         case .direct: return "直连"
         case .block: return "拦截"
         }
@@ -40,6 +43,7 @@ private enum BXPinChoice: Equatable {
     var action: RuleAction {
         switch self {
         case .line(let name): return .proxyGroup(groupId: name)
+        case .fuse(let deviceId, _): return .proxyGroup(groupId: "FUSE:\(deviceId)")
         case .direct: return .direct
         case .block: return .reject
         }
@@ -47,7 +51,7 @@ private enum BXPinChoice: Equatable {
 
     var destination: BXDestination {
         switch self {
-        case .line: return .proxy
+        case .line, .fuse: return .proxy
         case .direct: return .direct
         case .block: return .blocked
         }
@@ -313,6 +317,9 @@ struct BXRequestDetailView: View {
     private var pinChoices: [BXPinChoice] {
         var list: [BXPinChoice] = []
         if let line = pinLine { list.append(.line(line)) }
+        for peer in vm.fusePeers.prefix(3) {
+            list.append(.fuse(deviceId: peer.deviceId, name: peer.displayName))
+        }
         list.append(.direct)
         list.append(.block)
         return list

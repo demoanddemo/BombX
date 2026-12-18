@@ -366,6 +366,18 @@ struct BXStrategyView: View {
                     }
                     rowDivider
                     navRow(
+                        symbol: "bolt.horizontal.circle",
+                        title: "引信 · 设备互联",
+                        subtitle: "加密直连家里的 Mac、NAS 与局域网服务",
+                        trailing: vm.fuseSettings?.enabled == true
+                            ? (vm.fusePeers.isEmpty ? "已开启" : "\(vm.fusePeers.count) 台")
+                            : nil,
+                        trailingTint: vm.fuseSettings?.enabled == true ? BX.Palette.ember : BX.Palette.text3
+                    ) {
+                        BXFuseView(vm: vm)
+                    }
+                    rowDivider
+                    navRow(
                         symbol: "wifi",
                         title: "Wi-Fi 与网络策略",
                         subtitle: "按 Wi-Fi 或蜂窝网络自动切换分流",

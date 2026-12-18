@@ -308,6 +308,18 @@ struct BXSettingsView: View {
                     }
                     rowDivider
                     navRow(
+                        symbol: "bolt.horizontal.circle",
+                        title: "引信 · 设备互联",
+                        subtitle: "零服务器加密直连家里的 Mac 与局域网",
+                        trailing: vm.fuseSettings?.enabled == true
+                            ? (vm.fusePeers.isEmpty ? "已开启" : "\(vm.fusePeers.count) 台")
+                            : "未开启",
+                        trailingTint: vm.fuseSettings?.enabled == true ? BX.Palette.ember : BX.Palette.text3
+                    ) {
+                        BXFuseView(vm: vm)
+                    }
+                    rowDivider
+                    navRow(
                         symbol: "point.3.connected.trianglepath.dotted",
                         title: "Tailscale 内网互联",
                         subtitle: "纯 Rust 原生接入 Tailscale / Headscale",

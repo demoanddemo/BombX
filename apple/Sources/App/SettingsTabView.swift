@@ -163,6 +163,18 @@ struct SettingsTabView: View {
                     }
 
                     NavigationLink {
+                        BXFuseView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("引信 · Fuse", systemImage: "bolt.horizontal.circle")
+                            Spacer()
+                            Text(vm.fuseSettings?.enabled == true ? "\(vm.fusePeers.count) 台" : "关闭")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
                         TailscaleSettingsSubView(vm: vm)
                     } label: {
                         Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted")
