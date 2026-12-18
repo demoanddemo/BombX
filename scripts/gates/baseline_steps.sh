@@ -7,7 +7,10 @@ _members() { # print manifest paths of all workspace members
 }
 
 check_lints_opt_in() {
-  local bad=0 m
+  local bad=0 m members
+  # An empty member list (cargo missing or failing) must not pass vacuously.
+  members="$(_members)" || { echo "cargo metadata failed; cannot list workspace members"; return 1; }
+  [ -n "$members" ] || { echo "no workspace members found"; return 1; }
   while read -r m; do
     if ! python3 - "$m" <<'PY'
 import re, sys
@@ -15,7 +18,7 @@ text = open(sys.argv[1], encoding="utf-8").read()
 sys.exit(0 if re.search(r'^\[lints\]\s*\n\s*workspace\s*=\s*true', text, re.M) else 1)
 PY
     then echo "missing '[lints] workspace = true' in $m"; bad=1; fi
-  done < <(_members)
+  done <<< "$members"
   return "$bad"
 }
 
@@ -36,7 +39,19 @@ check_fixture_json() {
   return "$bad"
 }
 
+# Fails when cargo is not on PATH (e.g. a shell that did not load ~/.cargo/env).
+check_cargo_available() {
+  if command -v cargo >/dev/null 2>&1 && cargo --version; then return 0; fi
+  echo 'cargo not found on PATH. Run: source "$HOME/.cargo/env"  then re-run the gate.'
+  return 1
+}
+
 run_baseline_steps() {
+  step "[A]" "cargo available on PATH"                   check_cargo_available
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo '    cargo not found on PATH: run  source "$HOME/.cargo/env"  and re-run.'
+    finish
+  fi
   step "[A]" "cargo fmt --check"                         cargo fmt --all -- --check
   step "[A]" "clippy workspace (default features)"       cargo clippy --workspace --all-targets -- -D warnings
   step "[A]" "clippy facade data-plane only"             cargo clippy -p aether-facade --no-default-features --features data-plane --all-targets -- -D warnings
