@@ -131,6 +131,42 @@ pub fn hello_facade() -> String {
     aether_facade::hello_facade()
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ScriptNotice {
+    pub script_name: String,
+    pub title: String,
+    pub subtitle: String,
+    pub body: String,
+    pub open_url: Option<String>,
+    pub media_url: Option<String>,
+}
+
+impl From<aether_facade::ScriptNotice> for ScriptNotice {
+    fn from(n: aether_facade::ScriptNotice) -> Self {
+        Self {
+            script_name: n.script_name,
+            title: n.title,
+            subtitle: n.subtitle,
+            body: n.body,
+            open_url: n.open_url,
+            media_url: n.media_url,
+        }
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait ScriptEventSink: Send + Sync {
+    fn on_script_notification(&self, notice: ScriptNotice);
+}
+
+struct ScriptEventSinkAdapter(Box<dyn ScriptEventSink>);
+
+impl aether_facade::ScriptEventSink for ScriptEventSinkAdapter {
+    fn on_script_notification(&self, notice: aether_facade::ScriptNotice) {
+        self.0.on_script_notification(notice.into());
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct DataPlaneFacade {
     inner: aether_facade::DataPlaneFacade,
@@ -193,6 +229,12 @@ impl DataPlaneFacade {
 
     pub fn notify_memory_pressure(&self, level: MemoryPressureLevel) {
         self.inner.notify_memory_pressure(level.into());
+    }
+
+    pub fn set_script_event_sink(&self, sink: Option<Box<dyn ScriptEventSink>>) {
+        self.inner.set_script_event_sink(sink.map(|s| {
+            Box::new(ScriptEventSinkAdapter(s)) as Box<dyn aether_facade::ScriptEventSink>
+        }));
     }
 
     pub fn stop(&self) -> Result<(), AetherError> {

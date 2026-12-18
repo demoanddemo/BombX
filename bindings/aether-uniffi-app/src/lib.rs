@@ -1964,6 +1964,110 @@ impl From<aether_facade::AiConnectionTestResult> for AiConnectionTestResult {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ScriptView {
+    pub name: String,
+    pub kind: String,
+    pub origin: String,
+    pub pattern: Option<String>,
+    pub cron: Option<String>,
+    pub script_url: String,
+    pub enabled: bool,
+    pub argument: Option<String>,
+    pub requires_body: bool,
+    pub timeout_s: u32,
+    pub max_size: u32,
+    pub downloaded: bool,
+    pub sha256: Option<String>,
+    pub last_error: Option<String>,
+    pub fetched_at_ms: i64,
+}
+
+impl From<aether_facade::ScriptView> for ScriptView {
+    fn from(v: aether_facade::ScriptView) -> Self {
+        Self {
+            name: v.name,
+            kind: v.kind,
+            origin: v.origin,
+            pattern: v.pattern,
+            cron: v.cron,
+            script_url: v.script_url,
+            enabled: v.enabled,
+            argument: v.argument,
+            requires_body: v.requires_body,
+            timeout_s: v.timeout_s,
+            max_size: v.max_size,
+            downloaded: v.downloaded,
+            sha256: v.sha256,
+            last_error: v.last_error,
+            fetched_at_ms: v.fetched_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ScriptTestInput {
+    pub script_name: String,
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<HttpHeaderField>,
+    pub body: Option<String>,
+    pub status: u16,
+    pub argument: Option<String>,
+}
+
+impl From<ScriptTestInput> for aether_facade::ScriptTestInput {
+    fn from(v: ScriptTestInput) -> Self {
+        Self {
+            script_name: v.script_name,
+            url: v.url,
+            method: v.method,
+            headers: v.headers.into_iter().map(Into::into).collect(),
+            body: v.body,
+            status: v.status,
+            argument: v.argument,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ScriptRunResult {
+    pub script_name: String,
+    pub elapsed_ms: u32,
+    pub outcome: String,
+    pub logs: Vec<String>,
+    pub output_summary: Option<String>,
+}
+
+impl From<aether_facade::ScriptRunResult> for ScriptRunResult {
+    fn from(v: aether_facade::ScriptRunResult) -> Self {
+        Self {
+            script_name: v.script_name,
+            elapsed_ms: v.elapsed_ms,
+            outcome: v.outcome,
+            logs: v.logs,
+            output_summary: v.output_summary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ScriptStoreKeyView {
+    pub script_name: String,
+    pub key: String,
+    pub bytes: u32,
+}
+
+impl From<aether_facade::ScriptStoreKeyView> for ScriptStoreKeyView {
+    fn from(v: aether_facade::ScriptStoreKeyView) -> Self {
+        Self {
+            script_name: v.script_name,
+            key: v.key,
+            bytes: v.bytes,
+        }
+    }
+}
+
 impl From<aether_facade::AiConfigView> for AiConfigView {
     fn from(v: aether_facade::AiConfigView) -> Self {
         Self {
@@ -3581,6 +3685,72 @@ impl ControlPlaneFacade {
         self.inner
             .test_ai_connection(base_url, model, api_key)
             .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_scripts(&self) -> Result<Vec<ScriptView>, AetherError> {
+        self.inner
+            .list_scripts()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn set_script_enabled(
+        &self,
+        script_name: String,
+        enabled: bool,
+    ) -> Result<Vec<ScriptView>, AetherError> {
+        self.inner
+            .set_script_enabled(script_name, enabled)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn set_script_argument(
+        &self,
+        script_name: String,
+        argument: Option<String>,
+    ) -> Result<Vec<ScriptView>, AetherError> {
+        self.inner
+            .set_script_argument(script_name, argument)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn refresh_scripts(&self) -> Result<Vec<ScriptView>, AetherError> {
+        self.inner
+            .refresh_scripts()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn test_script(&self, input: ScriptTestInput) -> Result<ScriptRunResult, AetherError> {
+        self.inner
+            .test_script(input.into())
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn run_script_now(&self, script_name: String) -> Result<ScriptRunResult, AetherError> {
+        self.inner
+            .run_script_now(script_name)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn list_script_store_keys(
+        &self,
+        script_name: Option<String>,
+    ) -> Result<Vec<ScriptStoreKeyView>, AetherError> {
+        self.inner
+            .list_script_store_keys(script_name)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn clear_script_store(&self, script_name: Option<String>) -> Result<(), AetherError> {
+        self.inner
+            .clear_script_store(script_name)
             .map_err(Into::into)
     }
 

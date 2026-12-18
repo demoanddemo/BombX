@@ -159,6 +159,14 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `get_ai_config(&self) -> Result<AiConfigView, AetherError>`
 - `save_ai_config(&self, base_url: String, model: String, api_key: Option<String>, redact_credentials: bool) -> Result<AiConfigView, AetherError>`
 - `test_ai_connection(&self, base_url: String, model: String, api_key: Option<String>) -> Result<AiConnectionTestResult, AetherError>`
+- `list_scripts(&self) -> Result<Vec<ScriptView>, AetherError>`
+- `set_script_enabled(&self, script_name: String, enabled: bool) -> Result<Vec<ScriptView>, AetherError>`
+- `set_script_argument(&self, script_name: String, argument: Option<String>) -> Result<Vec<ScriptView>, AetherError>`
+- `refresh_scripts(&self) -> Result<Vec<ScriptView>, AetherError>`
+- `test_script(&self, input: ScriptTestInput) -> Result<ScriptRunResult, AetherError>`
+- `run_script_now(&self, script_name: String) -> Result<ScriptRunResult, AetherError>`
+- `list_script_store_keys(&self, script_name: Option<String>) -> Result<Vec<ScriptStoreKeyView>, AetherError>`
+- `clear_script_store(&self, script_name: Option<String>) -> Result<(), AetherError>`
 - `ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError>`
 - `apply_ai_rule_proposal(&self, added_rules: Vec<String>) -> Result<AiApplyResult, AetherError>`
 - `rollback_last_ai_edit(&self) -> Result<CompileSummary, AetherError>`
@@ -288,6 +296,10 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `ModuleAuditReport` | `module_id: Option<String>`, `name: String`, `sha256_hex: String`, `pinned_sha256: Option<String>`, `hash_locked: bool`, `hash_mismatch: bool`, `overall_risk: String`, `summary: String`, `permissions: Vec<ModulePermissionItem>` |
 | struct | `AiConfigView` | `base_url: String`, `model: String`, `api_key_set: bool`, `api_key_masked: String`, `redact_credentials: bool` |
 | struct | `AiConnectionTestResult` | `ok: bool`, `latency_ms: u32`, `message: String` |
+| struct | `ScriptView` | `name: String`, `kind: String`, `origin: String`, `pattern: Option<String>`, `cron: Option<String>`, `script_url: String`, `enabled: bool`, `argument: Option<String>`, `requires_body: bool`, `timeout_s: u32`, `max_size: u32`, `downloaded: bool`, `sha256: Option<String>`, `last_error: Option<String>`, `fetched_at_ms: i64` |
+| struct | `ScriptTestInput` | `script_name: String`, `url: String`, `method: String`, `headers: Vec<HttpHeaderField>`, `body: Option<String>`, `status: u16`, `argument: Option<String>` |
+| struct | `ScriptRunResult` | `script_name: String`, `elapsed_ms: u32`, `outcome: String`, `logs: Vec<String>`, `output_summary: Option<String>` |
+| struct | `ScriptStoreKeyView` | `script_name: String`, `key: String`, `bytes: u32` |
 | struct | `AiRuleProposal` | `used_llm: bool`, `explanation: String`, `added_rules: Vec<String>`, `diff_preview: String`, `redacted_prompt_preview: String` |
 | struct | `AiApplyResult` | `applied_count: u32`, `generation: u64`, `can_rollback: bool` |
 | struct | `AiDiagnosisReport` | `used_llm: bool`, `summary: String`, `root_cause: String`, `suggested_steps: Vec<String>`, `suggested_rule: Option<String>`, `redacted_context_preview: String` |

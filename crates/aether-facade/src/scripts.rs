@@ -15,24 +15,97 @@
 //! the generation (with a warning) and the rest still publish.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
 
-use aether_ir::http::{HttpWarning, IrHttpConfig, parse_http_sections, to_http_engine_config};
-use aether_ir::script::{IrScript, limits};
+use aether_ir::http::{
+    HttpFlavor, HttpWarning, IrHttpConfig, parse_http_sections, to_http_engine_config,
+};
+use aether_ir::script::{IrScript, IrScriptKind, limits};
 use aether_runtime::HttpEngineConfig;
-use aether_storage::{Storage, StoredScriptFile};
+use aether_script::{
+    ScriptAction, ScriptEngine, ScriptFlavor, ScriptHost, ScriptInput, ScriptKind, ScriptRequest,
+    ScriptResponse,
+};
+use aether_storage::{LogRedactor, Storage, StoredScriptFile};
+use serde::{Deserialize, Serialize};
 
 use crate::control_plane_impl::ControlPlaneState;
 use crate::gen_files::sha256_hex;
+use crate::{AetherError, ErrorCode, ScriptRunResult, ScriptTestInput, ScriptView};
 
 /// After a failed download, wait this long before trying the URL again.
 pub(crate) const RETRY_AFTER_FAILURE_MS: i64 = 10 * 60 * 1000;
 
+const OVERRIDES_KEY: &str = "script_overrides_v1";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ScriptOverride {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub argument: Option<String>,
+}
+
+pub(crate) fn load_overrides(store: &Storage) -> HashMap<String, ScriptOverride> {
+    store
+        .get_setting(OVERRIDES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_overrides(
+    store: &Storage,
+    overrides: &HashMap<String, ScriptOverride>,
+) -> Result<(), AetherError> {
+    let json = serde_json::to_string(overrides)
+        .map_err(|e| AetherError::new(ErrorCode::InternalError, e.to_string(), false))?;
+    store
+        .set_setting(OVERRIDES_KEY, &json)
+        .map_err(|e| AetherError::new(ErrorCode::StorageError, e.to_string(), true))
+}
+
+pub(crate) fn set_enabled(
+    store: &Storage,
+    script_name: &str,
+    enabled: bool,
+) -> Result<(), AetherError> {
+    let mut map = load_overrides(store);
+    map.entry(script_name.to_string()).or_default().enabled = Some(enabled);
+    save_overrides(store, &map)
+}
+
+pub(crate) fn set_argument(
+    store: &Storage,
+    script_name: &str,
+    argument: Option<&str>,
+) -> Result<(), AetherError> {
+    let mut map = load_overrides(store);
+    let cleaned = argument.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(arg) = cleaned {
+        if arg.len() > limits::MAX_ARGUMENT_BYTES {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "script argument exceeds 4 KiB limit",
+                false,
+            ));
+        }
+        map.entry(script_name.to_string()).or_default().argument = Some(arg.to_string());
+    } else if let Some(entry) = map.get_mut(script_name) {
+        entry.argument = None;
+    }
+    save_overrides(store, &map)
+}
+
 /// Script entries of the profile being compiled and of the active config
 /// (if distinct), in that order. Names stay unique across both documents.
+/// User enable/argument overrides are applied here.
 pub(crate) fn collect(state: &ControlPlaneState, profile_id: &str) -> Vec<IrScript> {
     let Some(store) = &state.storage else {
         return Vec::new();
     };
+    let overrides = load_overrides(store);
     let mut ids = vec![profile_id];
     if let Some(cfg) = state.active_config_id.as_deref()
         && cfg != profile_id
@@ -49,10 +122,263 @@ pub(crate) fn collect(state: &ControlPlaneState, profile_id: &str) -> Vec<IrScri
         };
         for mut s in parse_http_sections(&sub.raw_content, flavor).scripts {
             s.name = unique_name(&out, &s.name);
+            if let Some(ov) = overrides.get(&s.name) {
+                if let Some(en) = ov.enabled {
+                    s.enabled = en;
+                }
+                if let Some(arg) = &ov.argument {
+                    s.argument = Some(arg.clone());
+                }
+            }
             out.push(s);
         }
     }
     out
+}
+
+fn kind_label(kind: IrScriptKind) -> &'static str {
+    match kind {
+        IrScriptKind::HttpRequest => "http-request",
+        IrScriptKind::HttpResponse => "http-response",
+        IrScriptKind::Cron => "cron",
+        IrScriptKind::Generic => "generic",
+    }
+}
+
+fn origin_label(origin: HttpFlavor) -> &'static str {
+    match origin {
+        HttpFlavor::Surge => "Surge",
+        HttpFlavor::QuantumultX => "Quantumult X",
+        HttpFlavor::Loon => "Loon",
+    }
+}
+
+fn script_flavor(origin: HttpFlavor) -> ScriptFlavor {
+    match origin {
+        HttpFlavor::Surge => ScriptFlavor::Surge,
+        HttpFlavor::QuantumultX => ScriptFlavor::QuantumultX,
+        HttpFlavor::Loon => ScriptFlavor::Loon,
+    }
+}
+
+/// Builds UI views for every script in the active profile + active config.
+pub(crate) fn list_views(state: &ControlPlaneState, profile_id: &str) -> Vec<ScriptView> {
+    let Some(store) = &state.storage else {
+        return Vec::new();
+    };
+    let entries = collect(state, profile_id);
+    entries
+        .into_iter()
+        .map(|s| {
+            let file = store.load_script_file(&s.script_path).ok().flatten();
+            let valid_file = file
+                .as_ref()
+                .filter(|f| !f.body.is_empty() && sha256_hex(&f.body) == f.sha256);
+            ScriptView {
+                name: s.name,
+                kind: kind_label(s.kind).to_string(),
+                origin: origin_label(s.origin).to_string(),
+                pattern: s.pattern,
+                cron: s.cron,
+                script_url: s.script_path,
+                enabled: s.enabled,
+                argument: s.argument,
+                requires_body: s.requires_body,
+                timeout_s: s.timeout_s.unwrap_or(limits::DEFAULT_TIMEOUT_S),
+                max_size: s.max_size.unwrap_or(limits::DEFAULT_MAX_SIZE),
+                downloaded: valid_file.is_some(),
+                sha256: valid_file.map(|f| f.sha256.clone()),
+                last_error: file.as_ref().and_then(|f| f.last_error.clone()),
+                fetched_at_ms: valid_file.map_or(0, |f| f.fetched_at_ms),
+            }
+        })
+        .collect()
+}
+
+/// Runs a stored script offline in the control plane with sample input (M4.15 T13).
+pub(crate) fn dry_run(
+    state: &ControlPlaneState,
+    profile_id: &str,
+    input: &ScriptTestInput,
+) -> Result<ScriptRunResult, AetherError> {
+    let Some(store) = &state.storage else {
+        return Err(AetherError::new(
+            ErrorCode::StorageError,
+            "storage unavailable",
+            false,
+        ));
+    };
+    let entries = collect(state, profile_id);
+    let Some(entry) = entries.into_iter().find(|s| s.name == input.script_name) else {
+        return Err(AetherError::new(
+            ErrorCode::InvalidArgument,
+            format!("script not found: {}", input.script_name),
+            false,
+        ));
+    };
+    let Some(file) = store
+        .load_script_file(&entry.script_path)
+        .ok()
+        .flatten()
+        .filter(|f| !f.body.is_empty() && sha256_hex(&f.body) == f.sha256)
+    else {
+        return Err(AetherError::new(
+            ErrorCode::InvalidArgument,
+            "script body not downloaded yet; refresh scripts first",
+            true,
+        ));
+    };
+    let source = String::from_utf8(file.body).map_err(|_| {
+        AetherError::new(
+            ErrorCode::ParseFailed,
+            "script body is not valid UTF-8",
+            false,
+        )
+    })?;
+
+    let headers: Vec<(String, String)> = input
+        .headers
+        .iter()
+        .map(|h| (h.name.clone(), h.value.clone()))
+        .collect();
+    let method = if input.method.trim().is_empty() {
+        "GET".to_string()
+    } else {
+        input.method.trim().to_ascii_uppercase()
+    };
+    let url = if input.url.trim().is_empty() {
+        "https://example.com/".to_string()
+    } else {
+        input.url.trim().to_string()
+    };
+    let body_bytes = input.body.as_ref().map(|s| s.as_bytes().to_vec());
+    let flavor = script_flavor(entry.origin);
+    let arg = input
+        .argument
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(entry.argument);
+
+    let script_input = match entry.kind {
+        IrScriptKind::HttpRequest => ScriptInput {
+            name: entry.name.clone(),
+            kind: ScriptKind::Request,
+            flavor,
+            source,
+            argument: arg,
+            timeout_ms: Some(entry.timeout_s.unwrap_or(limits::DEFAULT_TIMEOUT_S) * 1000),
+            binary_body: entry.binary_body_mode,
+            request: Some(ScriptRequest {
+                url,
+                method,
+                headers,
+                body: body_bytes,
+            }),
+            response: None,
+        },
+        IrScriptKind::HttpResponse => ScriptInput {
+            name: entry.name.clone(),
+            kind: ScriptKind::Response,
+            flavor,
+            source,
+            argument: arg,
+            timeout_ms: Some(entry.timeout_s.unwrap_or(limits::DEFAULT_TIMEOUT_S) * 1000),
+            binary_body: entry.binary_body_mode,
+            request: Some(ScriptRequest {
+                url,
+                method,
+                headers: Vec::new(),
+                body: None,
+            }),
+            response: Some(ScriptResponse {
+                status: if input.status == 0 { 200 } else { input.status },
+                headers,
+                body: body_bytes,
+            }),
+        },
+        IrScriptKind::Cron | IrScriptKind::Generic => {
+            let mut si = ScriptInput::cron(entry.name.clone(), source, flavor);
+            si.argument = arg;
+            si.timeout_ms = Some(entry.timeout_s.unwrap_or(limits::DEFAULT_TIMEOUT_S) * 1000);
+            si
+        }
+    };
+
+    let engine = ScriptEngine::new(ScriptHost::offline());
+    let started = Instant::now();
+    let res = engine.run(script_input);
+    let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+    engine.shutdown();
+
+    match res {
+        Ok(out) => {
+            let (outcome, summary) = match out.action {
+                ScriptAction::Pass => (
+                    if out.done_called { "ok" } else { "pass" }.to_string(),
+                    Some("未修改请求或响应".to_string()),
+                ),
+                ScriptAction::Request(chg) => {
+                    let mut parts = Vec::new();
+                    if let Some(u) = chg.url {
+                        parts.push(format!("URL → {}", LogRedactor::redact(&u)));
+                    }
+                    if let Some(m) = chg.method {
+                        parts.push(format!("Method → {m}"));
+                    }
+                    if let Some(h) = chg.headers {
+                        parts.push(format!("{} 个请求头", h.len()));
+                    }
+                    if let Some(b) = chg.body {
+                        parts.push(format!("正文 {} B", b.len()));
+                    }
+                    ("modified".to_string(), Some(parts.join(" · ")))
+                }
+                ScriptAction::Response(chg) => {
+                    let mut parts = Vec::new();
+                    if let Some(st) = chg.status {
+                        parts.push(format!("HTTP {st}"));
+                    }
+                    if let Some(h) = chg.headers {
+                        parts.push(format!("{} 个响应头", h.len()));
+                    }
+                    if let Some(b) = chg.body {
+                        parts.push(format!("正文 {} B", b.len()));
+                    }
+                    ("modified".to_string(), Some(parts.join(" · ")))
+                }
+                ScriptAction::Respond(syn) => (
+                    "responded".to_string(),
+                    Some(format!(
+                        "直接响应 HTTP {}（{} B）",
+                        syn.status,
+                        syn.body.len()
+                    )),
+                ),
+            };
+            let logs: Vec<String> = out
+                .logs
+                .into_iter()
+                .take(50)
+                .map(|l| LogRedactor::redact(&l))
+                .collect();
+            Ok(ScriptRunResult {
+                script_name: entry.name,
+                elapsed_ms,
+                outcome,
+                logs,
+                output_summary: summary,
+            })
+        }
+        Err(err) => Ok(ScriptRunResult {
+            script_name: entry.name,
+            elapsed_ms,
+            outcome: format!("error: {}", LogRedactor::redact(&err.to_string())),
+            logs: Vec::new(),
+            output_summary: None,
+        }),
+    }
 }
 
 fn unique_name(taken: &[IrScript], base: &str) -> String {

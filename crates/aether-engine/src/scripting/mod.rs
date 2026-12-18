@@ -258,6 +258,7 @@ impl ScriptNotifier for NotifierFwd {
 /// The script engine of the tunnel and its host.
 pub struct ScriptRuntime {
     shared: Arc<Shared>,
+    encrypted_store: RwLock<Option<Arc<store::EncryptedScriptStore>>>,
     engine: OnceLock<ScriptEngine>,
     low_power: AtomicBool,
 }
@@ -288,6 +289,7 @@ impl ScriptRuntime {
                 limiter: Mutex::new(NotifyLimiter::default()),
                 dropped_total: AtomicU64::new(0),
             }),
+            encrypted_store: RwLock::new(None),
             engine: OnceLock::new(),
             low_power: AtomicBool::new(false),
         }
@@ -309,6 +311,155 @@ impl ScriptRuntime {
     pub fn set_store(&self, store: Arc<dyn ScriptStore>) {
         if let Ok(mut s) = self.shared.store.write() {
             *s = store;
+        }
+        if let Ok(mut enc) = self.encrypted_store.write() {
+            *enc = None;
+        }
+    }
+
+    /// Sets the encrypted persistent store and retains a typed handle for
+    /// `ListScriptStoreKeys` / `ClearScriptStore` IPC requests (M4.15 T13).
+    pub fn set_encrypted_store(&self, store: Arc<store::EncryptedScriptStore>) {
+        if let Ok(mut s) = self.shared.store.write() {
+            *s = Arc::clone(&store) as Arc<dyn ScriptStore>;
+        }
+        if let Ok(mut enc) = self.encrypted_store.write() {
+            *enc = Some(store);
+        }
+    }
+
+    /// Lists stored keys (names + byte lengths only, never values).
+    #[must_use]
+    pub fn list_store_keys(&self, script_name: Option<&str>) -> Vec<aether_ipc::IpcScriptStoreKey> {
+        let Some(enc) = self.encrypted_store.read().ok().and_then(|g| g.clone()) else {
+            return Vec::new();
+        };
+        enc.keys()
+            .into_iter()
+            .filter(|k| script_name.is_none_or(|n| k.script == n))
+            .map(|k| aether_ipc::IpcScriptStoreKey {
+                script_name: k.script,
+                key: k.key,
+                bytes: u32::try_from(k.value_len).unwrap_or(u32::MAX),
+            })
+            .collect()
+    }
+
+    /// Clears one script's partition or the whole store when `script_name` is `None`.
+    pub fn clear_store(&self, script_name: Option<&str>) -> bool {
+        if let Some(enc) = self.encrypted_store.read().ok().and_then(|g| g.clone()) {
+            return match script_name {
+                Some(name) => <store::EncryptedScriptStore as ScriptStore>::clear(&enc, name),
+                None => enc.clear_all(),
+            };
+        }
+        if let Some(name) = script_name
+            && let Some(s) = self.store()
+        {
+            return s.clear(name);
+        }
+        true
+    }
+
+    /// Handles v1.5 script IPC requests (`RunScriptNow`, `ListScriptStoreKeys`,
+    /// `ClearScriptStore`) in the data plane (M4.15 T13).
+    pub async fn handle_ipc(
+        self: &Arc<Self>,
+        req: &aether_ipc::IpcRequest,
+        generations: &crate::generation::GenerationStore,
+    ) -> Option<Result<aether_ipc::IpcResponse, (aether_ipc::IpcErrorCode, String)>> {
+        match req {
+            aether_ipc::IpcRequest::ListScriptStoreKeys { script_name } => {
+                let entries = self.list_store_keys(script_name.as_deref());
+                Some(Ok(aether_ipc::IpcResponse::ScriptStoreKeys { entries }))
+            }
+            aether_ipc::IpcRequest::ClearScriptStore { script_name } => {
+                if self.clear_store(script_name.as_deref()) {
+                    Some(Ok(aether_ipc::IpcResponse::Ack))
+                } else {
+                    Some(Err((
+                        aether_ipc::IpcErrorCode::Internal,
+                        "failed to clear script store".to_string(),
+                    )))
+                }
+            }
+            aether_ipc::IpcRequest::RunScriptNow { script_name } => {
+                let Some(loaded) = generations.current() else {
+                    return Some(Err((
+                        aether_ipc::IpcErrorCode::BadRequest,
+                        "no active generation".to_string(),
+                    )));
+                };
+                let Some(entry) = loaded
+                    .profile
+                    .http
+                    .as_ref()
+                    .and_then(|h| h.scripts.iter().find(|s| s.name == *script_name))
+                    .cloned()
+                else {
+                    return Some(Err((
+                        aether_ipc::IpcErrorCode::BadRequest,
+                        format!("script not found: {script_name}"),
+                    )));
+                };
+                let Some(dir) = loaded.dir.as_ref() else {
+                    return Some(Err((
+                        aether_ipc::IpcErrorCode::Internal,
+                        "generation directory unavailable".to_string(),
+                    )));
+                };
+                let path = dir.join("scripts").join(format!("{}.js", entry.sha256));
+                let Ok(source) = std::fs::read_to_string(&path) else {
+                    return Some(Err((
+                        aether_ipc::IpcErrorCode::Internal,
+                        "script body file missing".to_string(),
+                    )));
+                };
+                let mut input =
+                    ScriptInput::cron(entry.name.clone(), source, flavor_of(entry.origin));
+                input.argument = entry.argument.clone();
+                input.timeout_ms = Some(entry.timeout_ms);
+                let rt = Arc::clone(self);
+                let name_copy = entry.name.clone();
+                let started = Instant::now();
+                let res = tokio::task::spawn_blocking(move || rt.run_blocking(input)).await;
+                let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+                match res {
+                    Ok(Ok(out)) => {
+                        let logs: Vec<String> = out
+                            .logs
+                            .into_iter()
+                            .take(50)
+                            .map(|l| crate::logfile::redact(&l))
+                            .collect();
+                        Some(Ok(aether_ipc::IpcResponse::ScriptRun {
+                            result: aether_ipc::IpcScriptRunResult {
+                                script_name: name_copy,
+                                elapsed_ms,
+                                outcome: if out.done_called {
+                                    "ok".to_string()
+                                } else {
+                                    "pass".to_string()
+                                },
+                                logs,
+                            },
+                        }))
+                    }
+                    Ok(Err(err)) => Some(Ok(aether_ipc::IpcResponse::ScriptRun {
+                        result: aether_ipc::IpcScriptRunResult {
+                            script_name: name_copy,
+                            elapsed_ms,
+                            outcome: format!("error: {}", crate::logfile::redact(&err.to_string())),
+                            logs: Vec::new(),
+                        },
+                    })),
+                    Err(e) => Some(Err((
+                        aether_ipc::IpcErrorCode::Internal,
+                        format!("script worker join error: {e}"),
+                    ))),
+                }
+            }
+            _ => None,
         }
     }
 

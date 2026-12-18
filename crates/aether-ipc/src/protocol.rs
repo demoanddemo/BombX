@@ -68,6 +68,18 @@ pub enum IpcRequest {
     ClearMitmBypass {
         host: Option<String>,
     },
+    /// v1.5 (ADR-0023): manually run a named script (typically cron) now.
+    RunScriptNow {
+        script_name: String,
+    },
+    /// v1.5 (ADR-0024): list stored script keys (names + byte lengths only, never values).
+    ListScriptStoreKeys {
+        script_name: Option<String>,
+    },
+    /// v1.5: clear one script's store partition, or `None` = clear everything.
+    ClearScriptStore {
+        script_name: Option<String>,
+    },
 }
 
 /// Frame sent from the data plane to the control plane.
@@ -129,6 +141,14 @@ pub enum IpcResponse {
     /// v1.5.
     MitmStatus {
         status: IpcMitmStatus,
+    },
+    /// v1.5: reply to `RunScriptNow`.
+    ScriptRun {
+        result: IpcScriptRunResult,
+    },
+    /// v1.5: reply to `ListScriptStoreKeys` (keys + byte sizes only).
+    ScriptStoreKeys {
+        entries: Vec<IpcScriptStoreKey>,
     },
 }
 
@@ -370,6 +390,24 @@ pub struct IpcMitmBypass {
     pub host: String,
     pub until_ms: u64,
     pub reason: String,
+}
+
+/// v1.5 (ADR-0023): result of `RunScriptNow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcScriptRunResult {
+    pub script_name: String,
+    pub elapsed_ms: u32,
+    pub outcome: String,
+    /// Redacted `console.*` lines (each <= 1 KiB, at most 50 lines).
+    pub logs: Vec<String>,
+}
+
+/// v1.5 (ADR-0024): one key in the encrypted script store (no value).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcScriptStoreKey {
+    pub script_name: String,
+    pub key: String,
+    pub bytes: u32,
 }
 
 /// v1.4: the smart-routing part of a decision record (spec S8).

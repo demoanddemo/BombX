@@ -120,6 +120,11 @@ final class AetherViewModel: ObservableObject {
     @Published var logSettings: LogSettings? = nil
     @Published var logDays: [LogDay] = []
     @Published var networkHistory: NetworkHistoryView? = nil
+    // M4.15 T13 scripts
+    @Published var scripts: [ScriptView] = []
+    @Published var scriptStoreKeys: [ScriptStoreKeyView] = []
+    @Published var lastScriptRun: ScriptRunResult? = nil
+    @Published var isRunningScript: Bool = false
     /// Wi-Fi name the app itself read (works with the VPN off).
     @Published var currentWifiName: String? = nil
     /// Short success notice shown as a banner on any page.
@@ -210,6 +215,7 @@ final class AetherViewModel: ObservableObject {
             self.localProxyConfig = try facade.getLocalProxyConfig()
             self.takeoverMode = try facade.getTakeoverMode()
             self.httpRules = (try? facade.listHttpRules()) ?? self.httpRules
+            self.scripts = (try? facade.listScripts()) ?? self.scripts
             self.configFiles = try facade.listConfigFiles()
             self.modules = try facade.listModules()
             self.probeMethod = try facade.getProbeMethod()
@@ -2313,6 +2319,133 @@ final class AetherViewModel: ObservableObject {
     fileprivate func receiveMemoryWarning(level: MemoryPressureLevel, bytes: UInt64) {
         let mib = Double(bytes) / (1024.0 * 1024.0)
         self.memoryWarning = String(format: "Tunnel memory %@ (%.1f MiB)", "\(level)", mib)
+    }
+
+    // MARK: - M4.15 T13 Scripts
+
+    func loadScripts() {
+        guard let facade else { return }
+        if let list = try? facade.listScripts() {
+            self.scripts = list
+        }
+    }
+
+    func setScriptEnabled(name: String, enabled: Bool) {
+        guard let facade else { return }
+        do {
+            _ = try facade.setScriptEnabled(scriptName: name, enabled: enabled)
+            self.scripts = (try? facade.listScripts()) ?? self.scripts
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func setScriptArgument(name: String, argument: String) {
+        guard let facade else { return }
+        let trimmed = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try facade.setScriptArgument(scriptName: name, argument: trimmed.isEmpty ? nil : trimmed)
+            self.scripts = (try? facade.listScripts()) ?? self.scripts
+            self.toastMessage = "已保存脚本参数"
+            self.lastError = nil
+        } catch {
+            self.lastError = describeError(error)
+        }
+    }
+
+    func refreshScripts() {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        self.isBusy = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.refreshScripts() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let list):
+                    self.scripts = list
+                    self.toastMessage = "脚本已刷新（\(list.count) 个）"
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func testScript(input: ScriptTestInput) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        nonisolated(unsafe) let req = input
+        self.isRunningScript = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.testScript(input: req) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isRunningScript = false
+                switch result {
+                case .success(let run):
+                    self.lastScriptRun = run
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func runScriptNow(name: String) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        self.isRunningScript = true
+        self.lastError = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.runScriptNow(scriptName: name) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isRunningScript = false
+                switch result {
+                case .success(let run):
+                    self.lastScriptRun = run
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
+    }
+
+    func loadScriptStoreKeys() {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.listScriptStoreKeys(scriptName: nil) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if case .success(let keys) = result {
+                    self.scriptStoreKeys = keys
+                }
+            }
+        }
+    }
+
+    func clearScriptStore(scriptName: String?) {
+        guard let facade else { return }
+        nonisolated(unsafe) let f = facade
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try f.clearScriptStore(scriptName: scriptName) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success:
+                    self.toastMessage = scriptName.map { "已清空「\($0)」存储" } ?? "已清空全部脚本存储"
+                    self.loadScriptStoreKeys()
+                case .failure(let err):
+                    self.lastError = describeError(err)
+                }
+            }
+        }
     }
 }
 

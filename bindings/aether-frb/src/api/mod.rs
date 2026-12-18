@@ -710,6 +710,55 @@ impl FrbControlPlane {
         self.inner.test_ai_connection(base_url, model, api_key)
     }
 
+    pub fn list_scripts(&self) -> Result<Vec<aether_facade::ScriptView>, AetherError> {
+        self.inner.list_scripts()
+    }
+
+    pub fn set_script_enabled(
+        &self,
+        script_name: String,
+        enabled: bool,
+    ) -> Result<Vec<aether_facade::ScriptView>, AetherError> {
+        self.inner.set_script_enabled(script_name, enabled)
+    }
+
+    pub fn set_script_argument(
+        &self,
+        script_name: String,
+        argument: Option<String>,
+    ) -> Result<Vec<aether_facade::ScriptView>, AetherError> {
+        self.inner.set_script_argument(script_name, argument)
+    }
+
+    pub fn refresh_scripts(&self) -> Result<Vec<aether_facade::ScriptView>, AetherError> {
+        self.inner.refresh_scripts()
+    }
+
+    pub fn test_script(
+        &self,
+        input: aether_facade::ScriptTestInput,
+    ) -> Result<aether_facade::ScriptRunResult, AetherError> {
+        self.inner.test_script(input)
+    }
+
+    pub fn run_script_now(
+        &self,
+        script_name: String,
+    ) -> Result<aether_facade::ScriptRunResult, AetherError> {
+        self.inner.run_script_now(script_name)
+    }
+
+    pub fn list_script_store_keys(
+        &self,
+        script_name: Option<String>,
+    ) -> Result<Vec<aether_facade::ScriptStoreKeyView>, AetherError> {
+        self.inner.list_script_store_keys(script_name)
+    }
+
+    pub fn clear_script_store(&self, script_name: Option<String>) -> Result<(), AetherError> {
+        self.inner.clear_script_store(script_name)
+    }
+
     pub fn ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError> {
         self.inner.ai_propose_rule_edit(instruction)
     }

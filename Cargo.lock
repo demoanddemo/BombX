@@ -105,6 +105,7 @@ dependencies = [
  "aether-ir",
  "aether-rules",
  "aether-runtime",
+ "aether-script",
  "aether-storage",
  "base64 0.22.1",
  "p12-keystore",

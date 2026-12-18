@@ -63,6 +63,18 @@ impl IpcHandler for EchoHandler {
                     },
                 }),
                 IpcRequest::ClearMitmBypass { .. } => Ok(IpcResponse::Ack),
+                IpcRequest::RunScriptNow { script_name } => Ok(IpcResponse::ScriptRun {
+                    result: aether_ipc::IpcScriptRunResult {
+                        script_name,
+                        elapsed_ms: 0,
+                        outcome: "ok".to_string(),
+                        logs: Vec::new(),
+                    },
+                }),
+                IpcRequest::ListScriptStoreKeys { .. } => Ok(IpcResponse::ScriptStoreKeys {
+                    entries: Vec::new(),
+                }),
+                IpcRequest::ClearScriptStore { .. } => Ok(IpcResponse::Ack),
             }
         })
     }

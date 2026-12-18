@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Network
 import NetworkExtension
+import UserNotifications
 import os.log
 import AetherKit
 
@@ -153,6 +154,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     ipcEndpoint: ipcEndpoint,
                     isMobileConstrained: Self.isMobileConstrained
                 )
+                dp.setScriptEventSink(sink: TunnelScriptNotifier())
                 self.facade = dp
 
                 self.startPacketFlowBridge()
@@ -329,10 +331,37 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         watchdog?.stop()
         watchdog = nil
+        facade?.setScriptEventSink(sink: nil)
         try? facade?.stop()
         facade = nil
         closeBridgeFds()
         logger.info("BombX PacketTunnel stopped")
         completionHandler()
+    }
+}
+
+/// M4.15 T13: Forwards `$notification.post` calls from Rust scripts to the OS
+/// local notification center. Never blocks the tunnel thread.
+private final class TunnelScriptNotifier: ScriptEventSink, @unchecked Sendable {
+    func onScriptNotification(notice: ScriptNotice) {
+        let content = UNMutableNotificationContent()
+        content.title = notice.title.isEmpty ? notice.scriptName : notice.title
+        if !notice.subtitle.isEmpty {
+            content.subtitle = notice.subtitle
+        }
+        content.body = notice.body
+        content.sound = .default
+        if let openUrl = notice.openUrl, !openUrl.isEmpty {
+            content.userInfo["open_url"] = openUrl
+        }
+        if let mediaUrl = notice.mediaUrl, !mediaUrl.isEmpty {
+            content.userInfo["media_url"] = mediaUrl
+        }
+        let req = UNNotificationRequest(
+            identifier: "bombx.script.\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 }

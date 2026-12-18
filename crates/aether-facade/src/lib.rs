@@ -1379,6 +1379,58 @@ pub struct AiConnectionTestResult {
     pub message: String,
 }
 
+/// One script entry in the active configuration (M4.15 T13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptView {
+    pub name: String,
+    /// `"http-request"`, `"http-response"`, or `"cron"`.
+    pub kind: String,
+    /// `"Surge"`, `"Shadowrocket"`, `"Quantumult X"`, or `"Loon"`.
+    pub origin: String,
+    pub pattern: Option<String>,
+    pub cron: Option<String>,
+    pub script_url: String,
+    pub enabled: bool,
+    pub argument: Option<String>,
+    pub requires_body: bool,
+    pub timeout_s: u32,
+    pub max_size: u32,
+    pub downloaded: bool,
+    pub sha256: Option<String>,
+    pub last_error: Option<String>,
+    pub fetched_at_ms: i64,
+}
+
+/// Input for an offline dry-run test of a script (M4.15 T13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptTestInput {
+    pub script_name: String,
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<HttpHeaderField>,
+    pub body: Option<String>,
+    pub status: u16,
+    pub argument: Option<String>,
+}
+
+/// Output of `test_script` or `run_script_now` (M4.15 T13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRunResult {
+    pub script_name: String,
+    pub elapsed_ms: u32,
+    pub outcome: String,
+    pub logs: Vec<String>,
+    pub output_summary: Option<String>,
+}
+
+/// One key in the tunnel's encrypted script store (no value, M4.15 T13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptStoreKeyView {
+    pub script_name: String,
+    pub key: String,
+    pub bytes: u32,
+}
+
 /// Natural-language rule edit proposal with structured diff preview (PRD Phase P3).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiRuleProposal {
@@ -4595,7 +4647,7 @@ mod control_plane_impl {
         }
     }
 
-    fn send_ipc_oneshot(
+    pub(crate) fn send_ipc_oneshot(
         endpoint: &str,
         req: aether_ipc::IpcRequest,
     ) -> Result<aether_ipc::IpcResponse, AetherError> {
@@ -10355,6 +10407,207 @@ impl ControlPlaneFacade {
         ))
     }
 
+    /// Lists every script in the active profile and active config (M4.15 T13).
+    pub fn list_scripts(&self) -> Result<Vec<ScriptView>, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let Some(pid) = guard.active_profile_id.as_deref() else {
+            return Ok(Vec::new());
+        };
+        Ok(scripts::list_views(&guard, pid))
+    }
+
+    /// Enables or disables a named script and recompiles the active profile (M4.15 T13).
+    pub fn set_script_enabled(
+        &self,
+        script_name: String,
+        enabled: bool,
+    ) -> Result<Vec<ScriptView>, AetherError> {
+        let profile_id = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let Some(store) = guard.storage.as_ref() else {
+                return Err(AetherError::new(
+                    ErrorCode::StorageError,
+                    "storage unavailable",
+                    false,
+                ));
+            };
+            scripts::set_enabled(store, &script_name, enabled)?;
+            guard.active_profile_id.clone()
+        };
+        if let Some(pid) = profile_id {
+            let _ = self.compile_and_activate(pid)?;
+        }
+        self.list_scripts()
+    }
+
+    /// Sets or clears a user argument override for a named script and recompiles (M4.15 T13).
+    pub fn set_script_argument(
+        &self,
+        script_name: String,
+        argument: Option<String>,
+    ) -> Result<Vec<ScriptView>, AetherError> {
+        let profile_id = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let Some(store) = guard.storage.as_ref() else {
+                return Err(AetherError::new(
+                    ErrorCode::StorageError,
+                    "storage unavailable",
+                    false,
+                ));
+            };
+            scripts::set_argument(store, &script_name, argument.as_deref())?;
+            guard.active_profile_id.clone()
+        };
+        if let Some(pid) = profile_id {
+            let _ = self.compile_and_activate(pid)?;
+        }
+        self.list_scripts()
+    }
+
+    /// Forces a fresh download of all enabled scripts in the active profile and recompiles (M4.15 T13).
+    pub fn refresh_scripts(&self) -> Result<Vec<ScriptView>, AetherError> {
+        let (profile_id, urls) = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let Some(pid) = guard.active_profile_id.clone() else {
+                return Ok(Vec::new());
+            };
+            let entries = scripts::collect(&guard, &pid);
+            let mut seen = std::collections::HashSet::new();
+            let mut urls = Vec::new();
+            for e in entries {
+                if seen.insert(e.script_path.clone()) {
+                    urls.push(e.script_path);
+                }
+            }
+            (pid, urls)
+        };
+        if !urls.is_empty() {
+            let fetched = sub_fetch::fetch_script_bodies(urls);
+            let now_ms = i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis()),
+            )
+            .unwrap_or(i64::MAX);
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            if let Some(store) = guard.storage.as_ref() {
+                scripts::store_downloads(store, fetched, now_ms);
+            }
+        }
+        let _ = self.compile_and_activate(profile_id)?;
+        self.list_scripts()
+    }
+
+    /// Runs a stored script offline in the control plane with sample input (M4.15 T13).
+    pub fn test_script(&self, input: ScriptTestInput) -> Result<ScriptRunResult, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let Some(pid) = guard.active_profile_id.as_deref() else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "no active profile",
+                false,
+            ));
+        };
+        scripts::dry_run(&guard, pid, &input)
+    }
+
+    /// Asks the running tunnel to execute a named script (typically cron) now via IPC (M4.15 T13).
+    pub fn run_script_now(&self, script_name: String) -> Result<ScriptRunResult, AetherError> {
+        match control_plane_impl::send_ipc_oneshot(
+            &self.ipc_endpoint,
+            aether_ipc::IpcRequest::RunScriptNow { script_name },
+        )? {
+            aether_ipc::IpcResponse::ScriptRun { result } => Ok(ScriptRunResult {
+                script_name: result.script_name,
+                elapsed_ms: result.elapsed_ms,
+                outcome: result.outcome,
+                logs: result.logs,
+                output_summary: None,
+            }),
+            other => Err(AetherError::new(
+                ErrorCode::IpcProtocolMismatch,
+                format!("unexpected IPC reply to RunScriptNow: {other:?}"),
+                true,
+            )),
+        }
+    }
+
+    /// Lists stored keys (names and byte sizes only) in the tunnel's encrypted script store (M4.15 T13).
+    pub fn list_script_store_keys(
+        &self,
+        script_name: Option<String>,
+    ) -> Result<Vec<ScriptStoreKeyView>, AetherError> {
+        match control_plane_impl::send_ipc_oneshot(
+            &self.ipc_endpoint,
+            aether_ipc::IpcRequest::ListScriptStoreKeys { script_name },
+        )? {
+            aether_ipc::IpcResponse::ScriptStoreKeys { entries } => Ok(entries
+                .into_iter()
+                .map(|e| ScriptStoreKeyView {
+                    script_name: e.script_name,
+                    key: e.key,
+                    bytes: e.bytes,
+                })
+                .collect()),
+            other => Err(AetherError::new(
+                ErrorCode::IpcProtocolMismatch,
+                format!("unexpected IPC reply to ListScriptStoreKeys: {other:?}"),
+                true,
+            )),
+        }
+    }
+
+    /// Clears one script's store partition, or `None` to clear all script storage (M4.15 T13).
+    pub fn clear_script_store(&self, script_name: Option<String>) -> Result<(), AetherError> {
+        match control_plane_impl::send_ipc_oneshot(
+            &self.ipc_endpoint,
+            aether_ipc::IpcRequest::ClearScriptStore { script_name },
+        )? {
+            aether_ipc::IpcResponse::Ack => Ok(()),
+            other => Err(AetherError::new(
+                ErrorCode::IpcProtocolMismatch,
+                format!("unexpected IPC reply to ClearScriptStore: {other:?}"),
+                true,
+            )),
+        }
+    }
+
     /// Generates a structured rule-edit proposal with diff preview from natural language.
     pub fn ai_propose_rule_edit(&self, instruction: String) -> Result<AiRuleProposal, AetherError> {
         let guard = self.state.lock().map_err(|_| {
@@ -10573,6 +10826,19 @@ mod data_plane_impl {
                             "HTTP / MITM request not handled".to_string(),
                         ))
                     }
+                    req @ (IpcRequest::RunScriptNow { .. }
+                    | IpcRequest::ListScriptStoreKeys { .. }
+                    | IpcRequest::ClearScriptStore { .. }) => {
+                        aether_engine::scripting::ScriptRuntime::global()
+                            .handle_ipc(&req, &self.generations)
+                            .await
+                            .unwrap_or_else(|| {
+                                Err((
+                                    IpcErrorCode::Internal,
+                                    "script request not handled".to_string(),
+                                ))
+                            })
+                    }
                     req @ (IpcRequest::GetSmartStatus { .. }
                     | IpcRequest::GetNodeStats { .. }
                     | IpcRequest::ProbeNode { .. }) => {
@@ -10785,7 +11051,7 @@ mod data_plane_impl {
         ) {
             Ok(key) => {
                 let path = store::EncryptedScriptStore::path_in(shared_dir);
-                scripts.set_store(Arc::new(store::EncryptedScriptStore::new(path, &key)));
+                scripts.set_encrypted_store(Arc::new(store::EncryptedScriptStore::new(path, &key)));
             }
             Err(e) => {
                 if e.code != crate::ErrorCode::Unsupported {

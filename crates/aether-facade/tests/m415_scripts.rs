@@ -373,3 +373,62 @@ fn scripts_of_the_active_config_join_the_node_profile() {
     assert_eq!(s[0].name, "From Config");
     assert!(gen_dir.join(format!("scripts/{}.js", sha(&body))).is_file());
 }
+
+#[test]
+fn t13_list_enable_argument_and_dry_run_test_script() {
+    use aether_facade::ScriptTestInput;
+
+    let srv = Server::start();
+    let body = br#"
+        console.log("arg=" + $argument);
+        const obj = JSON.parse($response.body);
+        obj.stripped = true;
+        $done({ body: JSON.stringify(obj) });
+    "#;
+    srv.set("/strip.js", 200, body);
+    let doc = format!(
+        "{SURGE_HEAD}[Script]\n\
+         StripAds = type=http-response,pattern=^https://api\\.example\\.com/,requires-body=1,script-path={}\n",
+        srv.url("/strip.js")
+    );
+    let dir = base();
+    let f = facade(&dir);
+    let _ = import_and_compile(&dir, &f, doc);
+
+    let list = f.list_scripts().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "StripAds");
+    assert_eq!(list[0].kind, "http-response");
+    assert!(list[0].enabled);
+    assert!(list[0].downloaded);
+
+    // Override argument and dry-run test offline.
+    let updated = f
+        .set_script_argument("StripAds".into(), Some("mode=strict".into()))
+        .unwrap();
+    assert_eq!(updated[0].argument.as_deref(), Some("mode=strict"));
+
+    let run = f
+        .test_script(ScriptTestInput {
+            script_name: "StripAds".into(),
+            url: "https://api.example.com/feed".into(),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: Some(r#"{"ok":1}"#.into()),
+            status: 200,
+            argument: None,
+        })
+        .unwrap();
+    assert_eq!(run.outcome, "modified");
+    assert!(run.logs.iter().any(|l| l.contains("arg=mode=strict")));
+
+    // Disable script and confirm it drops out of the compiled generation.
+    let disabled = f.set_script_enabled("StripAds".into(), false).unwrap();
+    assert!(!disabled[0].enabled);
+    let gen_dir = current_dir(&dir.join("shared"));
+    let rt = aether_runtime::decode_runtime_profile(
+        &std::fs::read(gen_dir.join("runtime.bin")).unwrap(),
+    )
+    .unwrap();
+    assert!(rt.http.is_none_or(|h| h.scripts.is_empty()));
+}

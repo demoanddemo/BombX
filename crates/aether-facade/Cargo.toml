@@ -31,6 +31,7 @@ control-plane = [
     "dep:base64",
     "dep:time",
     "dep:regex-lite",
+    "dep:aether-script",
 ]
 # Tests only: keep the MITM CA private key in process memory instead of the
 # Apple Keychain, so the CA flow runs in `cargo test` on every platform
@@ -52,6 +53,7 @@ serde.workspace = true
 tokio.workspace = true
 aether-runtime = { workspace = true, optional = true }
 aether-ir = { workspace = true, optional = true }
+aether-script = { workspace = true, optional = true }
 regex-lite = { workspace = true, optional = true }
 aether-storage = { workspace = true, optional = true }
 aether-engine = { workspace = true, optional = true }

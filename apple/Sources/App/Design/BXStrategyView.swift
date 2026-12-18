@@ -346,6 +346,15 @@ struct BXStrategyView: View {
                     }
                     rowDivider
                     navRow(
+                        symbol: "terminal",
+                        title: "脚本",
+                        subtitle: "请求/响应/定时脚本开关、参数、试运行与存储",
+                        trailing: vm.scripts.isEmpty ? nil : "\(vm.scripts.filter(\.enabled).count)/\(vm.scripts.count)"
+                    ) {
+                        ScriptsView(vm: vm)
+                    }
+                    rowDivider
+                    navRow(
                         symbol: "chevron.left.forwardslash.chevron.right",
                         title: "安全模块",
                         subtitle: "模块开关、权限审计与 SHA-256 锁定",

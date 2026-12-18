@@ -22,9 +22,9 @@ pub use codec::{
 pub use protocol::{
     ClientFrame, IpcConnectionSummary, IpcConnectionTrace, IpcErrorCode, IpcEvent, IpcFailPhase,
     IpcHostSource, IpcHttpRecord, IpcMitmBypass, IpcMitmReason, IpcMitmStatus, IpcMitmTrace,
-    IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, IpcScriptExec, IpcSmartCandidate,
-    IpcSmartChoice, IpcSmartGroupStatus, IpcSmartNodeStats, IpcSmartReason, IpcSmartRetry,
-    IpcSmartTrace, NodeHealthSnapshot, PressureLevel, ServerFrame,
+    IpcRequest, IpcResolveTrace, IpcResponse, IpcRouteKind, IpcScriptExec, IpcScriptRunResult,
+    IpcScriptStoreKey, IpcSmartCandidate, IpcSmartChoice, IpcSmartGroupStatus, IpcSmartNodeStats,
+    IpcSmartReason, IpcSmartRetry, IpcSmartTrace, NodeHealthSnapshot, PressureLevel, ServerFrame,
 };
 
 /// Wire protocol version carried in byte 4 of every frame.
