@@ -9,7 +9,7 @@ import AetherKit
 struct BXConfigPreset: Identifiable {
     enum Source {
         case builtin(fileName: String, content: String)
-        case remote(url: String)
+        case remote(cdnUrl: String, githubUrl: String)
     }
 
     let id: String
@@ -66,33 +66,45 @@ enum BXConfigPresetCatalog {
             id: "johnshall-cnip-ad",
             title: "Johnshall · 国内 IP 直连 + 去广告",
             subtitle: "社区热门 Shadowrocket 规则配置，国内直连 + 广告拦截",
-            tag: "GitHub",
+            tag: "CDN",
             fileName: "Johnshall-国内直连去广告.conf",
-            source: .remote(url: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_cnip_ad.conf")
+            source: .remote(
+                cdnUrl: "https://cdn.jsdelivr.net/gh/Johnshall/Shadowrocket-ADBlock-Rules-Forever@release/sr_cnip_ad.conf",
+                githubUrl: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_cnip_ad.conf"
+            )
         ),
         BXConfigPreset(
             id: "johnshall-banlist-ad",
             title: "Johnshall · 黑名单分流 + 去广告",
             subtitle: "Top500 黑名单模式，命中列表走代理，其余直连并去广告",
-            tag: "GitHub",
+            tag: "CDN",
             fileName: "Johnshall-黑名单去广告.conf",
-            source: .remote(url: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_top500_banlist_ad.conf")
+            source: .remote(
+                cdnUrl: "https://cdn.jsdelivr.net/gh/Johnshall/Shadowrocket-ADBlock-Rules-Forever@release/sr_top500_banlist_ad.conf",
+                githubUrl: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_top500_banlist_ad.conf"
+            )
         ),
         BXConfigPreset(
             id: "johnshall-whitelist-ad",
             title: "Johnshall · 白名单分流 + 去广告",
             subtitle: "Top500 白名单模式，国内站点直连，其余走代理并去广告",
-            tag: "GitHub",
+            tag: "CDN",
             fileName: "Johnshall-白名单去广告.conf",
-            source: .remote(url: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_top500_whitelist_ad.conf")
+            source: .remote(
+                cdnUrl: "https://cdn.jsdelivr.net/gh/Johnshall/Shadowrocket-ADBlock-Rules-Forever@release/sr_top500_whitelist_ad.conf",
+                githubUrl: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_top500_whitelist_ad.conf"
+            )
         ),
         BXConfigPreset(
             id: "johnshall-backcn-ad",
             title: "Johnshall · 海外回国分流 + 去广告",
             subtitle: "适合身在海外，将国内音视频服务指向代理、其余直连",
-            tag: "GitHub",
+            tag: "CDN",
             fileName: "Johnshall-回国去广告.conf",
-            source: .remote(url: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_backcn_ad.conf")
+            source: .remote(
+                cdnUrl: "https://cdn.jsdelivr.net/gh/Johnshall/Shadowrocket-ADBlock-Rules-Forever@release/sr_backcn_ad.conf",
+                githubUrl: "https://raw.githubusercontent.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever/release/sr_backcn_ad.conf"
+            )
         ),
     ]
 
@@ -257,18 +269,22 @@ struct BXConfigPresetsSheet: View {
     @ObservedObject var vm: AetherViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var importedIds: Set<String> = []
+    @State private var useCdnMirror: Bool = true
+    @State private var customUrl: String = ""
+    @State private var customName: String = ""
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: BX.Metric.gap) {
-                    Text("以下均为纯分流与去广告规则模板，不包含任何代理节点。导入后会出现在「本地配置」中，可随时切换或删除。")
+                    Text("以下均为纯分流与去广告规则模板，不包含任何代理节点。导入后会出现在「本地配置」中，可随时切换、更新或删除。")
                         .font(BX.Typo.note)
                         .foregroundStyle(BX.Palette.text2)
                         .padding(.horizontal, 4)
 
+                    customUrlSection
                     presetSection(title: "内置规则模板（离线即时导入）", items: BXConfigPresetCatalog.builtinPresets)
-                    presetSection(title: "开源社区热门配置（在线下载）", items: BXConfigPresetCatalog.communityPresets)
+                    communitySection
                 }
                 .padding(.horizontal, BX.Metric.pagePadding)
                 .padding(.top, 12)
@@ -282,6 +298,72 @@ struct BXConfigPresetsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var customUrlSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("手动填入地址下载 / 更新")
+                .font(BX.Typo.section)
+                .foregroundStyle(BX.Palette.text2)
+                .padding(.leading, 4)
+            BXCard(padding: 16) {
+                TextField("粘贴 .conf / .yaml / .json 配置地址", text: $customUrl)
+                    .font(BX.Typo.body)
+                    .foregroundStyle(BX.Palette.text)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    #endif
+                Divider().overlay(BX.Palette.divider)
+                TextField("配置名称（可选，如 my-rules.conf）", text: $customName)
+                    .font(BX.Typo.body)
+                    .foregroundStyle(BX.Palette.text)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                Button {
+                    BXHaptics.tap()
+                    let url = customUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let name = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    vm.addSubscriptionUrl(url: url, name: name.isEmpty ? nil : name, userAgent: nil)
+                    customUrl = ""
+                    customName = ""
+                } label: {
+                    HStack(spacing: 6) {
+                        if vm.isBusy { ProgressView().controlSize(.small) }
+                        Text(vm.isBusy ? "下载中..." : "下载并导入")
+                    }
+                }
+                .buttonStyle(BXCapsuleButtonStyle(tone: .primary))
+                .disabled(vm.isBusy || customUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private var communitySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("开源社区热门配置（在线下载）")
+                .font(BX.Typo.section)
+                .foregroundStyle(BX.Palette.text2)
+                .padding(.leading, 4)
+            BXSegmented(
+                options: [(true, "jsDelivr 加速源"), (false, "GitHub 原源")],
+                selection: $useCdnMirror,
+                accessibilityTitle: "下载源"
+            )
+            BXCard(padding: 0) {
+                VStack(spacing: 0) {
+                    ForEach(Array(BXConfigPresetCatalog.communityPresets.enumerated()), id: \.element.id) { index, preset in
+                        if index > 0 {
+                            Divider().overlay(BX.Palette.divider).padding(.leading, 16)
+                        }
+                        presetRow(preset)
+                    }
                 }
             }
         }
@@ -360,8 +442,12 @@ struct BXConfigPresetsSheet: View {
         switch preset.source {
         case .builtin(let fileName, let content):
             vm.importSubscription(rawContent: content, sourceUrl: fileName)
-        case .remote(let url):
-            vm.addSubscriptionUrl(url: url, name: preset.fileName, userAgent: nil)
+        case .remote(let cdnUrl, let githubUrl):
+            vm.addSubscriptionUrl(
+                url: useCdnMirror ? cdnUrl : githubUrl,
+                name: preset.fileName,
+                userAgent: nil
+            )
         }
     }
 }

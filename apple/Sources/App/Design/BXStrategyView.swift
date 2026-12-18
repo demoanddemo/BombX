@@ -46,6 +46,7 @@ struct BXStrategyView: View {
     @State private var showUrlImportSheet = false
     @State private var showQRScanner = false
     @State private var importUrlText = ""
+    @State private var importNameText = ""
     @State private var detailConfig: ConfigFileView? = nil
     @State private var deleteTarget: ConfigFileView? = nil
 
@@ -801,6 +802,23 @@ struct BXStrategyView: View {
                 } label: {
                     Label("查看与编辑", systemImage: "doc.text")
                 }
+                if let sub,
+                   let url = sub.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   url.hasPrefix("http://") || url.hasPrefix("https://")
+                {
+                    Button {
+                        vm.refreshSubscription(profileId: cfg.profileId)
+                    } label: {
+                        Label("从原地址更新", systemImage: "arrow.clockwise")
+                    }
+                }
+                Button {
+                    importUrlText = sub?.sourceUrl ?? ""
+                    importNameText = cfg.name
+                    showUrlImportSheet = true
+                } label: {
+                    Label("填入地址更新", systemImage: "link")
+                }
                 Divider()
                 Button(role: .destructive) {
                     deleteTarget = cfg
@@ -924,24 +942,39 @@ struct BXStrategyView: View {
     private var urlImportSheet: some View {
         NavigationStack {
             Form {
-                Section("从 URL 导入配置或订阅") {
+                Section("从 URL 下载或更新配置") {
                     TextField("https://example.com/config.conf", text: $importUrlText)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         #endif
                         .autocorrectionDisabled()
+                    TextField("名称（可选）", text: $importNameText)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
                 }
             }
-            .navigationTitle("导入配置")
+            .navigationTitle("按地址下载配置")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showUrlImportSheet = false }
+                    Button("取消") {
+                        importUrlText = ""
+                        importNameText = ""
+                        showUrlImportSheet = false
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("下载") {
-                        vm.addSubscriptionUrl(url: importUrlText, name: nil, userAgent: nil)
+                        let name = importNameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        vm.addSubscriptionUrl(
+                            url: importUrlText,
+                            name: name.isEmpty ? nil : name,
+                            userAgent: nil
+                        )
                         importUrlText = ""
+                        importNameText = ""
                         showUrlImportSheet = false
                     }
                     .disabled(importUrlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -21,7 +21,7 @@ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB safety cap
 /// Larger cap for user-supplied GEO databases (GeoLite2 / geosite.dat are ~5-15 MiB).
 const MAX_GEO_BODY_BYTES: usize = 64 * 1024 * 1024;
 const GEO_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
-const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Parsed `Subscription-Userinfo` header values.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
