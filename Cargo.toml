@@ -12,6 +12,7 @@ members = [
     "crates/aether-storage",
     "crates/aether-ipc",
     "crates/aether-facade",
+    "crates/aether-script",
     "bindings/aether-uniffi-app",
     "bindings/aether-uniffi-tunnel",
     "bindings/aether-frb",
@@ -77,6 +78,11 @@ security-framework = { version = "3.7", default-features = false, features = ["O
 base64 = "0.22"
 time = "0.3"
 zeroize = "1"
+
+# Script engine (ADR-0023, M4.15 T9): QuickJS-ng through rquickjs. 0.11 keeps the
+# workspace rust-version (1.85). Upstream ships no iOS bindings, so iOS builds turn
+# on `bindgen` in crates/aether-script/Cargo.toml (needs libclang from Xcode).
+rquickjs = { version = "0.11", default-features = false, features = ["std"] }
 
 # Error & Observability
 thiserror = "2.0"

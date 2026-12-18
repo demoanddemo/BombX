@@ -1,0 +1,27 @@
+[package]
+name = "aether-script"
+description = "Sandboxed QuickJS-ng script engine with the Surge / Quantumult X / Loon script APIs (ADR-0023)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+flate2.workspace = true
+rquickjs.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# rquickjs-sys ships prebuilt bindings for macOS / Linux / Windows but not for
+# iOS or Android; there it generates them with bindgen (libclang from Xcode / NDK).
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[dev-dependencies]
+flate2.workspace = true
