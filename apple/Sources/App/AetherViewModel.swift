@@ -892,13 +892,18 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
-    func createRuleFromConnection(connId: UInt64, matchKind: RuleMatchKind, action: RuleAction) {
-        guard let facade else { return }
+    /// Returns the new rule's id so the caller can offer 撤销 (redesign
+    /// step 5); nil when the core refused, with the reason in `lastError`.
+    @discardableResult
+    func createRuleFromConnection(connId: UInt64, matchKind: RuleMatchKind, action: RuleAction) -> String? {
+        guard let facade else { return nil }
         do {
-            let _ = try facade.createRuleFromConnection(connId: connId, matchKind: matchKind, action: action)
+            let ruleId = try facade.createRuleFromConnection(connId: connId, matchKind: matchKind, action: action)
             self.lastError = nil
+            return ruleId
         } catch {
             self.lastError = describeError(error)
+            return nil
         }
     }
 

@@ -30,7 +30,9 @@ extension EnvironmentValues {
 /// Top-level layout of the 「航线」 redesign: four places in a floating bar,
 /// settings in a panel. Step 2 mounts the existing pages in their new places;
 /// steps 3–7 replace them one by one. Nothing is removed. Step 3: 此刻 is
-/// the new BXNowView; step 4: 出口 is the new BXExitsView.
+/// the new BXNowView; step 4: 出口 is the new BXExitsView; step 5: 流向 is
+/// the new BXFlowView (the old 数据 page opens from its 更多 menu until
+/// step 7 moves it into settings).
 struct BXRootView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
@@ -65,7 +67,7 @@ struct BXRootView: View {
                 page(BXNowView(vm: vm)).tag(BXTab.now)
                 page(BXExitsView(vm: vm)).tag(BXTab.exits)
                 if !isBeginnerMode {
-                    page(DataTabView(vm: vm)).tag(BXTab.flow)
+                    page(BXFlowView(vm: vm)).tag(BXTab.flow)
                     page(ConfigTabView(vm: vm)).tag(BXTab.playbook)
                 }
             }

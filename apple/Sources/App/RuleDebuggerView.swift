@@ -11,6 +11,14 @@ import UIKit
 struct RuleDebuggerView: View {
     @ObservedObject var vm: AetherViewModel
 
+    /// `initialTarget` and `initialPort` prefill the simulator, so 请求详情's
+    /// "用这条请求调试规则" opens on that request (redesign step 5).
+    init(vm: AetherViewModel, initialTarget: String = "", initialPort: UInt16? = nil) {
+        self.vm = vm
+        _urlInput = State(initialValue: initialTarget)
+        _portInput = State(initialValue: initialPort.map { String($0) } ?? "443")
+    }
+
     @State private var selectedTab: Int = 0 // 0=Simulator, 1=Audit, 2=Export
     @State private var urlInput: String = ""
     @State private var ipInput: String = ""
