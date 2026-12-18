@@ -106,6 +106,13 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 - `fetch_module_url(&self, url: String) -> Result<ModuleView, AetherError>`
 - `set_module_enabled(&self, module_id: String, enabled: bool) -> Result<(), AetherError>`
 - `delete_module(&self, module_id: String) -> Result<(), AetherError>`
+- `install_module_text(&self, name: String, content: String, source_url: Option<String>) -> Result<ModuleView, AetherError>`
+- `install_module_from_url(&self, url: String, name: Option<String>) -> Result<ModuleView, AetherError>`
+- `module_detail(&self, id: String) -> Result<ModuleDetail, AetherError>`
+- `set_module_arguments(&self, id: String, arguments: Vec<ModuleArgumentValue>) -> Result<ModuleDetail, AetherError>`
+- `update_module(&self, id: String) -> Result<ModuleUpdateOutcome, AetherError>`
+- `update_all_modules(&self) -> Result<Vec<ModuleUpdateOutcome>, AetherError>`
+- `move_module(&self, id: String, to_index: u32) -> Result<Vec<ModuleView>, AetherError>`
 - `start_wifi_upload(&self, port: u16) -> Result<String, AetherError>`
 - `stop_wifi_upload(&self) -> Result<(), AetherError>`
 - `export_all_nodes_uris(&self) -> Result<String, AetherError>`
@@ -235,6 +242,12 @@ Regenerate with `python3 scripts/gen_facade_index.py`; every gate runs it with `
 | struct | `HttpScriptRunView` | `script_name: String`, `phase: String`, `elapsed_ms: u32`, `outcome: String`, `error: Option<String>` |
 | struct | `HttpRecordView` | `conn_id: u64`, `started_at_ms: u64`, `method: String`, `url: String`, `status: Option<u16>`, `rewrites: Vec<String>`, `scripts: Vec<HttpScriptRunView>`, `decrypted: bool` |
 | struct | `ModuleView` | `id: String`, `name: String`, `description: String`, `source_url: Option<String>`, `enabled: bool`, `updated_at_ms: u64` |
+| enum | `ModuleArgumentKind` | `Input`, `Select`, `Switch` |
+| struct | `ModuleArgument` | `name: String`, `kind: ModuleArgumentKind`, `default_value: String`, `current_value: String`, `options: Vec<String>`, `description: Option<String>` |
+| struct | `ModuleArgumentValue` | `name: String`, `value: String` |
+| struct | `ModuleSectionSummary` | `rule_count: u32`, `http_rule_count: u32`, `script_count: u32`, `mitm_host_count: u32`, `host_count: u32`, `skipped_sections: Vec<String>`, `warning_count: u32` |
+| struct | `ModuleDetail` | `id: String`, `name: String`, `description: String`, `category: Option<String>`, `format: String`, `source_url: Option<String>`, `enabled: bool`, `updated_at_ms: u64`, `last_update_status: Option<String>`, `arguments: Vec<ModuleArgument>`, `mitm_hostnames: Vec<String>`, `script_names: Vec<String>`, `summary: ModuleSectionSummary`, `audit: ModuleAuditReport`, `warnings: Vec<String>` |
+| struct | `ModuleUpdateOutcome` | `module_id: String`, `name: String`, `status: String`, `pending_update_id: Option<String>`, `detail: String` |
 | struct | `ConfigFileView` | `profile_id: String`, `name: String`, `size_bytes: u64`, `updated_at_ms: u64`, `is_active: bool`, `is_default: bool` |
 | struct | `SubscriptionImportOptions` | `url: String`, `name: Option<String>`, `user_agent: Option<String>`, `max_nodes: Option<u32>`, `filter_pattern: Option<String>`, `allow_insecure: Option<bool>`, `udp_relay: Option<bool>`, `tcp_fast_open: Option<bool>` |
 | struct | `UnlockServiceResult` | `service: String`, `status: String`, `region: String`, `detail: String`, `latency_ms: u32` |

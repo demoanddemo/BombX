@@ -7,13 +7,13 @@ use aether_facade::{
     ExportResult, GeoDataSources, GeoDataStatus, GroupView, HostMappingView, HttpRecordView,
     HttpRuleView, HttpTestInput, HttpTestResult, ImportReport, LocalProxyConfig, LogDay, LogKind,
     LogPage, LogSettings, MemoryPressureLevel, MitmCaInfo, MitmSettings, MitmStatus, MitmTrustTest,
-    ModuleAuditReport, ModuleView, NetworkHistoryView, NetworkPolicy, NodeView, PendingUpdate,
-    ProtectedService, ProtectionReport, RestoreResult, RewriteRuleView, RewriteTestResult,
-    RoutingMode, RuleAction, RuleAuditReport, RuleMatchKind, RuleSimulationReport, RuleTestResult,
-    RuleView, SiteDiagnosis, SmartGroupStatus, SmartNodeStats, SmartProbeResult, SmartSitePin,
-    SpeedtestResult, SubscriptionImportOptions, SubscriptionUpdateReport, SubscriptionView,
-    TailscaleStatusView, TakeoverMode, TelemetryEvent, TelemetrySink, TrafficTick,
-    UnlockCheckReport,
+    ModuleArgumentValue, ModuleAuditReport, ModuleDetail, ModuleUpdateOutcome, ModuleView,
+    NetworkHistoryView, NetworkPolicy, NodeView, PendingUpdate, ProtectedService, ProtectionReport,
+    RestoreResult, RewriteRuleView, RewriteTestResult, RoutingMode, RuleAction, RuleAuditReport,
+    RuleMatchKind, RuleSimulationReport, RuleTestResult, RuleView, SiteDiagnosis, SmartGroupStatus,
+    SmartNodeStats, SmartProbeResult, SmartSitePin, SpeedtestResult, SubscriptionImportOptions,
+    SubscriptionUpdateReport, SubscriptionView, TailscaleStatusView, TakeoverMode, TelemetryEvent,
+    TelemetrySink, TrafficTick, UnlockCheckReport,
 };
 use flutter_rust_bridge::frb;
 
@@ -459,6 +459,47 @@ impl FrbControlPlane {
 
     pub fn delete_module(&self, module_id: String) -> Result<(), AetherError> {
         self.inner.delete_module(module_id)
+    }
+
+    pub fn install_module_text(
+        &self,
+        name: String,
+        content: String,
+        source_url: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        self.inner.install_module_text(name, content, source_url)
+    }
+
+    pub fn install_module_from_url(
+        &self,
+        url: String,
+        name: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        self.inner.install_module_from_url(url, name)
+    }
+
+    pub fn module_detail(&self, id: String) -> Result<ModuleDetail, AetherError> {
+        self.inner.module_detail(id)
+    }
+
+    pub fn set_module_arguments(
+        &self,
+        id: String,
+        arguments: Vec<ModuleArgumentValue>,
+    ) -> Result<ModuleDetail, AetherError> {
+        self.inner.set_module_arguments(id, arguments)
+    }
+
+    pub fn update_module(&self, id: String) -> Result<ModuleUpdateOutcome, AetherError> {
+        self.inner.update_module(id)
+    }
+
+    pub fn update_all_modules(&self) -> Result<Vec<ModuleUpdateOutcome>, AetherError> {
+        self.inner.update_all_modules()
+    }
+
+    pub fn move_module(&self, id: String, to_index: u32) -> Result<Vec<ModuleView>, AetherError> {
+        self.inner.move_module(id, to_index)
     }
 
     pub fn start_wifi_upload(&self, port: u16) -> Result<String, AetherError> {

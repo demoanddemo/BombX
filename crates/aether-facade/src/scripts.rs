@@ -98,21 +98,37 @@ pub(crate) fn set_argument(
     save_overrides(store, &map)
 }
 
-/// Script entries of the profile being compiled and of the active config
-/// (if distinct), in that order. Names stay unique across both documents.
-/// User enable/argument overrides are applied here.
+/// Script entries of enabled modules (in `position` order), followed by the
+/// profile being compiled and the active config (if distinct). Names stay
+/// unique across all documents. User enable/argument overrides are applied here.
 pub(crate) fn collect(state: &ControlPlaneState, profile_id: &str) -> Vec<IrScript> {
     let Some(store) = &state.storage else {
         return Vec::new();
     };
     let overrides = load_overrides(store);
+    let mut out: Vec<IrScript> = Vec::new();
+
+    // 1. Enabled modules first (ADR-0025 §4: user → modules → active config).
+    for mut s in crate::modules::collect_enabled_scripts(store) {
+        s.name = unique_name(&out, &s.name);
+        if let Some(ov) = overrides.get(&s.name) {
+            if let Some(en) = ov.enabled {
+                s.enabled = en;
+            }
+            if let Some(arg) = &ov.argument {
+                s.argument = Some(arg.clone());
+            }
+        }
+        out.push(s);
+    }
+
+    // 2. Profile and active config.
     let mut ids = vec![profile_id];
     if let Some(cfg) = state.active_config_id.as_deref()
         && cfg != profile_id
     {
         ids.push(cfg);
     }
-    let mut out: Vec<IrScript> = Vec::new();
     for id in ids {
         let Ok(Some(sub)) = store.load_subscription(id) else {
             continue;

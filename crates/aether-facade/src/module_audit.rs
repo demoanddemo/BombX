@@ -61,8 +61,8 @@ pub fn audit_module(
         .as_deref()
         .is_some_and(|p| !p.eq_ignore_ascii_case(&digest));
 
-    let mut section = String::new();
     let mut mitm_hosts: Vec<String> = Vec::new();
+    let mut skip_cert_verify = false;
     let mut script_targets: Vec<String> = Vec::new();
     let mut script_count = 0usize;
     let mut body_rewrite_targets: Vec<String> = Vec::new();
@@ -79,88 +79,155 @@ pub fn audit_module(
     let mut host_targets: Vec<String> = Vec::new();
     let mut host_count = 0usize;
 
-    for raw_line in raw_content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with("//")
-            || line.starts_with(';')
-        {
-            continue;
+    if let Ok(parsed) = aether_ir::module::parse_module(raw_content, None) {
+        skip_cert_verify = parsed.http.mitm.skip_server_cert_verify;
+        for h in &parsed.http.mitm.hostnames {
+            if !h.starts_with('-') {
+                push_capped(&mut mitm_hosts, h.clone(), 12);
+            }
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
-            continue;
+        for s in &parsed.http.scripts {
+            script_count += 1;
+            let tgt = if s.script_path.is_empty() {
+                s.name.clone()
+            } else {
+                s.script_path.clone()
+            };
+            push_capped(&mut script_targets, tgt, 8);
         }
-        match section.as_str() {
-            "mitm" => {
-                if let Some((k, v)) = line.split_once('=')
-                    && k.trim().eq_ignore_ascii_case("hostname")
-                {
-                    let cleaned = v.replace("%APPEND%", "").replace("%INSERT%", "");
-                    for host in cleaned.split(',') {
-                        let h = host.trim().trim_start_matches('-');
-                        if !h.is_empty() {
-                            push_capped(&mut mitm_hosts, h.to_string(), 10);
+        for r in &parsed.http.rules {
+            match &r.action {
+                aether_ir::http::IrHttpAction::Body { .. } => {
+                    body_rewrite_count += 1;
+                    push_capped(&mut body_rewrite_targets, r.pattern.clone(), 8);
+                }
+                aether_ir::http::IrHttpAction::Header { .. } => {
+                    header_rewrite_count += 1;
+                    push_capped(&mut header_rewrite_targets, r.pattern.clone(), 8);
+                }
+                aether_ir::http::IrHttpAction::MapLocal(_) => {
+                    map_local_count += 1;
+                    push_capped(&mut map_local_targets, r.pattern.clone(), 8);
+                }
+                aether_ir::http::IrHttpAction::Reject(_)
+                | aether_ir::http::IrHttpAction::Redirect { .. }
+                | aether_ir::http::IrHttpAction::UrlRewrite { .. } => {
+                    url_rewrite_count += 1;
+                    push_capped(&mut url_rewrite_targets, r.pattern.clone(), 8);
+                }
+            }
+        }
+        if let Some(dns) = &parsed.general.dns_server {
+            for v in &dns.values {
+                push_capped(&mut dns_targets, format!("dns-server = {v}"), 6);
+            }
+        }
+        rule_count = parsed.rules.len();
+        for r in parsed.rules.iter().take(6) {
+            push_capped(&mut rule_targets, format!("{r:?}"), 6);
+        }
+        host_count = parsed.hosts.len();
+        for h in parsed.hosts.iter().take(6) {
+            push_capped(&mut host_targets, format!("{} = {}", h.host, h.value), 6);
+        }
+    } else {
+        let mut section = String::new();
+        for raw_line in raw_content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty()
+                || line.starts_with('#')
+                || line.starts_with("//")
+                || line.starts_with(';')
+            {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+                continue;
+            }
+            match section.as_str() {
+                "mitm" => {
+                    if let Some((k, v)) = line.split_once('=')
+                        && k.trim().eq_ignore_ascii_case("hostname")
+                    {
+                        let cleaned = v.replace("%APPEND%", "").replace("%INSERT%", "");
+                        for host in cleaned.split(',') {
+                            let h = host.trim().trim_start_matches('-');
+                            if !h.is_empty() {
+                                push_capped(&mut mitm_hosts, h.to_string(), 10);
+                            }
                         }
                     }
                 }
-            }
-            "script" => {
-                script_count += 1;
-                let target = line
-                    .split(',')
-                    .find_map(|p| {
-                        let t = p.trim();
-                        t.strip_prefix("script-path=").map(|u| u.trim().to_string())
-                    })
-                    .or_else(|| line.split('=').next().map(|s| s.trim().to_string()))
-                    .unwrap_or_else(|| line.to_string());
-                push_capped(&mut script_targets, target, 8);
-            }
-            "body rewrite" => {
-                body_rewrite_count += 1;
-                let pat = line.split_whitespace().next().unwrap_or(line);
-                push_capped(&mut body_rewrite_targets, pat.to_string(), 8);
-            }
-            "url rewrite" => {
-                url_rewrite_count += 1;
-                let pat = line.split_whitespace().next().unwrap_or(line);
-                push_capped(&mut url_rewrite_targets, pat.to_string(), 8);
-            }
-            "header rewrite" => {
-                header_rewrite_count += 1;
-                let pat = line.split_whitespace().next().unwrap_or(line);
-                push_capped(&mut header_rewrite_targets, pat.to_string(), 8);
-            }
-            "map local" => {
-                map_local_count += 1;
-                let pat = line.split_whitespace().next().unwrap_or(line);
-                push_capped(&mut map_local_targets, pat.to_string(), 8);
-            }
-            "general" => {
-                if let Some((k, v)) = line.split_once('=') {
-                    let key = k.trim().to_ascii_lowercase();
-                    if key.contains("dns") || key.contains("doh") || key.contains("real-ip") {
-                        push_capped(&mut dns_targets, format!("{} = {}", k.trim(), v.trim()), 6);
+                "script" => {
+                    script_count += 1;
+                    let target = line
+                        .split(',')
+                        .find_map(|p| {
+                            let t = p.trim();
+                            t.strip_prefix("script-path=").map(|u| u.trim().to_string())
+                        })
+                        .or_else(|| line.split('=').next().map(|s| s.trim().to_string()))
+                        .unwrap_or_else(|| line.to_string());
+                    push_capped(&mut script_targets, target, 8);
+                }
+                "body rewrite" => {
+                    body_rewrite_count += 1;
+                    let pat = line.split_whitespace().next().unwrap_or(line);
+                    push_capped(&mut body_rewrite_targets, pat.to_string(), 8);
+                }
+                "url rewrite" => {
+                    url_rewrite_count += 1;
+                    let pat = line.split_whitespace().next().unwrap_or(line);
+                    push_capped(&mut url_rewrite_targets, pat.to_string(), 8);
+                }
+                "header rewrite" => {
+                    header_rewrite_count += 1;
+                    let pat = line.split_whitespace().next().unwrap_or(line);
+                    push_capped(&mut header_rewrite_targets, pat.to_string(), 8);
+                }
+                "map local" => {
+                    map_local_count += 1;
+                    let pat = line.split_whitespace().next().unwrap_or(line);
+                    push_capped(&mut map_local_targets, pat.to_string(), 8);
+                }
+                "general" => {
+                    if let Some((k, v)) = line.split_once('=') {
+                        let key = k.trim().to_ascii_lowercase();
+                        if key.contains("dns") || key.contains("doh") || key.contains("real-ip") {
+                            push_capped(
+                                &mut dns_targets,
+                                format!("{} = {}", k.trim(), v.trim()),
+                                6,
+                            );
+                        }
                     }
                 }
+                "rule" => {
+                    rule_count += 1;
+                    push_capped(&mut rule_targets, line.to_string(), 6);
+                }
+                "host" => {
+                    host_count += 1;
+                    push_capped(&mut host_targets, line.to_string(), 6);
+                }
+                _ => {}
             }
-            "rule" => {
-                rule_count += 1;
-                push_capped(&mut rule_targets, line.to_string(), 6);
-            }
-            "host" => {
-                host_count += 1;
-                push_capped(&mut host_targets, line.to_string(), 6);
-            }
-            _ => {}
         }
     }
 
     let mut permissions: Vec<ModulePermissionItem> = Vec::new();
-    let mut has_high = hash_mismatch;
+    let mut has_high = hash_mismatch || skip_cert_verify;
     let mut has_medium = false;
+
+    if skip_cert_verify {
+        permissions.push(ModulePermissionItem {
+            kind: "mitm_skip_verify".to_string(),
+            risk_level: "high".to_string(),
+            summary: "跳过上游 HTTPS 证书校验（skip-server-cert-verify，高风险）".to_string(),
+            targets: vec!["skip-server-cert-verify = true".to_string()],
+        });
+    }
 
     if !mitm_hosts.is_empty() {
         has_high = true;

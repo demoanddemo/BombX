@@ -104,7 +104,19 @@ pub struct StoredHttpRule {
     pub created_at_ms: i64,
 }
 
-/// Persisted Shadowrocket/Surge-compatible configuration module (`#!name=`, `#!desc=`).
+fn default_module_format() -> String {
+    "surge".to_string()
+}
+
+fn default_json_object() -> String {
+    "{}".to_string()
+}
+
+fn default_module_update_interval_s() -> i64 {
+    86_400
+}
+
+/// Persisted Surge/Shadowrocket/QX/Loon configuration module (M4.15 T15).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredModule {
     pub id: String,
@@ -114,6 +126,18 @@ pub struct StoredModule {
     pub raw_content: String,
     pub enabled: bool,
     pub updated_at_ms: i64,
+    #[serde(default = "default_module_format")]
+    pub format: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default = "default_json_object")]
+    pub arguments_json: String,
+    #[serde(default = "default_json_object")]
+    pub dep_hashes_json: String,
+    #[serde(default = "default_module_update_interval_s")]
+    pub update_interval_s: i64,
+    #[serde(default)]
+    pub last_update_status: Option<String>,
 }
 
 /// Control-plane SQLite store.
@@ -238,6 +262,12 @@ impl Storage {
             "ALTER TABLE subscriptions ADD COLUMN download_bytes INTEGER",
             "ALTER TABLE subscriptions ADD COLUMN total_bytes INTEGER",
             "ALTER TABLE subscriptions ADD COLUMN expire_unix INTEGER",
+            "ALTER TABLE modules ADD COLUMN format TEXT NOT NULL DEFAULT 'surge'",
+            "ALTER TABLE modules ADD COLUMN position INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE modules ADD COLUMN arguments_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE modules ADD COLUMN dep_hashes_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE modules ADD COLUMN update_interval_s INTEGER NOT NULL DEFAULT 86400",
+            "ALTER TABLE modules ADD COLUMN last_update_status TEXT",
         ] {
             let _ = self.conn.execute(ddl, []);
         }
@@ -809,15 +839,24 @@ impl Storage {
     pub fn save_module(&self, module: &StoredModule) -> Result<(), StorageError> {
         self.conn.execute(
             r#"
-            INSERT INTO modules (id, name, description, source_url, raw_content, enabled, updated_at_ms)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO modules (
+                id, name, description, source_url, raw_content, enabled, updated_at_ms,
+                format, position, arguments_json, dep_hashes_json, update_interval_s, last_update_status
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
                 source_url = excluded.source_url,
                 raw_content = excluded.raw_content,
                 enabled = excluded.enabled,
-                updated_at_ms = excluded.updated_at_ms
+                updated_at_ms = excluded.updated_at_ms,
+                format = excluded.format,
+                position = excluded.position,
+                arguments_json = excluded.arguments_json,
+                dep_hashes_json = excluded.dep_hashes_json,
+                update_interval_s = excluded.update_interval_s,
+                last_update_status = excluded.last_update_status
             "#,
             params![
                 module.id,
@@ -827,33 +866,87 @@ impl Storage {
                 module.raw_content,
                 if module.enabled { 1i64 } else { 0i64 },
                 module.updated_at_ms,
+                module.format,
+                module.position,
+                module.arguments_json,
+                module.dep_hashes_json,
+                module.update_interval_s,
+                module.last_update_status,
             ],
         )?;
         Ok(())
     }
 
-    /// Lists all saved modules ordered by updated_at_ms DESC.
+    fn row_to_module(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredModule> {
+        let en: i64 = r.get(5)?;
+        Ok(StoredModule {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            description: r.get(2)?,
+            source_url: r.get(3)?,
+            raw_content: r.get(4)?,
+            enabled: en != 0,
+            updated_at_ms: r.get(6)?,
+            format: r.get(7)?,
+            position: r.get(8)?,
+            arguments_json: r.get(9)?,
+            dep_hashes_json: r.get(10)?,
+            update_interval_s: r.get(11)?,
+            last_update_status: r.get(12)?,
+        })
+    }
+
+    /// Loads one module by ID.
+    pub fn get_module(&self, id: &str) -> Result<Option<StoredModule>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, description, source_url, raw_content, enabled, updated_at_ms, \
+             format, position, arguments_json, dep_hashes_json, update_interval_s, last_update_status \
+             FROM modules WHERE id = ?1",
+        )?;
+        Ok(stmt
+            .query_row(params![id], Self::row_to_module)
+            .optional()?)
+    }
+
+    /// Lists all saved modules in merge order (`position ASC, updated_at_ms ASC, id ASC`).
     pub fn list_modules(&self) -> Result<Vec<StoredModule>, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, description, source_url, raw_content, enabled, updated_at_ms FROM modules ORDER BY updated_at_ms DESC, id ASC",
+            "SELECT id, name, description, source_url, raw_content, enabled, updated_at_ms, \
+             format, position, arguments_json, dep_hashes_json, update_interval_s, last_update_status \
+             FROM modules ORDER BY position ASC, updated_at_ms ASC, id ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            let en: i64 = r.get(5)?;
-            Ok(StoredModule {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                source_url: r.get(3)?,
-                raw_content: r.get(4)?,
-                enabled: en != 0,
-                updated_at_ms: r.get(6)?,
-            })
-        })?;
+        let rows = stmt.query_map([], Self::row_to_module)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Persists user argument overrides (`JSON` object) for one module.
+    pub fn update_module_arguments(
+        &self,
+        id: &str,
+        arguments_json: &str,
+    ) -> Result<bool, StorageError> {
+        let n = self.conn.execute(
+            "UPDATE modules SET arguments_json = ?2 WHERE id = ?1",
+            params![id, arguments_json],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Reorders modules according to `ordered_ids` (0, 1, 2, ...).
+    pub fn reorder_modules(&self, ordered_ids: &[String]) -> Result<(), StorageError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (idx, id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE modules SET position = ?2 WHERE id = ?1",
+                params![id, idx as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Toggles a module's enabled state.

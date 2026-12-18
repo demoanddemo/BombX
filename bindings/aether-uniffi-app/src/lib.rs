@@ -638,6 +638,148 @@ pub struct ModuleView {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ModuleArgumentKind {
+    Input,
+    Select,
+    Switch,
+}
+
+impl From<aether_facade::ModuleArgumentKind> for ModuleArgumentKind {
+    fn from(v: aether_facade::ModuleArgumentKind) -> Self {
+        match v {
+            aether_facade::ModuleArgumentKind::Input => Self::Input,
+            aether_facade::ModuleArgumentKind::Select => Self::Select,
+            aether_facade::ModuleArgumentKind::Switch => Self::Switch,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleArgument {
+    pub name: String,
+    pub kind: ModuleArgumentKind,
+    pub default_value: String,
+    pub current_value: String,
+    pub options: Vec<String>,
+    pub description: Option<String>,
+}
+
+impl From<aether_facade::ModuleArgument> for ModuleArgument {
+    fn from(v: aether_facade::ModuleArgument) -> Self {
+        Self {
+            name: v.name,
+            kind: v.kind.into(),
+            default_value: v.default_value,
+            current_value: v.current_value,
+            options: v.options,
+            description: v.description,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleArgumentValue {
+    pub name: String,
+    pub value: String,
+}
+
+impl From<ModuleArgumentValue> for aether_facade::ModuleArgumentValue {
+    fn from(v: ModuleArgumentValue) -> Self {
+        Self {
+            name: v.name,
+            value: v.value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleSectionSummary {
+    pub rule_count: u32,
+    pub http_rule_count: u32,
+    pub script_count: u32,
+    pub mitm_host_count: u32,
+    pub host_count: u32,
+    pub skipped_sections: Vec<String>,
+    pub warning_count: u32,
+}
+
+impl From<aether_facade::ModuleSectionSummary> for ModuleSectionSummary {
+    fn from(v: aether_facade::ModuleSectionSummary) -> Self {
+        Self {
+            rule_count: v.rule_count,
+            http_rule_count: v.http_rule_count,
+            script_count: v.script_count,
+            mitm_host_count: v.mitm_host_count,
+            host_count: v.host_count,
+            skipped_sections: v.skipped_sections,
+            warning_count: v.warning_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleDetail {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: Option<String>,
+    pub format: String,
+    pub source_url: Option<String>,
+    pub enabled: bool,
+    pub updated_at_ms: u64,
+    pub last_update_status: Option<String>,
+    pub arguments: Vec<ModuleArgument>,
+    pub mitm_hostnames: Vec<String>,
+    pub script_names: Vec<String>,
+    pub summary: ModuleSectionSummary,
+    pub audit: ModuleAuditReport,
+    pub warnings: Vec<String>,
+}
+
+impl From<aether_facade::ModuleDetail> for ModuleDetail {
+    fn from(v: aether_facade::ModuleDetail) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            description: v.description,
+            category: v.category,
+            format: v.format,
+            source_url: v.source_url,
+            enabled: v.enabled,
+            updated_at_ms: v.updated_at_ms,
+            last_update_status: v.last_update_status,
+            arguments: v.arguments.into_iter().map(Into::into).collect(),
+            mitm_hostnames: v.mitm_hostnames,
+            script_names: v.script_names,
+            summary: v.summary.into(),
+            audit: v.audit.into(),
+            warnings: v.warnings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleUpdateOutcome {
+    pub module_id: String,
+    pub name: String,
+    pub status: String,
+    pub pending_update_id: Option<String>,
+    pub detail: String,
+}
+
+impl From<aether_facade::ModuleUpdateOutcome> for ModuleUpdateOutcome {
+    fn from(v: aether_facade::ModuleUpdateOutcome) -> Self {
+        Self {
+            module_id: v.module_id,
+            name: v.name,
+            status: v.status,
+            pending_update_id: v.pending_update_id,
+            detail: v.detail,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SubscriptionImportOptions {
     pub url: String,
@@ -3331,6 +3473,68 @@ impl ControlPlaneFacade {
 
     pub fn delete_module(&self, module_id: String) -> Result<(), AetherError> {
         self.inner.delete_module(module_id).map_err(Into::into)
+    }
+
+    pub fn install_module_text(
+        &self,
+        name: String,
+        content: String,
+        source_url: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        self.inner
+            .install_module_text(name, content, source_url)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn install_module_from_url(
+        &self,
+        url: String,
+        name: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        self.inner
+            .install_module_from_url(url, name)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn module_detail(&self, id: String) -> Result<ModuleDetail, AetherError> {
+        self.inner
+            .module_detail(id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_module_arguments(
+        &self,
+        id: String,
+        arguments: Vec<ModuleArgumentValue>,
+    ) -> Result<ModuleDetail, AetherError> {
+        self.inner
+            .set_module_arguments(id, arguments.into_iter().map(Into::into).collect())
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn update_module(&self, id: String) -> Result<ModuleUpdateOutcome, AetherError> {
+        self.inner
+            .update_module(id)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn update_all_modules(&self) -> Result<Vec<ModuleUpdateOutcome>, AetherError> {
+        self.inner
+            .update_all_modules()
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn move_module(&self, id: String, to_index: u32) -> Result<Vec<ModuleView>, AetherError> {
+        self.inner
+            .move_module(id, to_index)
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
     }
 
     pub fn start_wifi_upload(&self, port: u16) -> Result<String, AetherError> {

@@ -924,6 +924,14 @@ pub enum PendingChange {
     AiRules {
         rules: Vec<String>,
     },
+    /// M4.15 T15 (ADR-0025): module update held because it adds MITM hostnames,
+    /// adds/changes scripts, enables skip-server-cert-verify, or mismatches a locked hash.
+    ModuleUpdate {
+        module_id: String,
+        raw_content: String,
+        format: String,
+        dep_hashes_json: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

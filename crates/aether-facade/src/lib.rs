@@ -41,6 +41,8 @@ mod mitm_keystore;
 #[cfg(feature = "control-plane")]
 mod module_audit;
 #[cfg(feature = "control-plane")]
+mod modules;
+#[cfg(feature = "control-plane")]
 mod network_policy;
 #[cfg(feature = "control-plane")]
 mod rule_debug;
@@ -592,6 +594,75 @@ pub struct ModuleView {
     pub source_url: Option<String>,
     pub enabled: bool,
     pub updated_at_ms: u64,
+}
+
+/// Input widget kind for a module argument (M4.15 T15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModuleArgumentKind {
+    Input,
+    Select,
+    Switch,
+}
+
+/// One configurable argument of an installed module (M4.15 T15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleArgument {
+    pub name: String,
+    pub kind: ModuleArgumentKind,
+    pub default_value: String,
+    pub current_value: String,
+    pub options: Vec<String>,
+    pub description: Option<String>,
+}
+
+/// Key/value pair passed to `set_module_arguments` (M4.15 T15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleArgumentValue {
+    pub name: String,
+    pub value: String,
+}
+
+/// Section counts and skipped sections of a parsed module (M4.15 T15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleSectionSummary {
+    pub rule_count: u32,
+    pub http_rule_count: u32,
+    pub script_count: u32,
+    pub mitm_host_count: u32,
+    pub host_count: u32,
+    pub skipped_sections: Vec<String>,
+    pub warning_count: u32,
+}
+
+/// Detailed inspection view of an installed module (M4.15 T15).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleDetail {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: Option<String>,
+    pub format: String,
+    pub source_url: Option<String>,
+    pub enabled: bool,
+    pub updated_at_ms: u64,
+    pub last_update_status: Option<String>,
+    pub arguments: Vec<ModuleArgument>,
+    pub mitm_hostnames: Vec<String>,
+    pub script_names: Vec<String>,
+    pub summary: ModuleSectionSummary,
+    pub audit: ModuleAuditReport,
+    pub warnings: Vec<String>,
+}
+
+/// Result of updating one remote module (M4.15 T15, ADR-0025 §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleUpdateOutcome {
+    pub module_id: String,
+    pub name: String,
+    /// `"updated"` / `"unchanged"` / `"pending"` / `"failed"`.
+    pub status: String,
+    pub pending_update_id: Option<String>,
+    pub detail: String,
 }
 
 /// Local configuration file summary shown in the Shadowrocket-style Config tab.
@@ -4255,18 +4326,39 @@ mod control_plane_impl {
             // ADR-0019: per-network overrides travel with the generation.
             runtime_profile.network_policies =
                 crate::network_policy::compile(&profile, &crate::network_policy::load(store));
-            // M4.15 T10: script entries of the profile and the active config,
-            // with the bodies already in storage (downloads happen before the
-            // lock is taken, see `ControlPlaneFacade::compile_and_activate`).
+            // M4.15 T15: module `[Host]` mappings merge into runtime DNS hosts.
+            for (host, val) in crate::modules::collect_enabled_hosts(store) {
+                if val.parse::<std::net::IpAddr>().is_ok()
+                    && !runtime_profile
+                        .dns
+                        .hosts
+                        .iter()
+                        .any(|h| h.pattern.eq_ignore_ascii_case(&host))
+                {
+                    runtime_profile
+                        .dns
+                        .hosts
+                        .push(aether_runtime::RuntimeHostEntry {
+                            pattern: host,
+                            ip: val,
+                        });
+                }
+            }
+            // M4.15 T10 / T15: script entries of enabled modules, profile, and
+            // active config, with bodies already in storage.
             let (script_http, bodies, _script_warnings) =
                 crate::scripts::engine_config(store, crate::scripts::collect(state, profile_id));
             script_bodies = bodies;
+            // M4.15 T15: enabled modules' HTTP rules + MITM hostnames (in list order).
+            let (mod_http, mod_bodies) = crate::modules::build_enabled_http_config(store)?;
+            script_bodies.extend(mod_bodies);
             let profile_http =
                 crate::http_rules::merge_config(runtime_profile.http.take(), script_http);
-            // M4.15 T7: user HTTP rules and MITM settings go first.
+            let mod_and_profile = crate::http_rules::merge_config(mod_http, profile_http);
+            // M4.15 T7 / T15: user HTTP rules → enabled modules → active config.
             runtime_profile.http = crate::http_rules::merge_config(
                 crate::http_rules::build_config(store)?,
-                profile_http,
+                mod_and_profile,
             );
         }
         let runtime_bytes = aether_runtime::encode_runtime_profile(&runtime_profile)
@@ -4509,6 +4601,20 @@ mod control_plane_impl {
             PendingChange::AiRules { rules } => {
                 apply_ai_rule_proposal(state, shared_dir, ipc_endpoint, &rules).map(|_| ())
             }
+            PendingChange::ModuleUpdate {
+                module_id,
+                raw_content,
+                format,
+                dep_hashes_json,
+            } => crate::modules::apply_module_content(
+                state,
+                shared_dir,
+                ipc_endpoint,
+                &module_id,
+                raw_content,
+                format,
+                dep_hashes_json,
+            ),
         };
         state.guard_bypass = false;
         result?;
@@ -7323,53 +7429,11 @@ mod control_plane_impl {
     }
 
     pub fn collect_enabled_module_rules(store: &Storage) -> Result<Vec<SourceRule>, AetherError> {
-        let mut out = Vec::new();
-        for m in store.list_modules().map_err(map_storage_err)? {
-            if !m.enabled {
-                continue;
-            }
-            let mut in_rule_section = false;
-            for line in m.raw_content.lines() {
-                let t = line.trim();
-                if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
-                    continue;
-                }
-                if t.starts_with('[') && t.ends_with(']') {
-                    in_rule_section = t.eq_ignore_ascii_case("[Rule]");
-                    continue;
-                }
-                if !in_rule_section {
-                    continue;
-                }
-                let parts: Vec<&str> = t.split(',').map(str::trim).collect();
-                if parts.len() >= 3 {
-                    let kind = parts[0].to_ascii_uppercase();
-                    let pat = parts[1].to_string();
-                    let target = parts[2].to_string();
-                    match kind.as_str() {
-                        "DOMAIN" => out.push(SourceRule::DomainExact {
-                            domain: pat,
-                            target,
-                        }),
-                        "DOMAIN-SUFFIX" => out.push(SourceRule::DomainSuffix {
-                            suffix: pat,
-                            target,
-                        }),
-                        "DOMAIN-KEYWORD" => out.push(SourceRule::DomainKeyword {
-                            keyword: pat,
-                            target,
-                        }),
-                        "IP-CIDR" | "IP-CIDR6" => out.push(SourceRule::IpCidr {
-                            cidr: pat,
-                            target,
-                            no_resolve: parts.iter().any(|p| p.eq_ignore_ascii_case("no-resolve")),
-                        }),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        Ok(out)
+        // M4.15 T15 (ADR-0025): parsed via `aether_ir::module` so all rule types
+        // (including logical rules, GEOIP, IP-ASN, etc.) and module argument
+        // substitutions work while keeping the exact rule priority unchanged.
+        let ir_rules = crate::modules::collect_enabled_rules(store)?;
+        Ok(ir_rules.iter().map(ir_rule_to_source).collect())
     }
 
     pub fn list_config_files(
@@ -7753,7 +7817,18 @@ mod control_plane_impl {
                 false,
             ));
         }
-        let (parsed_name, desc) = parse_module_metadata(&raw_content);
+        let parsed_opt = aether_ir::module::parse_module(&raw_content, source_url.as_deref()).ok();
+        let (parsed_name, desc) = match &parsed_opt {
+            Some(p) => (
+                p.metadata.name.clone(),
+                p.metadata.description.clone().unwrap_or_default(),
+            ),
+            None => parse_module_metadata(&raw_content),
+        };
+        let format = parsed_opt
+            .as_ref()
+            .map(|p| p.format.as_str().to_string())
+            .unwrap_or_else(|| "surge".to_string());
         state.next_rule_seq = state.next_rule_seq.saturating_add(1);
         let id = format!("mod-{}-{}", now_ms(), state.next_rule_seq);
         let name = name_override
@@ -7763,6 +7838,11 @@ mod control_plane_impl {
             .or(parsed_name)
             .unwrap_or_else(|| format!("Module {}", state.next_rule_seq));
         let updated_at_ms = now_ms();
+        let position = state
+            .storage
+            .as_ref()
+            .map(crate::modules::next_position)
+            .unwrap_or(0);
 
         let stored = StoredModule {
             id: id.clone(),
@@ -7772,6 +7852,12 @@ mod control_plane_impl {
             raw_content,
             enabled: true,
             updated_at_ms,
+            format,
+            position,
+            arguments_json: "{}".to_string(),
+            dep_hashes_json: "{}".to_string(),
+            update_interval_s: 86_400,
+            last_update_status: Some("ok".to_string()),
         };
         if let Some(store) = &state.storage {
             store.save_module(&stored).map_err(map_storage_err)?;
@@ -9495,6 +9581,424 @@ impl ControlPlaneFacade {
             &self.ipc_endpoint,
             &module_id,
         )
+    }
+
+    /// M4.15 T15: Installs a module from raw text (Surge / Shadowrocket / QX / Loon),
+    /// downloads any remote script / Map Local dependencies, enables it, and recompiles.
+    pub fn install_module_text(
+        &self,
+        name: String,
+        content: String,
+        source_url: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        let parsed = aether_ir::module::parse_module(&content, source_url.as_deref())
+            .map_err(|e| AetherError::new(ErrorCode::InvalidArgument, e.to_string(), false))?;
+        // Download dependencies outside the state lock (ADR-0025 §5).
+        let deps = modules::fetch_dependencies(&parsed)?;
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let dep_hashes_json = if let Some(store) = &guard.storage {
+            modules::persist_dependencies(store, &deps)?
+        } else {
+            "{}".to_string()
+        };
+        let final_name =
+            {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    trimmed.to_string()
+                } else {
+                    parsed.metadata.name.clone().unwrap_or_else(|| {
+                        format!("Module {}", guard.next_rule_seq.saturating_add(1))
+                    })
+                }
+            };
+        let desc = parsed.metadata.description.clone().unwrap_or_default();
+        guard.next_rule_seq = guard.next_rule_seq.saturating_add(1);
+        let id = format!(
+            "mod-{}-{}",
+            control_plane_impl::now_ms_pub(),
+            guard.next_rule_seq
+        );
+        let now = control_plane_impl::now_ms_pub();
+        let position = guard
+            .storage
+            .as_ref()
+            .map(modules::next_position)
+            .unwrap_or(0);
+        let stored = aether_storage::StoredModule {
+            id: id.clone(),
+            name: final_name,
+            description: desc,
+            source_url,
+            raw_content: content,
+            enabled: true,
+            updated_at_ms: now,
+            format: parsed.format.as_str().to_string(),
+            position,
+            arguments_json: "{}".to_string(),
+            dep_hashes_json,
+            update_interval_s: 86_400,
+            last_update_status: Some("ok".to_string()),
+        };
+        if let Some(store) = &guard.storage {
+            store
+                .save_module(&stored)
+                .map_err(control_plane_impl::map_storage_err)?;
+        }
+        guard::record_version(&guard, guard::VersionReason::Rules);
+        if let Some(pid) = guard.active_profile_id.clone() {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            )?;
+        }
+        Ok(modules::to_view(&stored))
+    }
+
+    /// M4.15 T15: Fetches a remote module URL and installs it (with dependencies).
+    pub fn install_module_from_url(
+        &self,
+        url: String,
+        name: Option<String>,
+    ) -> Result<ModuleView, AetherError> {
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "module URL must not be empty",
+                false,
+            ));
+        }
+        let fetched = sub_fetch::fetch_subscription_url(&trimmed, None)?;
+        let effective_name = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or(fetched.suggested_name)
+            .unwrap_or_default();
+        self.install_module_text(effective_name, fetched.body, Some(trimmed))
+    }
+
+    /// M4.15 T15: Returns full parsed detail, arguments, section summary, and audit
+    /// report for one installed module.
+    pub fn module_detail(&self, id: String) -> Result<ModuleDetail, AetherError> {
+        let guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let Some(store) = &guard.storage else {
+            return Err(AetherError::new(
+                ErrorCode::StorageError,
+                "no storage",
+                false,
+            ));
+        };
+        let Some(stored) = store
+            .get_module(&id)
+            .map_err(control_plane_impl::map_storage_err)?
+        else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("module '{id}' not found"),
+                false,
+            ));
+        };
+        Ok(modules::detail_for(store, &stored))
+    }
+
+    /// M4.15 T15: Updates user argument overrides for a module and recompiles.
+    pub fn set_module_arguments(
+        &self,
+        id: String,
+        arguments: Vec<ModuleArgumentValue>,
+    ) -> Result<ModuleDetail, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let args_map: std::collections::HashMap<String, String> = arguments
+            .into_iter()
+            .map(|kv| (kv.name, kv.value))
+            .collect();
+        let json = modules::encode_args(&args_map)?;
+        if let Some(store) = &guard.storage {
+            let updated = store
+                .update_module_arguments(&id, &json)
+                .map_err(control_plane_impl::map_storage_err)?;
+            if !updated {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("module '{id}' not found"),
+                    false,
+                ));
+            }
+        }
+        guard::record_version(&guard, guard::VersionReason::Rules);
+        if let Some(pid) = guard.active_profile_id.clone() {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            )?;
+        }
+        let Some(store) = &guard.storage else {
+            return Err(AetherError::new(
+                ErrorCode::StorageError,
+                "no storage",
+                false,
+            ));
+        };
+        let Some(stored) = store
+            .get_module(&id)
+            .map_err(control_plane_impl::map_storage_err)?
+        else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                format!("module '{id}' not found"),
+                false,
+            ));
+        };
+        Ok(modules::detail_for(store, &stored))
+    }
+
+    /// M4.15 T15 (ADR-0025 §6): Fetches a remote module's latest content and
+    /// dependencies. Applies directly if only rules/rewrites changed; holds as
+    /// a `PendingUpdate` if MITM hostnames were added, scripts were added or
+    /// changed, `skip-server-cert-verify` was enabled, or a locked hash mismatches.
+    pub fn update_module(&self, id: String) -> Result<ModuleUpdateOutcome, AetherError> {
+        let existing = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let Some(store) = &guard.storage else {
+                return Err(AetherError::new(
+                    ErrorCode::StorageError,
+                    "no storage",
+                    false,
+                ));
+            };
+            store
+                .get_module(&id)
+                .map_err(control_plane_impl::map_storage_err)?
+                .ok_or_else(|| {
+                    AetherError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("module '{id}' not found"),
+                        false,
+                    )
+                })?
+        };
+        let Some(url) = existing.source_url.clone().filter(|u| !u.trim().is_empty()) else {
+            return Err(AetherError::new(
+                ErrorCode::InvalidArgument,
+                "该模块为本地导入，没有远程更新地址",
+                false,
+            ));
+        };
+
+        // 1. Fetch module body and dependencies outside the lock (ADR-0025 §5).
+        let fetched = sub_fetch::fetch_subscription_url(&url, None)?;
+        let args = modules::decode_args(&existing.arguments_json);
+        let parsed_new =
+            aether_ir::module::parse_module_with_args(&fetched.body, Some(&url), &args)
+                .map_err(|e| AetherError::new(ErrorCode::InvalidArgument, e.to_string(), false))?;
+        let deps = modules::fetch_dependencies(&parsed_new)?;
+        let new_dep_map: std::collections::HashMap<String, String> = deps
+            .iter()
+            .map(|(u, h, _)| (u.clone(), h.clone()))
+            .collect();
+
+        // 2. Assess security impact under the lock.
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let (decision, dep_hashes_json) = {
+            let Some(store) = &guard.storage else {
+                return Err(AetherError::new(
+                    ErrorCode::StorageError,
+                    "no storage",
+                    false,
+                ));
+            };
+            let dep_json = modules::persist_dependencies(store, &deps)?;
+            let dec = modules::assess_update(store, &existing, &fetched.body, &new_dep_map)?;
+            (dec, dep_json)
+        };
+
+        match decision {
+            modules::UpdateDecision::Unchanged => Ok(ModuleUpdateOutcome {
+                module_id: existing.id,
+                name: existing.name,
+                status: "unchanged".to_string(),
+                pending_update_id: None,
+                detail: "已是最新版本".to_string(),
+            }),
+            modules::UpdateDecision::ApplyDirectly => {
+                modules::apply_module_content(
+                    &mut guard,
+                    &self.shared_dir,
+                    &self.ipc_endpoint,
+                    &existing.id,
+                    fetched.body,
+                    parsed_new.format.as_str().to_string(),
+                    dep_hashes_json,
+                )?;
+                Ok(ModuleUpdateOutcome {
+                    module_id: existing.id,
+                    name: existing.name,
+                    status: "updated".to_string(),
+                    pending_update_id: None,
+                    detail: "已更新并生效".to_string(),
+                })
+            }
+            modules::UpdateDecision::Hold { reasons } => {
+                let report = modules::build_hold_report(&existing.name, &reasons);
+                let pending = guard::hold(
+                    &guard,
+                    "module",
+                    &format!("module:{}", existing.id),
+                    &existing.name,
+                    report,
+                    guard::PendingChange::ModuleUpdate {
+                        module_id: existing.id.clone(),
+                        raw_content: fetched.body,
+                        format: parsed_new.format.as_str().to_string(),
+                        dep_hashes_json,
+                    },
+                )?;
+                if let Some(store) = &guard.storage
+                    && let Ok(Some(mut row)) = store.get_module(&existing.id)
+                {
+                    row.last_update_status = Some("pending".to_string());
+                    let _ = store.save_module(&row);
+                }
+                Ok(ModuleUpdateOutcome {
+                    module_id: existing.id,
+                    name: existing.name,
+                    status: "pending".to_string(),
+                    pending_update_id: Some(pending.id),
+                    detail: reasons.join("；"),
+                })
+            }
+        }
+    }
+
+    /// M4.15 T15: Updates every module that has a remote `source_url`.
+    pub fn update_all_modules(&self) -> Result<Vec<ModuleUpdateOutcome>, AetherError> {
+        let targets: Vec<(String, String)> = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let Some(store) = &guard.storage else {
+                return Ok(Vec::new());
+            };
+            store
+                .list_modules()
+                .map_err(control_plane_impl::map_storage_err)?
+                .into_iter()
+                .filter(|m| {
+                    m.source_url
+                        .as_deref()
+                        .is_some_and(|u| !u.trim().is_empty())
+                })
+                .map(|m| (m.id, m.name))
+                .collect()
+        };
+        let mut out = Vec::with_capacity(targets.len());
+        for (id, name) in targets {
+            match self.update_module(id.clone()) {
+                Ok(res) => out.push(res),
+                Err(err) => out.push(ModuleUpdateOutcome {
+                    module_id: id,
+                    name,
+                    status: "failed".to_string(),
+                    pending_update_id: None,
+                    detail: err.message,
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// M4.15 T15: Moves a module to `to_index` in the merge order and recompiles.
+    pub fn move_module(&self, id: String, to_index: u32) -> Result<Vec<ModuleView>, AetherError> {
+        let mut guard = self.state.lock().map_err(|_| {
+            AetherError::new(
+                ErrorCode::InternalError,
+                "control-plane state lock poisoned",
+                false,
+            )
+        })?;
+        let views = {
+            let Some(store) = &guard.storage else {
+                return Err(AetherError::new(
+                    ErrorCode::StorageError,
+                    "no storage",
+                    false,
+                ));
+            };
+            let rows = store
+                .list_modules()
+                .map_err(control_plane_impl::map_storage_err)?;
+            let mut ids: Vec<String> = rows.iter().map(|m| m.id.clone()).collect();
+            let Some(pos) = ids.iter().position(|x| x == &id) else {
+                return Err(AetherError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("module '{id}' not found"),
+                    false,
+                ));
+            };
+            let item = ids.remove(pos);
+            let dst = (to_index as usize).min(ids.len());
+            ids.insert(dst, item);
+            store
+                .reorder_modules(&ids)
+                .map_err(control_plane_impl::map_storage_err)?;
+            store
+                .list_modules()
+                .map_err(control_plane_impl::map_storage_err)?
+                .iter()
+                .map(modules::to_view)
+                .collect::<Vec<_>>()
+        };
+        guard::record_version(&guard, guard::VersionReason::Rules);
+        if let Some(pid) = guard.active_profile_id.clone() {
+            let _ = control_plane_impl::compile_and_activate(
+                &mut guard,
+                &self.shared_dir,
+                &self.ipc_endpoint,
+                &pid,
+            )?;
+        }
+        Ok(views)
     }
 
     /// Starts the LAN Web Dashboard Family Console & Wi-Fi Upload HTTP server
