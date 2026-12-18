@@ -177,6 +177,7 @@
 - M1 `[A]` fuzzing (`cargo-fuzz` + nightly) & `AETHER_REFERENCE_HW=1` (Q3); M2a–M2e Linux `netns` / Docker interop tests require Linux root or Docker daemon.
 
 ## Next step
+- New agents: start with `docs/HANDOFF.md`.
 - M4.15: plan approved; T0–T11 done and accepted on the Mac mini (iOS link fixed at `d8db7c7`). Phone-check fixes, one commit and one Mac mini check each: F1 Inspector 连接 list (done, Mac mini + phone check passed); F2 HTTP 请求 list empty without HTTP rules (done, Mac mini + phone check passed); F3 Tailscale auth key into the Keychain (done, Mac mini + phone check passed). Owner 2026-12-18 "现在立刻先解决ui的问题": iOS redesign 「航线」 (ADR-0026) first, 8 steps, one commit + Mac mini build + iPhone check each (steps 1–3 passed on the iPhone; step 4 fix `46b3f76` passed on the iPhone ("可以"); lines (policy groups) and list / card layouts added on 出口 at the owner's request, plus exit regions read from names for every exit, passed on the iPhone; step 5 流向 pushed, check pending; 策略 local-file grouping and folding goes into step 6); then F4 MITM step in the decision chain in system-proxy mode; F5 AI assistant connection test + AI key into the Keychain; then T12. Owner 2026-12-18: iOS first, Mac checks and Mac work later; the owner runs `git pull` and `baseline.sh` on the Mac mini himself, and hands `xcodegen`, the build and the install to the local Claude Code ("最后安装到手机交给claude code，其余我来").
 - M4.16 Fuse (device mesh, like Surge Ponte): roadmap entry only; plan after M4.15 is complete; owner answers Q47–Q52 first.
 - M4.14: owner copies `docs/plans/M4.14/gate_proposal.sh` → `scripts/gates/m4_14.sh`, says whether to install on the iPhone, then the 7 `[H]` items in the gate (real QX / Loon configs, export into Clash / Shadowrocket, home Wi-Fi → direct without opening the app, log survives restart, beginner walkthrough, Tailscale UDP DNS, 5G direct path). Confirm Q30–Q33.
@@ -208,6 +209,7 @@ Owner verification list (nothing below can be done by the agent):
 | | | | | |
 
 ## Session log (newest first; keep the last 10)
+- 2026-12-18 — Owner asked for a guide to hand to other agents: wrote `docs/HANDOFF.md` (read order, branch and roles, current state, Mac mini build / install steps, rules, pitfalls, ready-made prompts). Docs only.
 - 2026-12-18 — Cloud task: redesign step 5 (new 流向 page `BXFlowView` and request detail `BXRequestDetailView` with the decision route, pin-to-line / direct / block rules with undo, decryption shortcut, prefilled rule debugger); old 数据 page and HTTP list reachable from 更多.
 - 2026-12-18 — Cloud task: exit regions (wider region table, region read from the name for saved exits, 未识别地区 group); recorded the owner's 策略 local-file grouping request for step 6.
 - 2026-12-18 — Cloud task: redesign step 4 lines and layouts (policy groups with in-place switching, list / full card / compact card layouts for groups and exits, exit pool follows the chosen group); recorded the owner's step 4 fix phone check and the new Mac mini split (owner: pull + baseline; Claude Code: xcodegen, build, install).
