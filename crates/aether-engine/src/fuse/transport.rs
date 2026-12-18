@@ -1,0 +1,344 @@
+//! Fuse UDP transport, STUN (IPv4/IPv6) discovery, Disco Ping/Pong
+//! multiplexing, and optional L3 UDP proxy relay (M4.16 T4, ADR-0027).
+//!
+//! Reuses the NaCl `SalsaBox`-encrypted Disco packet codec and RFC 5389 STUN
+//! request builder from [`crate::tailscale::disco`].
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::net::UdpSocket;
+use tokio::sync::Mutex;
+
+use crate::EngineError;
+use crate::fuse::path::FuseActivePath;
+use crate::outbound::{TargetAddr, UdpOutboundSocket};
+use crate::tailscale::disco::{
+    self, DiscoMessage, build_disco_ping, build_disco_pong, build_stun_binding_request,
+    is_disco_packet, parse_disco_packet,
+};
+
+const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
+const STUN_BINDING_RESPONSE: u16 = 0x0101;
+const STUN_ATTR_MAPPED_ADDRESS: u16 = 0x0001;
+const STUN_ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
+
+/// Abstraction for opening an L3 UDP proxy relay socket through a user-selected
+/// UDP-capable proxy group (Hysteria2 / TUIC / SS UDP / Trojan / VLESS).
+#[async_trait]
+pub trait FuseRelayDialer: Send + Sync {
+    async fn dial_udp_relay(
+        &self,
+        relay_group: &str,
+        target: SocketAddr,
+    ) -> Result<Box<dyn UdpOutboundSocket>, EngineError>;
+}
+
+/// Decoded datagram received by [`FuseUdpTransport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FuseInboundDatagram {
+    /// Disco `Pong` from a peer (sender X25519 public key, source addr, tx_id, observed reflexive addr).
+    DiscoPong {
+        sender_pub: [u8; 32],
+        from: SocketAddr,
+        tx_id: [u8; 12],
+        observed: Option<SocketAddr>,
+        via_relay: bool,
+    },
+    /// Disco `Ping` from a peer (already answered with a `Pong` by the transport).
+    DiscoPing {
+        sender_pub: [u8; 32],
+        from: SocketAddr,
+        tx_id: [u8; 12],
+        via_relay: bool,
+    },
+    /// Raw WireGuard UDP payload (ciphertext) ready for `boringtun`.
+    WireGuard {
+        from: SocketAddr,
+        payload: Vec<u8>,
+        via_relay: bool,
+    },
+}
+
+/// Parses an RFC 5389 STUN Binding Response supporting both IPv4 (`0x01`) and
+/// IPv6 (`0x02`) `XOR-MAPPED-ADDRESS` / `MAPPED-ADDRESS`.
+#[must_use]
+pub fn parse_stun_binding_response_any(
+    pkt: &[u8],
+    expected_tx_id: &[u8; 12],
+) -> Option<SocketAddr> {
+    if pkt.len() < 20 {
+        return None;
+    }
+    let msg_type = u16::from_be_bytes([pkt[0], pkt[1]]);
+    let msg_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
+    let cookie = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+    if msg_type != STUN_BINDING_RESPONSE || cookie != STUN_MAGIC_COOKIE {
+        return None;
+    }
+    if &pkt[8..20] != expected_tx_id {
+        return None;
+    }
+
+    let end = (20 + msg_len).min(pkt.len());
+    let mut off = 20;
+    let mut fallback: Option<SocketAddr> = None;
+
+    while off + 4 <= end {
+        let attr_type = u16::from_be_bytes([pkt[off], pkt[off + 1]]);
+        let attr_len = u16::from_be_bytes([pkt[off + 2], pkt[off + 3]]) as usize;
+        off += 4;
+        if off + attr_len > end {
+            break;
+        }
+        let val = &pkt[off..off + attr_len];
+        if attr_type == STUN_ATTR_XOR_MAPPED_ADDRESS && val.len() >= 8 {
+            match val[1] {
+                0x01 => {
+                    let xport =
+                        u16::from_be_bytes([val[2], val[3]]) ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
+                    let xip =
+                        u32::from_be_bytes([val[4], val[5], val[6], val[7]]) ^ STUN_MAGIC_COOKIE;
+                    return Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(xip)), xport));
+                }
+                0x02 if val.len() >= 20 => {
+                    let xport =
+                        u16::from_be_bytes([val[2], val[3]]) ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
+                    let mut mask = [0u8; 16];
+                    mask[0..4].copy_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+                    mask[4..16].copy_from_slice(expected_tx_id);
+                    let mut ip = [0u8; 16];
+                    for i in 0..16 {
+                        ip[i] = val[4 + i] ^ mask[i];
+                    }
+                    return Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), xport));
+                }
+                _ => {}
+            }
+        } else if attr_type == STUN_ATTR_MAPPED_ADDRESS && val.len() >= 8 {
+            if val[1] == 0x01 {
+                let port = u16::from_be_bytes([val[2], val[3]]);
+                let ip = Ipv4Addr::new(val[4], val[5], val[6], val[7]);
+                fallback = Some(SocketAddr::new(IpAddr::V4(ip), port));
+            } else if val[1] == 0x02 && val.len() >= 20 {
+                let port = u16::from_be_bytes([val[2], val[3]]);
+                let mut ip = [0u8; 16];
+                ip.copy_from_slice(&val[4..20]);
+                fallback = Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), port));
+            }
+        }
+        off += (attr_len + 3) & !3;
+    }
+    fallback
+}
+
+/// Probes a STUN server at a known `SocketAddr` (IPv4 or IPv6) on `sock` to
+/// discover the local socket's reflexive external `ip:port`.
+pub async fn stun_probe_addr(sock: &UdpSocket, stun_addr: SocketAddr) -> Option<SocketAddr> {
+    let mut tx_id = [0u8; 12];
+    getrandom::getrandom(&mut tx_id).ok()?;
+    let req = build_stun_binding_request(tx_id);
+    let mut buf = [0u8; 512];
+    for _ in 0..2 {
+        let _ = sock.send_to(&req, stun_addr).await;
+        if let Ok(Ok((n, _))) =
+            tokio::time::timeout(Duration::from_millis(600), sock.recv_from(&mut buf)).await
+            && let Some(sa) = parse_stun_binding_response_any(&buf[..n], &tx_id)
+        {
+            return Some(sa);
+        }
+    }
+    None
+}
+
+type RelaySocketEntry = (String, SocketAddr, Arc<dyn UdpOutboundSocket>);
+
+/// Multiplexed Fuse UDP transport combining a direct OS UDP socket (L1/L2)
+/// with an optional L3 UDP proxy relay socket.
+pub struct FuseUdpTransport {
+    direct: Arc<UdpSocket>,
+    self_priv: [u8; 32],
+    self_pub: [u8; 32],
+    relay_dialer: Option<Arc<dyn FuseRelayDialer>>,
+    relay_sock: Mutex<Option<RelaySocketEntry>>,
+}
+
+impl FuseUdpTransport {
+    /// Binds a direct UDP socket on `bind_addr` for Fuse Disco + WireGuard.
+    pub async fn bind(
+        bind_addr: SocketAddr,
+        self_priv: [u8; 32],
+        self_pub: [u8; 32],
+        relay_dialer: Option<Arc<dyn FuseRelayDialer>>,
+    ) -> Result<Self, EngineError> {
+        let direct = UdpSocket::bind(bind_addr).await?;
+        Ok(Self {
+            direct: Arc::new(direct),
+            self_priv,
+            self_pub,
+            relay_dialer,
+            relay_sock: Mutex::new(None),
+        })
+    }
+
+    pub fn local_addr(&self) -> Result<SocketAddr, EngineError> {
+        Ok(self.direct.local_addr()?)
+    }
+
+    /// Probes a STUN server by `SocketAddr` using this transport's UDP socket.
+    pub async fn stun_probe(&self, stun_addr: SocketAddr) -> Option<SocketAddr> {
+        stun_probe_addr(&self.direct, stun_addr).await
+    }
+
+    /// Probes a STUN server by hostname:port (reusing `tailscale::disco::stun_probe`).
+    pub async fn stun_probe_host(&self, host: &str, port: u16) -> Option<SocketAddr> {
+        disco::stun_probe(&self.direct, host, port).await
+    }
+
+    /// Sends an encrypted Disco `Ping` directly to `target`.
+    pub async fn send_disco_ping(
+        &self,
+        peer_pub: [u8; 32],
+        target: SocketAddr,
+        tx_id: [u8; 12],
+    ) -> Result<(), EngineError> {
+        let pkt = build_disco_ping(
+            self.self_priv,
+            self.self_pub,
+            peer_pub,
+            self.self_pub,
+            tx_id,
+        )
+        .ok_or_else(|| EngineError::OutboundFailed("failed to seal Fuse Disco ping".into()))?;
+        self.direct.send_to(&pkt, target).await?;
+        Ok(())
+    }
+
+    /// Sends a WireGuard payload over the currently active [`FuseActivePath`]
+    /// (L1 LAN direct, L2 P2P direct, or L3 UDP proxy relay).
+    pub async fn send_wireguard(
+        &self,
+        path: &FuseActivePath,
+        payload: &[u8],
+    ) -> Result<(), EngineError> {
+        match path {
+            FuseActivePath::Direct { addr, .. } => {
+                self.direct.send_to(payload, *addr).await?;
+                Ok(())
+            }
+            FuseActivePath::Relay { group, target, .. } => {
+                let sock = self.ensure_relay_socket(group, *target).await?;
+                sock.send_to(payload, &TargetAddr::Ip(*target)).await?;
+                Ok(())
+            }
+            FuseActivePath::Offline => Err(EngineError::OutboundFailed(
+                "Fuse peer is offline (no reachable direct or relay path)".into(),
+            )),
+        }
+    }
+
+    /// Receives the next datagram from the direct UDP socket (or active L3 relay
+    /// socket), automatically replying to Disco `Ping` with an encrypted `Pong`.
+    pub async fn recv(&self, buf: &mut [u8]) -> Result<FuseInboundDatagram, EngineError> {
+        let relay = {
+            let guard = self.relay_sock.lock().await;
+            guard
+                .as_ref()
+                .map(|(_, target, sock)| (*target, Arc::clone(sock)))
+        };
+
+        let (n, from, via_relay) = if let Some((fallback_target, relay_sock)) = relay {
+            let mut relay_buf = vec![0u8; buf.len()];
+            tokio::select! {
+                res = self.direct.recv_from(buf) => {
+                    let (n, from) = res?;
+                    (n, from, false)
+                }
+                res = relay_sock.recv_from(&mut relay_buf) => {
+                    let (n, target) = res?;
+                    buf[..n].copy_from_slice(&relay_buf[..n]);
+                    let from = match target {
+                        TargetAddr::Ip(sa) => sa,
+                        TargetAddr::Domain(_, _) => fallback_target,
+                    };
+                    (n, from, true)
+                }
+            }
+        } else {
+            let (n, from) = self.direct.recv_from(buf).await?;
+            (n, from, false)
+        };
+
+        let pkt = &buf[..n];
+        if is_disco_packet(pkt)
+            && let Some((sender_pub, msg)) = parse_disco_packet(pkt, self.self_priv)
+        {
+            match msg {
+                DiscoMessage::Ping { tx_id } => {
+                    if let Some(pong) = build_disco_pong(
+                        self.self_priv,
+                        self.self_pub,
+                        sender_pub,
+                        tx_id,
+                        Some(from),
+                    ) {
+                        if via_relay {
+                            if let Some((_, _, sock)) = self.relay_sock.lock().await.as_ref() {
+                                let _ = sock.send_to(&pong, &TargetAddr::Ip(from)).await;
+                            }
+                        } else {
+                            let _ = self.direct.send_to(&pong, from).await;
+                        }
+                    }
+                    return Ok(FuseInboundDatagram::DiscoPing {
+                        sender_pub,
+                        from,
+                        tx_id,
+                        via_relay,
+                    });
+                }
+                DiscoMessage::Pong { tx_id, src } => {
+                    return Ok(FuseInboundDatagram::DiscoPong {
+                        sender_pub,
+                        from,
+                        tx_id,
+                        observed: src,
+                        via_relay,
+                    });
+                }
+                DiscoMessage::CallMeMaybe { .. } => {}
+            }
+        }
+
+        Ok(FuseInboundDatagram::WireGuard {
+            from,
+            payload: pkt.to_vec(),
+            via_relay,
+        })
+    }
+
+    async fn ensure_relay_socket(
+        &self,
+        group: &str,
+        target: SocketAddr,
+    ) -> Result<Arc<dyn UdpOutboundSocket>, EngineError> {
+        let mut guard = self.relay_sock.lock().await;
+        if let Some((cur_group, cur_target, sock)) = guard.as_ref()
+            && cur_group == group
+            && *cur_target == target
+        {
+            return Ok(Arc::clone(sock));
+        }
+        let dialer = self.relay_dialer.as_ref().ok_or_else(|| {
+            EngineError::OutboundFailed(
+                "Fuse L3 relay requested but no relay dialer configured".into(),
+            )
+        })?;
+        let sock: Arc<dyn UdpOutboundSocket> =
+            Arc::from(dialer.dial_udp_relay(group, target).await?);
+        *guard = Some((group.to_string(), target, Arc::clone(&sock)));
+        Ok(sock)
+    }
+}

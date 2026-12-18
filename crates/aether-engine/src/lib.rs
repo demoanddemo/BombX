@@ -7,6 +7,7 @@
 pub mod anytls;
 pub mod dns;
 pub mod error;
+pub mod fuse;
 pub mod generation;
 pub mod http;
 pub mod hysteria2;
@@ -93,6 +94,21 @@ pub mod limits {
     pub const TS_SWITCH_STREAK: u8 = 2;
     /// UDP flows open at once through one peer tunnel.
     pub const TS_MAX_UDP_FLOWS: usize = 64;
+    // Fuse device mesh (M4.16, ADR-0027).
+    /// Maximum candidate endpoints tracked per Fuse peer.
+    pub const FUSE_MAX_CANDIDATES: usize = 16;
+    /// Active Disco probe interval while traffic is flowing.
+    pub const FUSE_PROBE_INTERVAL_SECS: u64 = 10;
+    /// Disco ping timeout before counting as missed.
+    pub const FUSE_PING_TIMEOUT_SECS: u64 = 4;
+    /// Consecutive missed pings before demoting the active direct path.
+    pub const FUSE_MAX_MISSED_PINGS: u8 = 3;
+    /// Idle window after which Disco probing pauses completely (ADR-0027 §4).
+    pub const FUSE_IDLE_ZERO_PROBE_SECS: u64 = 60;
+    /// Minimum RTT improvement fraction required to switch within the same tier.
+    pub const FUSE_SWITCH_GAIN: f64 = 0.2;
+    /// Consecutive faster probes required before switching within the same tier.
+    pub const FUSE_SWITCH_STREAK: u8 = 2;
     /// UDP NAT LRU capacity.
     pub const UDP_NAT_CAPACITY: usize = 2048;
     /// UDP NAT idle timeout.
