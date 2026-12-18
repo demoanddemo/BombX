@@ -238,3 +238,134 @@ async fn wireguard_client_host_loopback_fuse_domain_lan_forwarding_and_key_rotat
     let _default_dialer: Arc<dyn FuseHostDialer> = Arc::new(DefaultHostDialer);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn fuse_runtime_ipc_endpoints_hot_reload_and_pressure_degradation() {
+    use aether_engine::fuse::FuseRuntime;
+    use aether_ipc::{IpcRequest, IpcResponse, PressureLevel};
+    use aether_runtime::{
+        FuseEndpointsState, FusePeerEndpoints, FusePeerRuntime, FuseRole, FuseRuntimeConfig,
+        encode_fuse_endpoints,
+    };
+
+    let (c_priv, c_pub) = gen_keypair();
+    let (h_priv, h_pub) = gen_keypair();
+    let client_vip = [100, 127, 3, 1];
+    let host_vip = [100, 127, 3, 2];
+
+    let host = FuseHostServer::start(
+        FuseHostConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            local_priv_key: h_priv,
+            local_pub_key: h_pub,
+            policy: FuseHostPolicy::new(Ipv4Addr::from(host_vip), false, false, &[]),
+            peers: vec![FuseAuthorizedPeer {
+                device_id: "iphone-t6".into(),
+                display_name: "iPhone T6".into(),
+                public_key: c_pub,
+                virtual_ip: Ipv4Addr::from(client_vip),
+            }],
+        },
+        Arc::new(DefaultHostDialer),
+    )
+    .await
+    .unwrap();
+
+    let rt = FuseRuntime::new();
+    assert!(!rt.is_enabled());
+
+    // Start with NO static endpoints -> hot-reload via `fuse_endpoints.bin`.
+    let cfg = FuseRuntimeConfig {
+        enabled: true,
+        device_id: "iphone-t6".into(),
+        display_name: "iPhone T6".into(),
+        role: FuseRole::Client,
+        listen_port: 0,
+        virtual_ip: client_vip,
+        allow_lan_access: false,
+        allow_exit_node: false,
+        default_relay_group: None,
+        peers: vec![FusePeerRuntime {
+            device_id: "mac-t6".into(),
+            display_name: "Mac T6".into(),
+            public_key: h_pub,
+            virtual_ip: host_vip,
+            allow_lan_access: false,
+            allow_exit_node: false,
+            lan_cidrs: Vec::new(),
+            relay_group: None,
+            static_endpoints: Vec::new(),
+        }],
+    };
+    rt.sync_config(Some(&cfg), Some(c_priv), None, None)
+        .await
+        .unwrap();
+    assert!(rt.is_enabled());
+    assert_eq!(
+        rt.resolve_fuse_domain("mac-t6.fuse"),
+        Some(Ipv4Addr::from(host_vip))
+    );
+    assert!(rt.outbound_for_target("FUSE:mac-t6").is_some());
+
+    // Publish live endpoint via `fuse_endpoints.bin` and hot-reload.
+    let ep_file = std::env::temp_dir().join(format!("aether-fuse-ep-{}.bin", std::process::id()));
+    let state = FuseEndpointsState {
+        generation: 1,
+        updated_at_ms: 1_700_000_000_000,
+        peers: vec![FusePeerEndpoints {
+            device_id: "mac-t6".into(),
+            lan_endpoints: vec![host.local_udp_addr().to_string()],
+            wan_endpoints: Vec::new(),
+            updated_at_ms: 1_700_000_000_000,
+        }],
+    };
+    std::fs::write(&ep_file, encode_fuse_endpoints(&state).unwrap()).unwrap();
+    assert!(rt.reload_endpoints_from_file(&ep_file).await.unwrap());
+    // Same generation is a no-op.
+    assert!(!rt.reload_endpoints_from_file(&ep_file).await.unwrap());
+    let _ = std::fs::remove_file(&ep_file);
+
+    // IPC v1.6 FusePing succeeds over the hot-reloaded endpoint!
+    let pong = rt
+        .handle_ipc(&IpcRequest::FusePing {
+            device_id: "mac-t6".into(),
+        })
+        .await
+        .unwrap();
+    match pong {
+        IpcResponse::FusePong {
+            device_id,
+            path_kind,
+            rtt_ms,
+        } => {
+            assert_eq!(device_id, "mac-t6");
+            assert_eq!(path_kind, "lan");
+            assert!(rtt_ms.is_some());
+        }
+        other => panic!("expected FusePong, got {other:?}"),
+    }
+
+    // IPC v1.6 GetFuseStatus reports the peer.
+    let status = rt.handle_ipc(&IpcRequest::GetFuseStatus).await.unwrap();
+    match status {
+        IpcResponse::FuseStatus { peers } => {
+            assert_eq!(peers.len(), 1);
+            assert_eq!(peers[0].device_id, "mac-t6");
+            assert_eq!(peers[0].path_kind, "lan");
+        }
+        other => panic!("expected FuseStatus, got {other:?}"),
+    }
+
+    // Low-power and memory pressure hooks run cleanly without panic.
+    let handle = tokio::runtime::Handle::current();
+    rt.set_low_power(true, &handle);
+    rt.set_pressure(PressureLevel::Warning, &handle);
+    rt.sleep(&handle);
+    rt.wake(&handle);
+    rt.set_pressure(PressureLevel::Normal, &handle);
+    rt.set_low_power(false, &handle);
+
+    rt.shutdown().await;
+    assert!(!rt.is_enabled());
+    host.shutdown().await;
+}

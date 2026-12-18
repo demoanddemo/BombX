@@ -11620,12 +11620,15 @@ mod data_plane_impl {
                                 ))
                             })
                     }
-                    IpcRequest::GetFuseStatus => Ok(IpcResponse::FuseStatus { peers: Vec::new() }),
-                    IpcRequest::FusePing { device_id } => Ok(IpcResponse::FusePong {
-                        device_id,
-                        path_kind: "offline".to_string(),
-                        rtt_ms: None,
-                    }),
+                    req @ (IpcRequest::GetFuseStatus | IpcRequest::FusePing { .. }) => {
+                        aether_engine::fuse::FuseRuntime::global()
+                            .handle_ipc(&req)
+                            .await
+                            .ok_or((
+                                IpcErrorCode::Internal,
+                                "fuse request not handled".to_string(),
+                            ))
+                    }
                     req @ (IpcRequest::GetSmartStatus { .. }
                     | IpcRequest::GetNodeStats { .. }
                     | IpcRequest::ProbeNode { .. }) => {
@@ -11868,6 +11871,30 @@ mod data_plane_impl {
         }
     }
 
+    /// Synchronizes `FuseRuntime::global()` with the current generation's
+    /// `fuse` config and the local X25519 private key from the OS Keychain.
+    pub fn sync_fuse(
+        generations: &Arc<aether_engine::GenerationStore>,
+        handle: &tokio::runtime::Handle,
+    ) {
+        let fuse_cfg = generations.current().and_then(|g| g.profile.fuse.clone());
+        let priv_key = if fuse_cfg.as_ref().is_some_and(|c| c.enabled) {
+            crate::secret_store::load_fuse_private_key(
+                crate::secret_store::platform_store().as_ref(),
+            )
+            .ok()
+            .flatten()
+            .map(|k| *k)
+        } else {
+            None
+        };
+        handle.spawn(async move {
+            let _ = aether_engine::fuse::FuseRuntime::global()
+                .sync_config(fuse_cfg.as_ref(), priv_key, None, None)
+                .await;
+        });
+    }
+
     pub fn emit_pressure_warning(hub: &TelemetryHub, level: MemoryPressureLevel) {
         if hub.subscriber_count() == 0 {
             return;
@@ -12019,6 +12046,9 @@ impl DataPlaneFacade {
         };
 
         data_plane_impl::sync_mitm_ca(&generations);
+        data_plane_impl::sync_fuse(&generations, runtime.handle());
+        aether_engine::fuse::FuseRuntime::global()
+            .start_endpoints_watcher(std::path::PathBuf::from(&shared_dir), runtime.handle());
         let script_cron = data_plane_impl::start_scripts(
             std::path::Path::new(&shared_dir),
             &generations,
@@ -12063,6 +12093,7 @@ impl DataPlaneFacade {
                 .restore_from_shared_dir(shared_path, &loaded.profile);
         }
         data_plane_impl::sync_mitm_ca(&self.inner.generations);
+        data_plane_impl::sync_fuse(&self.inner.generations, self.inner._runtime.handle());
         Ok(gen_id)
     }
 
@@ -12143,6 +12174,8 @@ impl DataPlaneFacade {
             .with_core(|c| c.set_low_power(is_low_power_mode));
         // Cron scripts wait while Low Power Mode is on (plan §2.4).
         aether_engine::scripting::ScriptRuntime::global().set_low_power(is_low_power_mode);
+        aether_engine::fuse::FuseRuntime::global()
+            .set_low_power(is_low_power_mode, self.inner._runtime.handle());
     }
 
     /// Where script notifications go (M4.15 T11): the PacketTunnel shell
@@ -12160,6 +12193,7 @@ impl DataPlaneFacade {
     /// routing stops probing and writes its stats (S7).
     pub fn sleep(&self) {
         aether_engine::smart::runtime::SmartRuntime::global().sleep();
+        aether_engine::fuse::FuseRuntime::global().sleep(self.inner._runtime.handle());
         aether_engine::logfile::flush();
     }
 
@@ -12167,6 +12201,7 @@ impl DataPlaneFacade {
     pub fn wake(&self) {
         let _guard = self.inner._runtime.enter();
         aether_engine::smart::runtime::SmartRuntime::global().wake();
+        aether_engine::fuse::FuseRuntime::global().wake(self.inner._runtime.handle());
     }
 
     /// The shell's latest measurement of the extension's physical memory
@@ -12182,6 +12217,10 @@ impl DataPlaneFacade {
         // Warning / Critical empty the leaf cache; Critical stops decrypting.
         aether_engine::mitm::MitmRuntime::global()
             .set_pressure(data_plane_impl::map_pressure(level));
+        aether_engine::fuse::FuseRuntime::global().set_pressure(
+            data_plane_impl::map_pressure(level),
+            self.inner._runtime.handle(),
+        );
         data_plane_impl::emit_pressure_warning(&self.inner.telemetry_hub, level);
     }
 
@@ -12199,6 +12238,9 @@ impl DataPlaneFacade {
         }
         // Keep the CA private key in memory only while the tunnel runs.
         aether_engine::mitm::MitmRuntime::global().clear_ca();
+        self.inner
+            ._runtime
+            .block_on(aether_engine::fuse::FuseRuntime::global().shutdown());
         if let Ok(mut guard) = self.inner.shutdown_tx.lock()
             && let Some(tx) = guard.take()
         {

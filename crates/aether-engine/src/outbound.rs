@@ -271,6 +271,9 @@ pub(crate) async fn resolve_domain_direct(host: &str) -> Result<IpAddr, EngineEr
     if key == "localhost" {
         return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
+    if let Some(vip) = crate::fuse::FuseRuntime::global().resolve_fuse_domain(&key) {
+        return Ok(IpAddr::V4(vip));
+    }
 
     let cfg = active_dns().read().ok().and_then(|g| g.clone());
     if let Some(cfg) = &cfg
@@ -604,6 +607,7 @@ impl OutboundRegistry {
                 .outbounds
                 .get(&cur_id)
                 .cloned()
+                .or_else(|| crate::fuse::FuseRuntime::global().outbound_for_target(&cur_id))
                 .ok_or_else(|| EngineError::DetourTargetMissing(cur_id.clone()))?;
             let next_detour = ob.detour_id().map(str::to_string);
             chain.push(ob);
