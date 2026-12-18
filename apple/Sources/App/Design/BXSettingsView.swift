@@ -17,6 +17,8 @@ struct BXSettingsView: View {
     @AppStorage("app_appearance") private var appearance: Int = 0
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
     @AppStorage("app_haptics") private var hapticsEnabled: Bool = true
+    @AppStorage(BXSeasonalKeys.enabled) private var seasonalTouchesEnabled: Bool = true
+    @AppStorage(BXSeasonalKeys.overrideTheme) private var seasonalThemeOverride: String = BXSeasonTheme.auto.rawValue
     @AppStorage("clipboard_auto_detect") private var clipboardAutoDetect: Bool = true
     @AppStorage("vpn_alert_enabled") private var vpnAlertEnabled: Bool = false
     @AppStorage("mild_policy_enabled") private var mildPolicyEnabled: Bool = true
@@ -146,6 +148,33 @@ struct BXSettingsView: View {
                         subtitle: "切换连接、线路与选项时轻震提示",
                         isOn: $hapticsEnabled
                     )
+                    rowDivider
+                    toggleRow(
+                        symbol: "sparkles",
+                        title: "节气与节日微动效",
+                        subtitle: "在「此刻」页展示克制的季节氛围与极客寄语",
+                        isOn: $seasonalTouchesEnabled
+                    )
+                    if seasonalTouchesEnabled {
+                        rowDivider
+                        HStack(spacing: 12) {
+                            rowIcon("wand.and.stars")
+                            Text("氛围主题")
+                                .font(BX.Typo.rowTitle)
+                                .foregroundStyle(BX.Palette.text)
+                            Spacer(minLength: 8)
+                            Picker("氛围主题", selection: $seasonalThemeOverride) {
+                                ForEach(BXSeasonTheme.allCases) { theme in
+                                    Text(theme.menuLabel).tag(theme.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(BX.Palette.text2)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: BX.Metric.minTap)
+                    }
                     rowDivider
                     toggleRow(
                         symbol: "doc.on.clipboard",

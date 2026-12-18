@@ -28,6 +28,7 @@ struct BXNowView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: BX.Metric.gap) {
                     header
+                    BXSeasonalWhisper()
                     connectionCard
                     modeCard
                     figureTiles
@@ -39,7 +40,13 @@ struct BXNowView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 12)
             }
-            .background(BX.Palette.ink.ignoresSafeArea())
+            .background(
+                ZStack(alignment: .top) {
+                    BX.Palette.ink.ignoresSafeArea()
+                    BXSeasonalBackdrop()
+                        .ignoresSafeArea(edges: .top)
+                }
+            )
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
