@@ -489,6 +489,24 @@ impl FuseRuntime {
         }
     }
 
+    /// Resets cached direct paths and triggers a fresh Disco probe round across
+    /// all IPv4/IPv6 candidates when the OS network interface changes (Wi-Fi <-> 5G).
+    pub fn notify_network_changed(&self, handle: &tokio::runtime::Handle) {
+        let clients: Vec<Arc<FuseClientTunnel>> = self
+            .inner
+            .lock()
+            .map(|g| g.clients.values().cloned().collect())
+            .unwrap_or_default();
+        if clients.is_empty() {
+            return;
+        }
+        handle.spawn(async move {
+            for c in clients {
+                c.notify_network_changed().await;
+            }
+        });
+    }
+
     /// Handles IPC v1.6 `GetFuseStatus` and `FusePing` requests.
     pub async fn handle_ipc(&self, req: &IpcRequest) -> Option<IpcResponse> {
         match req {

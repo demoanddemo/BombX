@@ -381,7 +381,7 @@ impl FusePathLadder {
             FuseActivePath::Direct {
                 addr: cur_addr,
                 kind: cur_kind,
-                ..
+                rtt_ms: cur_rtt_ms,
             } => {
                 if *cur_addr == from {
                     // Refresh RTT in place without firing a path change.
@@ -392,8 +392,9 @@ impl FusePathLadder {
                     };
                     return None;
                 }
-                // Higher tier (L1 LAN over L2 P2P) upgrades immediately.
-                if cand_kind > *cur_kind {
+                // Higher tier (L1 LAN over L2 P2P) upgrades immediately, or replace an
+                // unconfirmed path (rtt_ms == None) with any confirmed Pong path.
+                if cand_kind > *cur_kind || (cur_rtt_ms.is_none() && cand_rtt_ms.is_some()) {
                     return self.switch_to(
                         FuseActivePath::Direct {
                             addr: from,

@@ -271,6 +271,7 @@ enum ClientCmd {
     },
     SetRelayGroup(Option<String>),
     SetLowPower(bool),
+    NetworkChanged,
     RotateKeys {
         new_local_priv: [u8; 32],
         new_peer_pub: [u8; 32],
@@ -348,6 +349,10 @@ impl FuseClientTunnel {
 
     pub async fn set_low_power(&self, low_power: bool) {
         let _ = self.cmd_tx.send(ClientCmd::SetLowPower(low_power)).await;
+    }
+
+    pub async fn notify_network_changed(&self) {
+        let _ = self.cmd_tx.send(ClientCmd::NetworkChanged).await;
     }
 
     pub async fn rotate_keys(&self, new_local_priv: [u8; 32], new_peer_pub: [u8; 32]) {
@@ -486,11 +491,9 @@ async fn run_client_reactor(
     for &ep in ipv4_eps.iter().chain(ipv6_eps.iter()) {
         ladder.add_candidate(ep);
     }
-    // Optimistic first path: prefer an IPv4 LAN endpoint matching our bound socket family,
-    // and kick off an initial Disco probe round right away so RTT/status updates immediately.
-    if let Some(&first) = ipv4_eps.first().or_else(|| ipv6_eps.first()) {
-        let _ = ladder.on_inbound_packet(first, start);
-    }
+    // Kick off an immediate startup Disco probe round across all IPv4 + IPv6
+    // candidates so whichever tier is actually reachable (L1 LAN on Wi-Fi or
+    // L2 public IPv6/WAN on 5G) wins on its first real Pong.
     for (ep, tx_id) in ladder.begin_probe_round(start, random_tx_id) {
         let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
     }
@@ -630,6 +633,12 @@ async fn run_client_reactor(
                     }
                     ClientCmd::SetLowPower(lp) => {
                         ladder.set_low_power(lp);
+                    }
+                    ClientCmd::NetworkChanged => {
+                        let _ = ladder.on_network_change(now);
+                        for (ep, tx_id) in ladder.begin_probe_round(now, random_tx_id) {
+                            let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
+                        }
                     }
                     ClientCmd::RotateKeys { new_local_priv, new_peer_pub, reply } => {
                         peer_pub = new_peer_pub;

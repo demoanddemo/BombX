@@ -12777,6 +12777,8 @@ impl DataPlaneFacade {
         rt.with_core(|c| c.set_low_data(low_data));
         if changed {
             self.inner.tailscale.network_changed();
+            aether_engine::fuse::FuseRuntime::global()
+                .notify_network_changed(self.inner._runtime.handle());
             aether_engine::logfile::event(
                 aether_engine::logfile::Level::Info,
                 if is_cellular {
