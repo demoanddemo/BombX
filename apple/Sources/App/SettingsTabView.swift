@@ -695,6 +695,29 @@ struct GeoDataSettingsSubView: View {
     var body: some View {
         Form {
             Section {
+                Button {
+                    geoipUrl = "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/Country.mmdb"
+                } label: {
+                    Label("Loyalsoldier GEOIP（jsDelivr 加速，推荐）", systemImage: "bolt.fill")
+                }
+                Button {
+                    geoipUrl = "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/Country.mmdb"
+                    geositeUrl = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat"
+                } label: {
+                    Label("Loyalsoldier GEOIP + GEOSITE（jsDelivr）", systemImage: "globe.asia.australia")
+                }
+                Button {
+                    geoipUrl = "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country.mmdb"
+                } label: {
+                    Label("Loyalsoldier GEOIP（GitHub 原源）", systemImage: "link")
+                }
+            } header: {
+                Text("常用开源数据源（一键填入）")
+            } footer: {
+                Text("下载 GEOIP 后，系统会自动按服务器 IP 反查无地区名称的出口并补齐国家/地区标识。")
+            }
+
+            Section {
                 TextField("GEOIP：Country.mmdb 或 geoip.dat 的 URL", text: $geoipUrl)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)

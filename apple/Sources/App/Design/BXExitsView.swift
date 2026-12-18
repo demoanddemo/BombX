@@ -117,6 +117,11 @@ struct BXExitsView: View {
             .toolbar(.hidden, for: .navigationBar)
             #endif
             .navigationTitle("出口")
+            .onAppear {
+                if vm.geoDataStatus == nil {
+                    vm.loadGeoDataStatus()
+                }
+            }
             .navigationDestination(isPresented: $showAddNode) { AddNodeView(vm: vm) }
             .sheet(isPresented: $showQRScanner) {
                 QRCodeScannerView { payload in
@@ -350,6 +355,35 @@ struct BXExitsView: View {
                             .foregroundStyle(BX.Palette.text2)
                     }
                     .padding(.horizontal, 4)
+                    if section.id == "other", vm.geoDataStatus?.geoip.present != true {
+                        NavigationLink {
+                            GeoDataSettingsSubView(vm: vm)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "globe.asia.australia")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(BX.Palette.ember)
+                                Text("节点名未含地区 · 下载 GeoIP 数据后自动识别")
+                                    .font(BX.Typo.note)
+                                    .foregroundStyle(BX.Palette.text2)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(BX.Palette.text3)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(BX.Palette.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(BX.Palette.stroke, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
                     exitGroup(section.nodes)
                 }
             }

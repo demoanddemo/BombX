@@ -8772,19 +8772,69 @@ impl ControlPlaneFacade {
     /// previous file only on success. Call `compile_and_activate` afterwards to
     /// apply the new data to rules.
     pub fn refresh_geo_data(&self) -> Result<GeoDataStatus, AetherError> {
-        let mut guard = self.state.lock().map_err(|_| {
-            AetherError::new(
-                ErrorCode::InternalError,
-                "control-plane state lock poisoned",
-                false,
-            )
-        })?;
-        let state = &mut *guard;
-        crate::geo_data::refresh(
-            state.storage.as_ref(),
-            state.geo_dir.as_deref(),
-            &mut state.geo_cache,
-        )
+        let (status, unknown_targets, geo_dir) = {
+            let mut guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            let state = &mut *guard;
+            let status = crate::geo_data::refresh(
+                state.storage.as_ref(),
+                state.geo_dir.as_deref(),
+                &mut state.geo_cache,
+            )?;
+            let mut unknown: Vec<(String, String, u16)> = Vec::new();
+            if status.geoip.present {
+                for profile in state.profiles.values() {
+                    for n in &profile.nodes {
+                        if n.region_tag.is_none()
+                            && aether_ir::extract_region_tag(&n.name).is_none()
+                            && !state.node_regions.contains_key(&n.id)
+                        {
+                            unknown.push((n.id.clone(), n.server.clone(), n.port));
+                        }
+                    }
+                }
+            }
+            (status, unknown, state.geo_dir.clone())
+        };
+
+        // Immediately resolve & classify nodes without a region name once GeoIP
+        // is present so the user sees regions without an extra manual probe.
+        if !unknown_targets.is_empty() {
+            let resolved = control_plane_impl::resolve_node_ips(unknown_targets);
+            let mut detected = std::collections::HashMap::new();
+            let mut public_ips = Vec::new();
+            for (id, ip) in resolved {
+                if control_plane_impl::is_private_or_local_ip(ip) {
+                    detected.insert(id, "LAN".to_string());
+                } else {
+                    public_ips.push((id, ip));
+                }
+            }
+            for (id, code) in geo_data::lookup_ips_countries(geo_dir.as_deref(), &public_ips) {
+                detected.insert(id, code);
+            }
+            if !detected.is_empty()
+                && let Ok(mut guard) = self.state.lock()
+            {
+                let mut changed = false;
+                for (id, code) in detected {
+                    if guard.node_regions.get(&id).map(String::as_str) != Some(code.as_str()) {
+                        guard.node_regions.insert(id, code);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    control_plane_impl::save_node_regions(&guard);
+                }
+            }
+        }
+
+        Ok(status)
     }
 
     /// Reports configured GEO sources and the state of each downloaded file.

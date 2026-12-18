@@ -615,20 +615,24 @@ final class AetherViewModel: ObservableObject {
         let profileId = self.activeProfileId
         self.isRefreshingGeoData = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { () -> GeoDataStatus in
+            let result = Result { () -> (GeoDataStatus, [NodeView]) in
                 try facade.setGeoDataSources(sources: sources)
                 let status = try facade.refreshGeoData()
                 if let profileId {
                     let _ = try facade.compileAndActivate(profileId: profileId)
                 }
-                return status
+                let updatedNodes = (try? facade.listNodes(groupId: nil)) ?? []
+                return (status, updatedNodes)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isRefreshingGeoData = false
                 switch result {
-                case .success(let status):
+                case .success(let (status, updatedNodes)):
                     self.geoDataStatus = status
+                    if !updatedNodes.isEmpty {
+                        self.nodes = updatedNodes
+                    }
                     self.lastError = nil
                 case .failure(let err):
                     self.lastError = describeError(err)
