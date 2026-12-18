@@ -32,6 +32,10 @@ ADR-0010 批准了"默认关闭、只对用户列出的域名解密"的 MITM 与
 9. 规则执行顺序：用户规则 → 模块（列表顺序）→ 当前配置。URL 类首条命中；Header / Body 类依次应用。
 10. Body 只在需要时缓冲，单条上限见 Q36；压缩按选项 (a)。
 
+### 修订（2026-12-18，维护者真机检查 F2 "这几个问题都修"）
+- 端口 80 的明文 HTTP 在**有 HTTP 规则或已打开 MITM** 时进引擎（原为仅有规则时）；两者都没有时仍走直通，严重内存压力时仍放行。
+- 经过引擎的每个请求都写入 `GetHttpRecords`，不再只记有规则的会话；应答按编码大小裁剪到 `limits::HTTP_RECORD_RESPONSE_BYTES_MAX`（192 KiB，先丢最旧），保证装进一帧。
+
 ## 后果
 - 新模块 `aether-engine::mitm`、`aether-engine::http`；`rewrite.rs` 并入 `http`，M4.5 的测试向量保留为回归。
 - 数据面新依赖：`rcgen`（从 dev 移到正式）、`security-framework`（仅 Apple 目标）、`flate2`（`miniz_oxide`）。都不在隔离禁用清单内。

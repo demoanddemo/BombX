@@ -800,7 +800,7 @@ fn same(a: &Arc<dyn Outbound>, b: &Arc<dyn Outbound>) -> bool {
 }
 
 #[tokio::test]
-async fn tun_port_80_goes_through_the_engine_only_with_rules() {
+async fn tun_port_80_goes_through_the_engine_with_rules_or_mitm_on() {
     let o = origin().await;
     let rt = Arc::new(MitmRuntime::new());
     let inner: Arc<dyn Outbound> = Arc::new(FixedOutbound(o.addr));
@@ -813,7 +813,24 @@ async fn tun_port_80_goes_through_the_engine_only_with_rules() {
     ));
 
     let none = rt.wrap_with(None, None, Arc::clone(&inner), Some(HOST), 80);
-    assert!(same(&none, &inner), "no rules: plain relay");
+    assert!(same(&none, &inner), "no rules, MITM off: plain relay");
+    let mitm_on = || {
+        Some(Arc::new(MitmPolicy::from_config(&HttpMitmConfig {
+            enabled: true,
+            hostnames: vec!["other.test".to_string()],
+            skip_server_cert_verify: false,
+        })))
+    };
+    let shown = rt.wrap_with(mitm_on(), None, Arc::clone(&inner), Some(HOST), 80);
+    assert!(
+        !same(&shown, &inner),
+        "MITM on, no rules: engine, for the list"
+    );
+    let other = rt.wrap_with(mitm_on(), None, Arc::clone(&inner), Some(HOST), 8080);
+    assert!(
+        same(&other, &inner),
+        "MITM on, no rules, not port 80: relay"
+    );
     let other_port = rt.wrap_with(
         None,
         Some(Arc::clone(&rules)),
@@ -831,6 +848,11 @@ async fn tun_port_80_goes_through_the_engine_only_with_rules() {
         80,
     );
     assert!(same(&critical, &inner), "critical pressure: plain relay");
+    let critical = rt.wrap_with(mitm_on(), None, Arc::clone(&inner), Some(HOST), 80);
+    assert!(
+        same(&critical, &inner),
+        "critical pressure, MITM on: plain relay"
+    );
     rt.set_pressure(aether_ipc::PressureLevel::Normal);
 
     let ob = rt.wrap_with(None, Some(rules), Arc::clone(&inner), Some(HOST), 80);

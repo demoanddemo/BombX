@@ -260,6 +260,10 @@ pub mod limits {
     pub const HTTP_RECORD_REWRITES_MAX: usize = 16;
     /// Most script runs kept in a record.
     pub const HTTP_RECORD_SCRIPTS_MAX: usize = 8;
+    /// Largest encoded `GetHttpRecords` answer (bytes); oldest records are
+    /// left out first so the answer always fits one IPC frame (256 KiB),
+    /// now that every request through the engine is recorded (owner F2).
+    pub const HTTP_RECORD_RESPONSE_BYTES_MAX: usize = 192 * 1024;
 
     // Scripts in the data plane (M4.15 T11, ADR-0023 / 0024, Q36 / Q38 / Q42).
     /// Script entries compiled per generation; the rest are skipped.

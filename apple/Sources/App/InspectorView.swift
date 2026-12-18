@@ -104,11 +104,11 @@ private extension InspectorView {
     @ViewBuilder
     var httpRecordRows: some View {
         if !vm.httpRecordsAvailable {
-            Text("隧道没有运行，连上后这里会显示经过 HTTP 改写或解密的请求。")
+            Text("读不到隧道的请求记录。隧道连上后，HTTP 请求和已解密的 HTTPS 请求会出现在这里。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } else if filteredHttpRecords.isEmpty {
-            Text("还没有经过 HTTP 引擎的请求。HTTP 网址或已解密的 HTTPS 网址有请求时会出现在这里。")
+            Text("还没有请求记录。打开 HTTPS 解密（MITM）或添加 HTTP 规则后，HTTP 请求和已解密的 HTTPS 请求会出现在这里，下拉可以刷新。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } else {

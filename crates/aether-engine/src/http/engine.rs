@@ -127,8 +127,8 @@ struct Session<C> {
     dialer: Arc<dyn HttpDialer>,
     client: Conn<C>,
     up: Option<Upstream>,
-    /// The request being handled, for `GetHttpRecords`; `None` when the
-    /// session has no rules (nothing to show, nothing allocated).
+    /// The request being handled, for `GetHttpRecords`; `None` between
+    /// requests.
     rec: Option<IpcHttpRecord>,
 }
 
@@ -247,10 +247,9 @@ impl<C: AsyncRead + AsyncWrite + Unpin + Send> Session<C> {
     }
 
     /// Starts the record of the request now being handled.
+    /// Every request the engine handles is recorded, with or without rules
+    /// (owner's phone check F2): decrypted HTTPS and plain HTTP alike.
     fn begin_record(&mut self, method: &str, url: &str) {
-        if self.cfg.rules.is_empty() {
-            return;
-        }
         let conn_id = *self
             .cfg
             .conn_id

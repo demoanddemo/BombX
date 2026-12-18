@@ -58,7 +58,7 @@ pub enum IpcRequest {
     GetSmartStatus { group_id: Option<String> },           // v1.4（ADR-0017）；None = 所有智能组
     GetNodeStats { node_id: String, site: Option<String> }, // v1.4；site None = 节点整体
     ProbeNode { node_id: String, test_url: Option<String> },// v1.4；手动测速，不受调度器限制
-    GetHttpRecords { limit: u16 },              // v1.5（ADR-0022）；≤ limits::HTTP_RECORD_CAPACITY，旧→新
+    GetHttpRecords { limit: u16 },              // v1.5（ADR-0022）；≤ limits::HTTP_RECORD_CAPACITY，旧→新；经过引擎的每个请求都记，编码超 192 KiB 时先丢最旧
     GetMitmStatus,                              // v1.5
     ClearMitmBypass { host: Option<String> },   // v1.5；None = 清空全部临时放行
     RunScriptNow { script_name: String },       // v1.5（ADR-0023）；手动跑定时脚本，结果由应答带回

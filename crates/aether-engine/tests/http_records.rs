@@ -326,15 +326,27 @@ async fn requests_are_recorded_with_rules_status_and_redacted_url() {
     assert!(second.started_at_ms >= first.started_at_ms);
 }
 
+/// Owner's phone check F2: the request list showed nothing without HTTP
+/// rules. Every request through the engine is recorded, rules or not.
 #[tokio::test]
-async fn a_session_without_rules_records_nothing() {
+async fn a_session_without_rules_still_records_its_requests() {
     let origin = http_origin().await;
     let conn_id = DecisionLog::global().next_conn_id();
     let mut c = session(RuleChain::default(), origin, false, Some(conn_id));
-    let (h, _) = get(&mut c, "/x", "").await.unwrap();
+    let (h, _) = get(&mut c, "/x?token=secret", "").await.unwrap();
     assert_eq!(h.status, 200);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(records_for(conn_id).is_empty());
+    let (h, _) = get(&mut c, "/y", "").await.unwrap();
+    assert_eq!(h.status, 200);
+    let recs = wait_records(conn_id, 2).await;
+    assert_eq!(recs.len(), 2);
+    assert_eq!(recs[0].method, "GET");
+    assert_eq!(recs[0].status, Some(200));
+    assert!(recs[0].url.contains("/x?token="), "{}", recs[0].url);
+    assert!(!recs[0].url.contains("secret"));
+    assert!(recs[0].rewrites.is_empty());
+    assert!(recs[0].scripts.is_empty());
+    assert!(!recs[0].decrypted);
+    assert!(recs[1].url.ends_with("/y"));
 }
 
 #[tokio::test]
@@ -470,7 +482,7 @@ async fn verdicts_known_from_the_host_are_written_at_routing_time() {
 }
 
 #[tokio::test]
-async fn port_80_is_marked_plain_http_only_with_rules() {
+async fn port_80_is_marked_plain_http_with_rules_or_mitm_on() {
     let rt = Arc::new(MitmRuntime::new());
     let inner: Arc<dyn Outbound> = Arc::new(DirectOutbound);
     let list = rules(&[rule(
@@ -493,8 +505,66 @@ async fn port_80_is_marked_plain_http_only_with_rules() {
     assert!(!m.decrypted);
 
     let id = logged_conn(HOST, 80);
-    let _ = rt.wrap_with_trace(None, None, inner, Some(HOST), 80, Some(id));
-    assert!(mitm_of(id).is_none());
+    let _ = rt.wrap_with_trace(None, None, Arc::clone(&inner), Some(HOST), 80, Some(id));
+    assert!(mitm_of(id).is_none(), "no rules, MITM off: no segment");
+
+    // MITM on and no rules: plain HTTP still goes through the engine.
+    let id = logged_conn(HOST, 80);
+    let _ = rt.wrap_with_trace(
+        policy(&["other.test"], false),
+        None,
+        Arc::clone(&inner),
+        Some(HOST),
+        80,
+        Some(id),
+    );
+    let m = mitm_of(id).unwrap();
+    assert_eq!(m.reason, IpcMitmReason::PlainHttp);
+    assert!(!m.decrypted);
+
+    // MITM switched off in the configuration: direct relay again.
+    let id = logged_conn(HOST, 80);
+    let off = Some(Arc::new(MitmPolicy::from_config(&HttpMitmConfig {
+        enabled: false,
+        hostnames: vec![HOST.to_string()],
+        skip_server_cert_verify: false,
+    })));
+    let _ = rt.wrap_with_trace(off, None, inner, Some(HOST), 80, Some(id));
+    assert!(mitm_of(id).is_none(), "MITM off: no segment");
+}
+
+/// Plain HTTP with MITM on and no rules is relayed unchanged and recorded.
+#[tokio::test]
+async fn plain_http_with_mitm_on_and_no_rules_is_recorded() {
+    let origin = http_origin().await;
+    let rt = Arc::new(MitmRuntime::new());
+    let inner: Arc<dyn Outbound> = Arc::new(DirectOutbound);
+    let id = logged_conn(HOST, 80);
+    let ob = rt.wrap_with_trace(
+        policy(&["other.test"], false),
+        None,
+        inner,
+        Some(HOST),
+        80,
+        Some(id),
+    );
+    let stream = ob.dial_tcp(&TargetAddr::Ip(origin), None).await.unwrap();
+    let mut c = Conn::new(stream, Vec::new());
+    let req = format!("GET /plain HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+    c.io.write_all(req.as_bytes()).await.unwrap();
+    let head = tokio::time::timeout(Duration::from_secs(5), c.read_head())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let resp = ResponseHead::parse(&head).unwrap();
+    assert_eq!(resp.status, 200);
+    assert!(resp.headers.get("X-Origin").is_some(), "origin answered");
+    let recs = wait_records(id, 1).await;
+    assert_eq!(recs.len(), 1);
+    assert!(recs[0].url.ends_with("/plain"));
+    assert_eq!(recs[0].status, Some(200));
+    assert!(!recs[0].decrypted);
 }
 
 #[tokio::test]
@@ -616,4 +686,58 @@ async fn an_unverifiable_server_certificate_is_recorded() {
     assert_eq!(m.reason, IpcMitmReason::UpstreamCertInvalid);
     assert!(!m.decrypted);
     let _ = TcpStream::connect(origin).await; // origin still up
+}
+
+/// Every request is recorded now, so a full log of heavy records (long URL,
+/// rule labels, script errors) must still fit one IPC frame: the oldest are
+/// left out, the newest always kept.
+#[test]
+fn recent_records_always_fit_one_ipc_frame() {
+    let log = HttpRecordLog::with_capacity(200);
+    let heavy = |i: u64| IpcHttpRecord {
+        conn_id: i,
+        started_at_ms: i,
+        method: "POST".to_string(),
+        url: format!("https://example.test/{}?n={i}", "p".repeat(600)),
+        status: Some(200),
+        rewrites: (0..16)
+            .map(|k| format!("模块规则 {k} {}", "长".repeat(40)))
+            .collect(),
+        scripts: (0..8)
+            .map(|k| aether_ipc::IpcScriptExec {
+                script_name: format!("脚本 {k}"),
+                phase: "response".to_string(),
+                elapsed_ms: 3,
+                outcome: "error".to_string(),
+                error: Some("错".repeat(300)),
+            })
+            .collect(),
+        decrypted: true,
+    };
+    for i in 1..=200 {
+        log.push(heavy(i));
+    }
+    let all = log.recent(200);
+    assert!(!all.is_empty());
+    assert!(all.len() < 200, "heavy records are trimmed");
+    assert_eq!(all.last().unwrap().conn_id, 200, "newest kept");
+    assert!(
+        all.windows(2).all(|w| w[0].conn_id < w[1].conn_id),
+        "oldest first"
+    );
+    let resp = aether_ipc::ServerFrame::Response {
+        id: 1,
+        body: IpcResponse::HttpRecords { records: all },
+    };
+    aether_ipc::encode_frame(&resp).expect("fits one frame");
+
+    let small = HttpRecordLog::with_capacity(200);
+    for i in 1..=200 {
+        let mut r = heavy(i);
+        r.url = format!("http://example.test/{i}");
+        r.rewrites.clear();
+        r.scripts.clear();
+        small.push(r);
+    }
+    assert_eq!(small.recent(200).len(), 200, "small records all returned");
 }

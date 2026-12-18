@@ -52,15 +52,26 @@ impl HttpRecordLog {
         guard.push_back(rec);
     }
 
-    /// Up to `min(limit, capacity)` most recent records, oldest first.
+    /// Up to `min(limit, capacity)` most recent records, oldest first, and
+    /// no more than fit in `limits::HTTP_RECORD_RESPONSE_BYTES_MAX` encoded.
     #[must_use]
     pub fn recent(&self, limit: u16) -> Vec<IpcHttpRecord> {
         let max_items = usize::from(limit).min(self.cap);
         let Ok(guard) = self.inner.lock() else {
             return Vec::new();
         };
-        let skip = guard.len().saturating_sub(max_items);
-        guard.iter().skip(skip).cloned().collect()
+        let mut picked: Vec<IpcHttpRecord> = Vec::with_capacity(max_items.min(guard.len()));
+        let mut bytes = 0usize;
+        for rec in guard.iter().rev().take(max_items) {
+            let size = encoded_size(rec);
+            if bytes.saturating_add(size) > limits::HTTP_RECORD_RESPONSE_BYTES_MAX {
+                break;
+            }
+            bytes = bytes.saturating_add(size);
+            picked.push(rec.clone());
+        }
+        picked.reverse();
+        picked
     }
 
     #[must_use]
@@ -98,6 +109,16 @@ const SECRET_QUERY_KEYS: &[&str] = &[
     "credential",
     "code",
 ];
+
+/// Postcard size of one record; one that cannot be encoded counts as
+/// endless and is never sent.
+fn encoded_size(rec: &IpcHttpRecord) -> usize {
+    postcard::serialize_with_flavor::<_, postcard::ser_flavors::Size, usize>(
+        rec,
+        postcard::ser_flavors::Size::default(),
+    )
+    .unwrap_or(usize::MAX)
+}
 
 /// The URL as a record keeps it: user-info dropped, credential-looking query
 /// values replaced by `***`, cut to [`limits::HTTP_RECORD_URL_MAX`] bytes.

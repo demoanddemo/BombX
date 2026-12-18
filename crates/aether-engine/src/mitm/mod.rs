@@ -262,7 +262,7 @@ impl MitmRuntime {
 
     /// [`Self::wrap`] with the HTTP rules decrypted requests go through.
     /// Port 80 is handed to the plaintext HTTP engine when there are rules
-    /// (ADR-0022 §1).
+    /// or MITM is on (ADR-0022 §1, amended 2026-12-18).
     pub fn wrap_with(
         self: &Arc<Self>,
         policy: Option<Arc<MitmPolicy>>,
@@ -301,8 +301,14 @@ impl MitmRuntime {
     ) -> Arc<dyn Outbound> {
         use aether_ipc::IpcMitmReason as R;
         if port == 80 {
-            let Some(rules) = rules.filter(|r| !r.is_empty()) else {
-                return inner;
+            // Plain HTTP enters the engine when there are rules to apply, or
+            // when MITM is on so its requests show in the request list
+            // (owner's phone check F2); otherwise the direct relay.
+            let mitm_on = policy.as_ref().is_some_and(|p| p.enabled);
+            let rules = match rules.filter(|r| !r.is_empty()) {
+                Some(r) => r,
+                None if mitm_on => Arc::new(HttpRules::default()),
+                None => return inner,
             };
             let shown = host.unwrap_or_default();
             if self.pressure_critical() {

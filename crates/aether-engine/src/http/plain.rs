@@ -1,5 +1,5 @@
 //! Plaintext HTTP on TUN port 80 (and SOCKS / `CONNECT` to port 80) when the
-//! generation has HTTP rules (ADR-0022 §1).
+//! generation has HTTP rules or MITM on (ADR-0022 §1, amended 2026-12-18).
 //!
 //! [`PlainHttpOutbound`] wraps the routed outbound like the MITM wrapper
 //! does: it dials right away and hands the caller one end of an in-memory
