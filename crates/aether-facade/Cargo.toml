@@ -32,6 +32,8 @@ control-plane = [
     "dep:time",
     "dep:regex-lite",
     "dep:aether-script",
+    "dep:x25519-dalek",
+    "dep:getrandom",
 ]
 # Tests only: keep the MITM CA private key in process memory instead of the
 # Apple Keychain, so the CA flow runs in `cargo test` on every platform
@@ -69,6 +71,8 @@ x509-parser = { workspace = true, optional = true }
 p12-keystore = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 time = { workspace = true, optional = true }
+x25519-dalek = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 zeroize.workspace = true
 
 # CA private key in the shared Keychain access group (ADR-0022, Q37): the

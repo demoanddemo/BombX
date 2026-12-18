@@ -25,6 +25,9 @@ use thiserror::Error;
 mod ai_assistant;
 #[cfg(feature = "control-plane")]
 mod dns_tool;
+#[doc(hidden)]
+#[cfg(feature = "control-plane")]
+pub mod fuse_store;
 #[cfg(feature = "control-plane")]
 mod gen_files;
 #[cfg(feature = "control-plane")]

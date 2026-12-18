@@ -140,6 +140,37 @@ pub struct StoredModule {
     pub last_update_status: Option<String>,
 }
 
+/// Persisted remote Fuse device peer (M4.16 T3, ADR-0027).
+///
+/// Stores ONLY the remote peer's X25519 **public** key (`public_key_b64`) and
+/// metadata; the local device's X25519 private key lives exclusively in the OS
+/// Keychain (SPEC §5.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredFusePeer {
+    pub device_id: String,
+    pub display_name: String,
+    pub public_key_b64: String,
+    /// `"host"` or `"client"`.
+    pub role: String,
+    /// Assigned virtual IPv4 inside `100.127.0.0/16` (e.g. `"100.127.0.2"`).
+    pub virtual_ip: String,
+    pub allow_lan_access: bool,
+    pub allow_exit_node: bool,
+    /// JSON array of CIDR strings advertised by this peer.
+    pub lan_cidrs_json: String,
+    /// Optional user-selected UDP proxy group for L3 relay fallback (Q50).
+    pub relay_group: Option<String>,
+    /// JSON array of static/fallback `ip:port` endpoints (e.g. from QR pairing).
+    pub static_endpoints_json: String,
+    /// JSON array of live LAN `ip:port` endpoints.
+    pub lan_endpoints_json: String,
+    /// JSON array of live WAN `ip:port` endpoints.
+    pub wan_endpoints_json: String,
+    /// Origin of this peer record: `"qr"`, `"cloudkit"`, or `"manual"`.
+    pub source: String,
+    pub updated_at_ms: i64,
+}
+
 /// Control-plane SQLite store.
 pub struct Storage {
     pub(crate) conn: Connection,
@@ -250,6 +281,24 @@ impl Storage {
                 fetched_at_ms INTEGER NOT NULL,
                 checked_at_ms INTEGER NOT NULL,
                 last_error TEXT
+            );
+
+            -- M4.16 T3: authorized remote Fuse peers (public keys + endpoints only).
+            CREATE TABLE IF NOT EXISTS fuse_peers (
+                device_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                public_key_b64 TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'host',
+                virtual_ip TEXT NOT NULL DEFAULT '',
+                allow_lan_access INTEGER NOT NULL DEFAULT 0,
+                allow_exit_node INTEGER NOT NULL DEFAULT 0,
+                lan_cidrs_json TEXT NOT NULL DEFAULT '[]',
+                relay_group TEXT,
+                static_endpoints_json TEXT NOT NULL DEFAULT '[]',
+                lan_endpoints_json TEXT NOT NULL DEFAULT '[]',
+                wan_endpoints_json TEXT NOT NULL DEFAULT '[]',
+                source TEXT NOT NULL DEFAULT 'qr',
+                updated_at_ms INTEGER NOT NULL
             );
             "#,
         )?;
@@ -1047,6 +1096,164 @@ impl Storage {
             fetched_at_ms: row.get(3)?,
             checked_at_ms: row.get(4)?,
             last_error: row.get(5)?,
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Fuse peers (M4.16 T3, ADR-0027)
+    // -----------------------------------------------------------------------
+
+    /// Inserts or replaces an authorized Fuse peer (public key & metadata only).
+    pub fn upsert_fuse_peer(&self, peer: &StoredFusePeer) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO fuse_peers (
+                device_id, display_name, public_key_b64, role, virtual_ip,
+                allow_lan_access, allow_exit_node, lan_cidrs_json, relay_group,
+                static_endpoints_json, lan_endpoints_json, wan_endpoints_json,
+                source, updated_at_ms
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            ON CONFLICT(device_id) DO UPDATE SET
+                display_name = excluded.display_name,
+                public_key_b64 = excluded.public_key_b64,
+                role = excluded.role,
+                virtual_ip = excluded.virtual_ip,
+                allow_lan_access = excluded.allow_lan_access,
+                allow_exit_node = excluded.allow_exit_node,
+                lan_cidrs_json = excluded.lan_cidrs_json,
+                relay_group = excluded.relay_group,
+                static_endpoints_json = excluded.static_endpoints_json,
+                lan_endpoints_json = excluded.lan_endpoints_json,
+                wan_endpoints_json = excluded.wan_endpoints_json,
+                source = excluded.source,
+                updated_at_ms = excluded.updated_at_ms
+            "#,
+            params![
+                peer.device_id,
+                peer.display_name,
+                peer.public_key_b64,
+                peer.role,
+                peer.virtual_ip,
+                if peer.allow_lan_access { 1i64 } else { 0i64 },
+                if peer.allow_exit_node { 1i64 } else { 0i64 },
+                peer.lan_cidrs_json,
+                peer.relay_group,
+                peer.static_endpoints_json,
+                peer.lan_endpoints_json,
+                peer.wan_endpoints_json,
+                peer.source,
+                peer.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Loads one Fuse peer by `device_id`.
+    pub fn get_fuse_peer(&self, device_id: &str) -> Result<Option<StoredFusePeer>, StorageError> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT
+                    device_id, display_name, public_key_b64, role, virtual_ip,
+                    allow_lan_access, allow_exit_node, lan_cidrs_json, relay_group,
+                    static_endpoints_json, lan_endpoints_json, wan_endpoints_json,
+                    source, updated_at_ms
+                FROM fuse_peers
+                WHERE device_id = ?1
+                "#,
+                params![device_id],
+                Self::row_to_fuse_peer,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Lists all stored Fuse peers ordered by `display_name`, then `device_id`.
+    pub fn list_fuse_peers(&self) -> Result<Vec<StoredFusePeer>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT
+                device_id, display_name, public_key_b64, role, virtual_ip,
+                allow_lan_access, allow_exit_node, lan_cidrs_json, relay_group,
+                static_endpoints_json, lan_endpoints_json, wan_endpoints_json,
+                source, updated_at_ms
+            FROM fuse_peers
+            ORDER BY display_name ASC, device_id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], Self::row_to_fuse_peer)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Deletes a Fuse peer by `device_id`. Returns `true` if a row was removed.
+    pub fn delete_fuse_peer(&self, device_id: &str) -> Result<bool, StorageError> {
+        let n = self.conn.execute(
+            "DELETE FROM fuse_peers WHERE device_id = ?1",
+            params![device_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Updates live LAN/WAN endpoints for an existing Fuse peer.
+    pub fn update_fuse_peer_endpoints(
+        &self,
+        device_id: &str,
+        lan_endpoints_json: &str,
+        wan_endpoints_json: &str,
+        updated_at_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let n = self.conn.execute(
+            r#"
+            UPDATE fuse_peers
+            SET lan_endpoints_json = ?2, wan_endpoints_json = ?3, updated_at_ms = ?4
+            WHERE device_id = ?1
+            "#,
+            params![
+                device_id,
+                lan_endpoints_json,
+                wan_endpoints_json,
+                updated_at_ms
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Updates the optional per-peer L3 proxy relay group (`None` disables override).
+    pub fn set_fuse_peer_relay_group(
+        &self,
+        device_id: &str,
+        relay_group: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        let n = self.conn.execute(
+            "UPDATE fuse_peers SET relay_group = ?2 WHERE device_id = ?1",
+            params![device_id, relay_group],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn row_to_fuse_peer(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredFusePeer> {
+        let allow_lan: i64 = row.get(5)?;
+        let allow_exit: i64 = row.get(6)?;
+        Ok(StoredFusePeer {
+            device_id: row.get(0)?,
+            display_name: row.get(1)?,
+            public_key_b64: row.get(2)?,
+            role: row.get(3)?,
+            virtual_ip: row.get(4)?,
+            allow_lan_access: allow_lan != 0,
+            allow_exit_node: allow_exit != 0,
+            lan_cidrs_json: row.get(7)?,
+            relay_group: row.get(8)?,
+            static_endpoints_json: row.get(9)?,
+            lan_endpoints_json: row.get(10)?,
+            wan_endpoints_json: row.get(11)?,
+            source: row.get(12)?,
+            updated_at_ms: row.get(13)?,
         })
     }
 }

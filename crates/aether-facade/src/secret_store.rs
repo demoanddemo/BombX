@@ -24,11 +24,14 @@ pub(crate) const SECRET_MAX_BYTES: usize = 4096;
 
 /// The secrets this store holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum SecretItem {
     /// Tailscale / Headscale auth key (owner's phone check F3).
     TailscaleAuthKey,
     /// BYOK AI assistant API key (owner's phone check F5).
     AiApiKey,
+    /// Local Fuse WireGuard X25519 static private key (M4.16 T3, SPEC §5.8).
+    FusePrivateKey,
 }
 
 impl SecretItem {
@@ -38,6 +41,7 @@ impl SecretItem {
         match self {
             Self::TailscaleAuthKey => "tailscale-auth-key-v1",
             Self::AiApiKey => "ai-api-key-v1",
+            Self::FusePrivateKey => "fuse-x25519-private-key-v1",
         }
     }
 }
@@ -70,6 +74,64 @@ pub(crate) fn check_value(value: &str) -> Result<(), AetherError> {
         ));
     }
     Ok(())
+}
+
+/// Encodes a 32-byte secret key into a zeroizing 64-character lowercase hex string.
+#[cfg_attr(not(feature = "control-plane"), allow(dead_code))]
+pub(crate) fn encode_key_hex(bytes: &[u8; 32]) -> Zeroizing<String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Zeroizing::new(String::with_capacity(64));
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Decodes a 64-character hex string into a zeroizing 32-byte secret key.
+#[allow(dead_code)] // used by control-plane now and data-plane in M4.16 T6
+pub(crate) fn decode_key_hex(text: &str) -> Result<Zeroizing<[u8; 32]>, AetherError> {
+    let raw = text.as_bytes();
+    if raw.len() != 64 {
+        return Err(AetherError::new(
+            ErrorCode::StorageError,
+            "stored Fuse private key has invalid length",
+            false,
+        ));
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    for i in 0..32 {
+        let hi = hex_nibble(raw[i * 2])?;
+        let lo = hex_nibble(raw[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+#[allow(dead_code)]
+fn hex_nibble(b: u8) -> Result<u8, AetherError> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        _ => Err(AetherError::new(
+            ErrorCode::StorageError,
+            "stored Fuse private key is not valid hex",
+            false,
+        )),
+    }
+}
+
+/// Loads the local Fuse X25519 static private key from the OS Keychain.
+/// Returns `Ok(None)` if Fuse has never generated a key on this device.
+#[allow(dead_code)] // used by control-plane now and data-plane in M4.16 T6
+pub(crate) fn load_fuse_private_key(
+    store: &dyn SecretStore,
+) -> Result<Option<Zeroizing<[u8; 32]>>, AetherError> {
+    match store.load(SecretItem::FusePrivateKey)? {
+        Some(hex) => Ok(Some(decode_key_hex(hex.as_str())?)),
+        None => Ok(None),
+    }
 }
 
 /// The store this build uses: one process-wide memory store under the

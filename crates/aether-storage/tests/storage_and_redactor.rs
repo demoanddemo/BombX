@@ -219,3 +219,57 @@ fn script_files_keep_the_last_good_body() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn fuse_peers_crud_and_endpoint_updates() {
+    use aether_storage::StoredFusePeer;
+    let store = Storage::open_in_memory().expect("open");
+    assert!(store.list_fuse_peers().unwrap().is_empty());
+
+    let peer = StoredFusePeer {
+        device_id: "home-mac".into(),
+        display_name: "Home Mac mini".into(),
+        public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+        role: "host".into(),
+        virtual_ip: "100.127.1.2".into(),
+        allow_lan_access: true,
+        allow_exit_node: false,
+        lan_cidrs_json: r#"["192.168.1.0/24"]"#.into(),
+        relay_group: None,
+        static_endpoints_json: r#"["192.168.1.10:51821"]"#.into(),
+        lan_endpoints_json: r#"["192.168.1.10:51821"]"#.into(),
+        wan_endpoints_json: r#"[]"#.into(),
+        source: "qr".into(),
+        updated_at_ms: 1_700_000_000_000,
+    };
+    store.upsert_fuse_peer(&peer).unwrap();
+
+    let got = store.get_fuse_peer("home-mac").unwrap().expect("present");
+    assert_eq!(got, peer);
+    assert_eq!(store.list_fuse_peers().unwrap().len(), 1);
+
+    assert!(
+        store
+            .update_fuse_peer_endpoints(
+                "home-mac",
+                r#"["192.168.1.11:51821"]"#,
+                r#"["203.0.113.5:51821"]"#,
+                1_700_000_005_000,
+            )
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_fuse_peer_relay_group("home-mac", Some("HK-UDP"))
+            .unwrap()
+    );
+    let updated = store.get_fuse_peer("home-mac").unwrap().expect("updated");
+    assert_eq!(updated.lan_endpoints_json, r#"["192.168.1.11:51821"]"#);
+    assert_eq!(updated.wan_endpoints_json, r#"["203.0.113.5:51821"]"#);
+    assert_eq!(updated.relay_group.as_deref(), Some("HK-UDP"));
+    assert_eq!(updated.updated_at_ms, 1_700_000_005_000);
+
+    assert!(store.delete_fuse_peer("home-mac").unwrap());
+    assert!(!store.delete_fuse_peer("home-mac").unwrap());
+    assert!(store.list_fuse_peers().unwrap().is_empty());
+}
