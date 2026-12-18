@@ -473,19 +473,33 @@ async fn run_client_reactor(
     let mut peer_pub = cfg.peer_pub_key;
     let mut tunn = make_tunn(cfg.local_priv_key, peer_pub);
     let mut ladder = FusePathLadder::new(start, cfg.relay_group.clone());
+    let local_is_v4 = transport.local_addr().map(|a| a.is_ipv4()).unwrap_or(true);
+    let mut ipv4_eps = Vec::new();
+    let mut ipv6_eps = Vec::new();
     for &ep in &cfg.initial_endpoints {
+        if ep.is_ipv4() {
+            ipv4_eps.push(ep);
+        } else if !local_is_v4 {
+            ipv6_eps.push(ep);
+        }
+    }
+    for &ep in ipv4_eps.iter().chain(ipv6_eps.iter()) {
         ladder.add_candidate(ep);
     }
-    // Optimistic first path: try the first known endpoint immediately.
-    if let Some(&first) = cfg.initial_endpoints.first() {
+    // Optimistic first path: prefer an IPv4 LAN endpoint matching our bound socket family,
+    // and kick off an initial Disco probe round right away so RTT/status updates immediately.
+    if let Some(&first) = ipv4_eps.first().or_else(|| ipv6_eps.first()) {
         let _ = ladder.on_inbound_packet(first, start);
+    }
+    for (ep, tx_id) in ladder.begin_probe_round(start, random_tx_id) {
+        let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
     }
 
     let mut rx_bytes: u64 = 0;
     let mut tx_bytes: u64 = 0;
     let mut last_handshake_ms: Option<u64> = None;
     type PendingPing = (
-        [u8; 12],
+        Vec<[u8; 12]>,
         oneshot::Sender<Result<(FusePathKind, u32), EngineError>>,
     );
     let mut pending_pings: Vec<PendingPing> = Vec::new();
@@ -509,7 +523,7 @@ async fn run_client_reactor(
                         let _ = ladder.on_pong(from, tx_id, now);
                         let kind = ladder.current().kind();
                         let rtt = ladder.current().rtt_ms().unwrap_or(1);
-                        if let Some(pos) = pending_pings.iter().position(|(t, _)| *t == tx_id) {
+                        if let Some(pos) = pending_pings.iter().position(|(ids, _)| ids.contains(&tx_id)) {
                             let (_, reply) = pending_pings.remove(pos);
                             let _ = reply.send(Ok((kind, rtt)));
                         }
@@ -601,7 +615,15 @@ async fn run_client_reactor(
                         });
                     }
                     ClientCmd::UpdateEndpoints { lan, wan } => {
-                        ladder.update_endpoints(&lan, &wan);
+                        let lan_f: Vec<SocketAddr> = lan
+                            .into_iter()
+                            .filter(|a| !local_is_v4 || a.is_ipv4())
+                            .collect();
+                        let wan_f: Vec<SocketAddr> = wan
+                            .into_iter()
+                            .filter(|a| !local_is_v4 || a.is_ipv4())
+                            .collect();
+                        ladder.update_endpoints(&lan_f, &wan_f);
                     }
                     ClientCmd::SetRelayGroup(group) => {
                         ladder.set_relay_group(group);
@@ -631,21 +653,24 @@ async fn run_client_reactor(
                     }
                     ClientCmd::PingNow(reply) => {
                         ladder.record_activity(now);
-                        let mut first_tx = None;
                         let probes = ladder.begin_probe_round(now, random_tx_id);
                         if probes.is_empty() {
                             let _ = reply.send(Err(EngineError::OutboundFailed(
                                 "no candidate endpoints to ping".into(),
                             )));
                         } else {
+                            let mut sent_ids = Vec::with_capacity(probes.len());
                             for (ep, tx_id) in probes {
-                                if first_tx.is_none() {
-                                    first_tx = Some(tx_id);
+                                if transport.send_disco_ping(peer_pub, ep, tx_id).await.is_ok() {
+                                    sent_ids.push(tx_id);
                                 }
-                                let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
                             }
-                            if let Some(tx_id) = first_tx {
-                                pending_pings.push((tx_id, reply));
+                            if sent_ids.is_empty() {
+                                let _ = reply.send(Err(EngineError::OutboundFailed(
+                                    "failed to send Disco ping to any candidate endpoint".into(),
+                                )));
+                            } else {
+                                pending_pings.push((sent_ids, reply));
                             }
                         }
                     }

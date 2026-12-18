@@ -135,7 +135,8 @@ public enum FuseCloudSync {
         }
         defer { freeifaddrs(first) }
 
-        var results: [String] = []
+        var ipv4Results: [String] = []
+        var ipv6Results: [String] = []
         var seen: Set<String> = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
 
@@ -170,7 +171,7 @@ public enum FuseCloudSync {
                     }
                     let ep = "\(ip):\(port)"
                     if seen.insert(ep).inserted {
-                        results.append(ep)
+                        ipv4Results.append(ep)
                     }
                 }
             } else if family == AF_INET6 {
@@ -192,12 +193,13 @@ public enum FuseCloudSync {
                     }
                     let ep = "[\(ip)]:\(port)"
                     if seen.insert(ep).inserted {
-                        results.append(ep)
+                        ipv6Results.append(ep)
                     }
                 }
             }
         }
-        return Array(results.prefix(8))
+        // Always prioritize IPv4 LAN endpoints before IPv6 so IPv4-bound sockets connect immediately.
+        return Array((ipv4Results + ipv6Results).prefix(8))
     }
 
     private static func checkAccountStatus(container: CKContainer) async -> FuseCloudSyncError? {
