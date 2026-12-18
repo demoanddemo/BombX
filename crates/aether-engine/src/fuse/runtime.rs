@@ -16,7 +16,10 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use aether_ipc::{IpcFusePeerStatus, IpcRequest, IpcResponse, PressureLevel};
-use aether_runtime::{FuseEndpointsState, FuseRole, FuseRuntimeConfig, decode_fuse_endpoints};
+use aether_runtime::{
+    FuseEndpointsState, FuseRole, FuseRuntimeConfig, GroupMember, decode_fuse_endpoints,
+};
+use async_trait::async_trait;
 use boringtun::x25519::{PublicKey as WgPublicKey, StaticSecret as WgStaticSecret};
 
 use crate::EngineError;
@@ -27,9 +30,88 @@ use crate::fuse::tunnel::{
     DefaultHostDialer, FuseAuthorizedPeer, FuseClientPeerConfig, FuseClientTunnel, FuseHostConfig,
     FuseHostDialer, FuseHostPolicy, FuseHostServer, FusePeerStatusSnapshot,
 };
-use crate::outbound::Outbound;
+use crate::generation::{GenerationStore, SelectionStore};
+use crate::outbound::{Outbound, OutboundRegistry, TargetAddr, UdpOutboundSocket};
 
 const ENDPOINTS_POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Production L3 [`FuseRelayDialer`] backed by the active [`GenerationStore`]
+/// and [`SelectionStore`]. Resolves a user-selected policy group (or node name)
+/// and opens a UDP relay socket through that outbound.
+pub struct EngineFuseRelayDialer {
+    generations: Arc<GenerationStore>,
+    selections: Arc<SelectionStore>,
+}
+
+impl EngineFuseRelayDialer {
+    #[must_use]
+    pub fn new(generations: Arc<GenerationStore>, selections: Arc<SelectionStore>) -> Self {
+        Self {
+            generations,
+            selections,
+        }
+    }
+}
+
+#[async_trait]
+impl FuseRelayDialer for EngineFuseRelayDialer {
+    async fn dial_udp_relay(
+        &self,
+        relay_group: &str,
+        target: SocketAddr,
+    ) -> Result<Box<dyn UdpOutboundSocket>, EngineError> {
+        let loaded = self.generations.current().ok_or_else(|| {
+            EngineError::OutboundFailed("Fuse L3 relay: no active profile loaded".into())
+        })?;
+        let reg = OutboundRegistry::from_runtime_profile(&loaded.profile);
+
+        // Resolve policy group -> selected member (up to 4 nested hops), or direct node match.
+        let mut cur_name = relay_group.trim().to_string();
+        let mut chosen: Option<Arc<dyn Outbound>> = None;
+        for _ in 0..4 {
+            if let Some(ob) = reg.get(&cur_name) {
+                chosen = Some(ob);
+                break;
+            }
+            if let Some(node) = loaded
+                .profile
+                .nodes
+                .iter()
+                .find(|n| n.name.eq_ignore_ascii_case(&cur_name))
+                && let Some(ob) = reg.get(&node.id)
+            {
+                chosen = Some(ob);
+                break;
+            }
+            let Some(group) = loaded.profile.groups.iter().find(|g| {
+                g.id.eq_ignore_ascii_case(&cur_name) || g.name.eq_ignore_ascii_case(&cur_name)
+            }) else {
+                break;
+            };
+            let next = self
+                .selections
+                .selected(&group.id)
+                .or_else(|| self.selections.selected(&group.name))
+                .or_else(|| {
+                    group.members.iter().find_map(|m| match m {
+                        GroupMember::Node(id) | GroupMember::Group(id) => Some(id.clone()),
+                        _ => None,
+                    })
+                });
+            match next {
+                Some(n) if !n.eq_ignore_ascii_case(&cur_name) => cur_name = n,
+                _ => break,
+            }
+        }
+
+        let ob = chosen.ok_or_else(|| {
+            EngineError::OutboundFailed(format!(
+                "Fuse L3 relay group '{relay_group}' has no usable proxy node"
+            ))
+        })?;
+        ob.dial_udp(&TargetAddr::Ip(target)).await
+    }
+}
 
 /// Live Fuse data-plane state managed by [`FuseRuntime`].
 struct RuntimeInner {

@@ -22,7 +22,7 @@ pub use path::{
     FuseActivePath, FusePathChange, FusePathChangeReason, FusePathKind, FusePathLadder,
     classify_endpoint, is_lan_ip,
 };
-pub use runtime::FuseRuntime;
+pub use runtime::{EngineFuseRelayDialer, FuseRuntime};
 pub use transport::{
     FuseInboundDatagram, FuseRelayDialer, FuseUdpTransport, parse_stun_binding_response_any,
     stun_probe_addr,

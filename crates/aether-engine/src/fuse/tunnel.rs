@@ -473,13 +473,13 @@ async fn run_client_reactor(
     let mut peer_pub = cfg.peer_pub_key;
     let mut tunn = make_tunn(cfg.local_priv_key, peer_pub);
     let mut ladder = FusePathLadder::new(start, cfg.relay_group.clone());
-    let local_is_v4 = transport.local_addr().map(|a| a.is_ipv4()).unwrap_or(true);
+    let can_v6 = transport.supports_ipv6();
     let mut ipv4_eps = Vec::new();
     let mut ipv6_eps = Vec::new();
     for &ep in &cfg.initial_endpoints {
         if ep.is_ipv4() {
             ipv4_eps.push(ep);
-        } else if !local_is_v4 {
+        } else if can_v6 {
             ipv6_eps.push(ep);
         }
     }
@@ -617,11 +617,11 @@ async fn run_client_reactor(
                     ClientCmd::UpdateEndpoints { lan, wan } => {
                         let lan_f: Vec<SocketAddr> = lan
                             .into_iter()
-                            .filter(|a| !local_is_v4 || a.is_ipv4())
+                            .filter(|a| a.is_ipv4() || can_v6)
                             .collect();
                         let wan_f: Vec<SocketAddr> = wan
                             .into_iter()
-                            .filter(|a| !local_is_v4 || a.is_ipv4())
+                            .filter(|a| a.is_ipv4() || can_v6)
                             .collect();
                         ladder.update_endpoints(&lan_f, &wan_f);
                     }
@@ -829,7 +829,7 @@ enum HostCmd {
         reply: oneshot::Sender<()>,
     },
     GetStatus(oneshot::Sender<Vec<FusePeerStatusSnapshot>>),
-    Shutdown,
+    Shutdown(oneshot::Sender<()>),
 }
 
 struct HostPeerState {
@@ -918,7 +918,10 @@ impl FuseHostServer {
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.cmd_tx.send(HostCmd::Shutdown).await;
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(HostCmd::Shutdown(tx)).await.is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+        }
     }
 }
 
@@ -1058,7 +1061,11 @@ async fn run_host_reactor(
                             .collect();
                         let _ = reply.send(list);
                     }
-                    HostCmd::Shutdown => break,
+                    HostCmd::Shutdown(done) => {
+                        drop(transport);
+                        let _ = done.send(());
+                        break;
+                    }
                 }
             }
 

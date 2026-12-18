@@ -4,7 +4,7 @@
 //! Reuses the NaCl `SalsaBox`-encrypted Disco packet codec and RFC 5389 STUN
 //! request builder from [`crate::tailscale::disco`].
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -155,27 +155,73 @@ pub async fn stun_probe_addr(sock: &UdpSocket, stun_addr: SocketAddr) -> Option<
 
 type RelaySocketEntry = (String, SocketAddr, Arc<dyn UdpOutboundSocket>);
 
-/// Multiplexed Fuse UDP transport combining a direct OS UDP socket (L1/L2)
-/// with an optional L3 UDP proxy relay socket.
+/// Multiplexed Fuse UDP transport combining direct OS UDP socket(s) (L1/L2,
+/// IPv4 + IPv6 dual-stack) with an optional L3 UDP proxy relay socket.
 pub struct FuseUdpTransport {
     direct: Arc<UdpSocket>,
+    direct_v6: Option<Arc<UdpSocket>>,
     self_priv: [u8; 32],
     self_pub: [u8; 32],
     relay_dialer: Option<Arc<dyn FuseRelayDialer>>,
     relay_sock: Mutex<Option<RelaySocketEntry>>,
 }
 
+fn normalize_sockaddr(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => {
+            if let Some(v4) = v6.ip().to_ipv4_mapped() {
+                SocketAddr::V4(SocketAddrV4::new(v4, v6.port()))
+            } else {
+                SocketAddr::V6(v6)
+            }
+        }
+        other => other,
+    }
+}
+
 impl FuseUdpTransport {
-    /// Binds a direct UDP socket on `bind_addr` for Fuse Disco + WireGuard.
+    /// Binds direct UDP socket(s) on `bind_addr` for Fuse Disco + WireGuard.
+    ///
+    /// - For `0.0.0.0:0` (Client): binds both IPv4 `0.0.0.0:0` and IPv6 `[::]:0`
+    ///   so LAN IPv4 and cellular/WAN public IPv6 work simultaneously.
+    /// - For `0.0.0.0:<port>` with `port > 0` (Host): prefers dual-stack
+    ///   `[::]:<port>` on Unix (accepting both IPv4-mapped and native IPv6),
+    ///   falling back to IPv4 `0.0.0.0:<port>` if IPv6 is unavailable.
     pub async fn bind(
         bind_addr: SocketAddr,
         self_priv: [u8; 32],
         self_pub: [u8; 32],
         relay_dialer: Option<Arc<dyn FuseRelayDialer>>,
     ) -> Result<Self, EngineError> {
-        let direct = UdpSocket::bind(bind_addr).await?;
+        let (direct, direct_v6) = if bind_addr
+            == SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+        {
+            let v4 = UdpSocket::bind(bind_addr).await?;
+            let v6 = UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0))
+                .await
+                .ok()
+                .map(Arc::new);
+            (Arc::new(v4), v6)
+        } else if bind_addr.ip() == IpAddr::V4(Ipv4Addr::UNSPECIFIED) && bind_addr.port() != 0 {
+            #[cfg(unix)]
+            {
+                let v6_addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), bind_addr.port());
+                if let Ok(dual) = UdpSocket::bind(v6_addr).await {
+                    (Arc::new(dual), None)
+                } else {
+                    (Arc::new(UdpSocket::bind(bind_addr).await?), None)
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                (Arc::new(UdpSocket::bind(bind_addr).await?), None)
+            }
+        } else {
+            (Arc::new(UdpSocket::bind(bind_addr).await?), None)
+        };
         Ok(Self {
-            direct: Arc::new(direct),
+            direct,
+            direct_v6,
             self_priv,
             self_pub,
             relay_dialer,
@@ -185,6 +231,38 @@ impl FuseUdpTransport {
 
     pub fn local_addr(&self) -> Result<SocketAddr, EngineError> {
         Ok(self.direct.local_addr()?)
+    }
+
+    /// Returns `true` when this transport can send/receive IPv6 UDP datagrams.
+    #[must_use]
+    pub fn supports_ipv6(&self) -> bool {
+        self.direct_v6.is_some() || self.direct.local_addr().is_ok_and(|a| a.is_ipv6())
+    }
+
+    async fn send_direct(&self, payload: &[u8], target: SocketAddr) -> Result<(), EngineError> {
+        match target {
+            SocketAddr::V6(_) => {
+                if let Some(ref v6) = self.direct_v6 {
+                    v6.send_to(payload, target).await?;
+                } else {
+                    self.direct.send_to(payload, target).await?;
+                }
+            }
+            SocketAddr::V4(v4) => {
+                if self.direct.local_addr().is_ok_and(|a| a.is_ipv6()) {
+                    let mapped = SocketAddr::V6(SocketAddrV6::new(
+                        v4.ip().to_ipv6_mapped(),
+                        v4.port(),
+                        0,
+                        0,
+                    ));
+                    self.direct.send_to(payload, mapped).await?;
+                } else {
+                    self.direct.send_to(payload, target).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Probes a STUN server by `SocketAddr` using this transport's UDP socket.
@@ -212,7 +290,7 @@ impl FuseUdpTransport {
             tx_id,
         )
         .ok_or_else(|| EngineError::OutboundFailed("failed to seal Fuse Disco ping".into()))?;
-        self.direct.send_to(&pkt, target).await?;
+        self.send_direct(&pkt, target).await?;
         Ok(())
     }
 
@@ -225,7 +303,7 @@ impl FuseUdpTransport {
     ) -> Result<(), EngineError> {
         match path {
             FuseActivePath::Direct { addr, .. } => {
-                self.direct.send_to(payload, *addr).await?;
+                self.send_direct(payload, *addr).await?;
                 Ok(())
             }
             FuseActivePath::Relay { group, target, .. } => {
@@ -249,27 +327,69 @@ impl FuseUdpTransport {
                 .map(|(_, target, sock)| (*target, Arc::clone(sock)))
         };
 
-        let (n, from, via_relay) = if let Some((fallback_target, relay_sock)) = relay {
-            let mut relay_buf = vec![0u8; buf.len()];
-            tokio::select! {
-                res = self.direct.recv_from(buf) => {
-                    let (n, from) = res?;
-                    (n, from, false)
-                }
-                res = relay_sock.recv_from(&mut relay_buf) => {
-                    let (n, target) = res?;
-                    buf[..n].copy_from_slice(&relay_buf[..n]);
-                    let from = match target {
-                        TargetAddr::Ip(sa) => sa,
-                        TargetAddr::Domain(_, _) => fallback_target,
-                    };
-                    (n, from, true)
+        let (n, raw_from, via_relay) = match (self.direct_v6.as_ref(), relay) {
+            (Some(v6), Some((fallback_target, relay_sock))) => {
+                let mut v6_buf = vec![0u8; buf.len()];
+                let mut relay_buf = vec![0u8; buf.len()];
+                tokio::select! {
+                    res = self.direct.recv_from(buf) => {
+                        let (n, from) = res?;
+                        (n, from, false)
+                    }
+                    res = v6.recv_from(&mut v6_buf) => {
+                        let (n, from) = res?;
+                        buf[..n].copy_from_slice(&v6_buf[..n]);
+                        (n, from, false)
+                    }
+                    res = relay_sock.recv_from(&mut relay_buf) => {
+                        let (n, target) = res?;
+                        buf[..n].copy_from_slice(&relay_buf[..n]);
+                        let from = match target {
+                            TargetAddr::Ip(sa) => sa,
+                            TargetAddr::Domain(_, _) => fallback_target,
+                        };
+                        (n, from, true)
+                    }
                 }
             }
-        } else {
-            let (n, from) = self.direct.recv_from(buf).await?;
-            (n, from, false)
+            (Some(v6), None) => {
+                let mut v6_buf = vec![0u8; buf.len()];
+                tokio::select! {
+                    res = self.direct.recv_from(buf) => {
+                        let (n, from) = res?;
+                        (n, from, false)
+                    }
+                    res = v6.recv_from(&mut v6_buf) => {
+                        let (n, from) = res?;
+                        buf[..n].copy_from_slice(&v6_buf[..n]);
+                        (n, from, false)
+                    }
+                }
+            }
+            (None, Some((fallback_target, relay_sock))) => {
+                let mut relay_buf = vec![0u8; buf.len()];
+                tokio::select! {
+                    res = self.direct.recv_from(buf) => {
+                        let (n, from) = res?;
+                        (n, from, false)
+                    }
+                    res = relay_sock.recv_from(&mut relay_buf) => {
+                        let (n, target) = res?;
+                        buf[..n].copy_from_slice(&relay_buf[..n]);
+                        let from = match target {
+                            TargetAddr::Ip(sa) => sa,
+                            TargetAddr::Domain(_, _) => fallback_target,
+                        };
+                        (n, from, true)
+                    }
+                }
+            }
+            (None, None) => {
+                let (n, from) = self.direct.recv_from(buf).await?;
+                (n, from, false)
+            }
         };
+        let from = normalize_sockaddr(raw_from);
 
         let pkt = &buf[..n];
         if is_disco_packet(pkt)
@@ -289,7 +409,7 @@ impl FuseUdpTransport {
                                 let _ = sock.send_to(&pong, &TargetAddr::Ip(from)).await;
                             }
                         } else {
-                            let _ = self.direct.send_to(&pong, from).await;
+                            let _ = self.send_direct(&pong, from).await;
                         }
                     }
                     return Ok(FuseInboundDatagram::DiscoPing {

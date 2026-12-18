@@ -12201,6 +12201,11 @@ mod data_plane_impl {
                                     self.selections
                                         .restore_from_shared_dir(&self.shared_dir, &loaded.profile);
                                 }
+                                sync_fuse(
+                                    &self.generations,
+                                    &self.selections,
+                                    &tokio::runtime::Handle::current(),
+                                );
                                 Ok(IpcResponse::ReloadDone { generation: gen_id })
                             }
                             Err(aether_engine::EngineError::GenerationMismatch { .. })
@@ -12510,6 +12515,7 @@ mod data_plane_impl {
     /// `fuse` config and the local X25519 private key from the OS Keychain.
     pub fn sync_fuse(
         generations: &Arc<aether_engine::GenerationStore>,
+        selections: &Arc<aether_engine::SelectionStore>,
         handle: &tokio::runtime::Handle,
     ) {
         let fuse_cfg = generations.current().and_then(|g| g.profile.fuse.clone());
@@ -12523,9 +12529,14 @@ mod data_plane_impl {
         } else {
             None
         };
+        let relay_dialer: Arc<dyn aether_engine::fuse::FuseRelayDialer> =
+            Arc::new(aether_engine::fuse::EngineFuseRelayDialer::new(
+                Arc::clone(generations),
+                Arc::clone(selections),
+            ));
         handle.spawn(async move {
             let _ = aether_engine::fuse::FuseRuntime::global()
-                .sync_config(fuse_cfg.as_ref(), priv_key, None, None)
+                .sync_config(fuse_cfg.as_ref(), priv_key, Some(relay_dialer), None)
                 .await;
         });
     }
@@ -12681,7 +12692,7 @@ impl DataPlaneFacade {
         };
 
         data_plane_impl::sync_mitm_ca(&generations);
-        data_plane_impl::sync_fuse(&generations, runtime.handle());
+        data_plane_impl::sync_fuse(&generations, &selections, runtime.handle());
         aether_engine::fuse::FuseRuntime::global()
             .start_endpoints_watcher(std::path::PathBuf::from(&shared_dir), runtime.handle());
         let script_cron = data_plane_impl::start_scripts(
@@ -12728,7 +12739,11 @@ impl DataPlaneFacade {
                 .restore_from_shared_dir(shared_path, &loaded.profile);
         }
         data_plane_impl::sync_mitm_ca(&self.inner.generations);
-        data_plane_impl::sync_fuse(&self.inner.generations, self.inner._runtime.handle());
+        data_plane_impl::sync_fuse(
+            &self.inner.generations,
+            &self.inner.selections,
+            self.inner._runtime.handle(),
+        );
         Ok(gen_id)
     }
 
