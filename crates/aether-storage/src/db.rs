@@ -45,6 +45,23 @@ pub struct StoredSubscription {
     pub expire_unix: Option<i64>,
 }
 
+/// A downloaded script body (M4.15 T10). The control plane fetches
+/// `script-path` URLs, keeps the last good body, and refreshes it on the
+/// entry's `script-update-interval`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredScriptFile {
+    pub url: String,
+    /// Lower-case hex SHA-256 of `body`.
+    pub sha256: String,
+    pub body: Vec<u8>,
+    /// When `body` was last downloaded.
+    pub fetched_at_ms: i64,
+    /// When a download was last tried, successful or not.
+    pub checked_at_ms: i64,
+    /// Why the last try failed; `None` after a success.
+    pub last_error: Option<String>,
+}
+
 /// Persisted user override rule (evaluated before subscription rules on compile).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserOverrideRule {
@@ -199,6 +216,16 @@ impl Storage {
                 raw_content TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 updated_at_ms INTEGER NOT NULL
+            );
+
+            -- M4.15 T10: downloaded script bodies, keyed by script-path URL.
+            CREATE TABLE IF NOT EXISTS script_files (
+                url TEXT PRIMARY KEY,
+                sha256 TEXT NOT NULL,
+                body BLOB NOT NULL,
+                fetched_at_ms INTEGER NOT NULL,
+                checked_at_ms INTEGER NOT NULL,
+                last_error TEXT
             );
             "#,
         )?;
@@ -844,5 +871,89 @@ impl Storage {
             .conn
             .execute("DELETE FROM modules WHERE id = ?1", params![id])?;
         Ok(n > 0)
+    }
+
+    /// Inserts or replaces a downloaded script body.
+    pub fn save_script_file(&self, file: &StoredScriptFile) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO script_files (url, sha256, body, fetched_at_ms, checked_at_ms, last_error)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(url) DO UPDATE SET
+                sha256 = excluded.sha256,
+                body = excluded.body,
+                fetched_at_ms = excluded.fetched_at_ms,
+                checked_at_ms = excluded.checked_at_ms,
+                last_error = excluded.last_error
+            "#,
+            params![
+                file.url,
+                file.sha256,
+                file.body,
+                file.fetched_at_ms,
+                file.checked_at_ms,
+                file.last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records a failed download try; the kept body (if any) stays. Returns
+    /// false when no body is stored for `url`.
+    pub fn mark_script_file_failed(
+        &self,
+        url: &str,
+        checked_at_ms: i64,
+        error: &str,
+    ) -> Result<bool, StorageError> {
+        let n = self.conn.execute(
+            "UPDATE script_files SET checked_at_ms = ?2, last_error = ?3 WHERE url = ?1",
+            params![url, checked_at_ms, error],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Loads one script body by URL.
+    pub fn load_script_file(&self, url: &str) -> Result<Option<StoredScriptFile>, StorageError> {
+        self.conn
+            .query_row(
+                "SELECT url, sha256, body, fetched_at_ms, checked_at_ms, last_error FROM script_files WHERE url = ?1",
+                params![url],
+                Self::row_to_script_file,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Lists all stored script bodies ordered by URL.
+    pub fn list_script_files(&self) -> Result<Vec<StoredScriptFile>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT url, sha256, body, fetched_at_ms, checked_at_ms, last_error FROM script_files ORDER BY url ASC",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_script_file)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Deletes a stored script body by URL.
+    pub fn delete_script_file(&self, url: &str) -> Result<bool, StorageError> {
+        let n = self
+            .conn
+            .execute("DELETE FROM script_files WHERE url = ?1", params![url])?;
+        Ok(n > 0)
+    }
+
+    fn row_to_script_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredScriptFile> {
+        Ok(StoredScriptFile {
+            url: row.get(0)?,
+            sha256: row.get(1)?,
+            body: row.get(2)?,
+            fetched_at_ms: row.get(3)?,
+            checked_at_ms: row.get(4)?,
+            last_error: row.get(5)?,
+        })
     }
 }

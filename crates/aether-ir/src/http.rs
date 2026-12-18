@@ -2,9 +2,9 @@
 //! Map Local and MITM settings parsed from Surge / Shadowrocket,
 //! Quantumult X and Loon sections into one representation.
 //!
-//! Script lines (`script-*` in QX `[rewrite_local]`, `[Script]` sections)
-//! are not handled here; they belong to the script entries (M4.15 T10) and
-//! are skipped without a warning.
+//! Script entries (`script-*` lines in QX `[rewrite_local]`, QX
+//! `[task_local]`, Surge / Loon `[Script]`) are parsed by
+//! [`crate::script`] into [`IrHttpConfig::scripts`] (M4.15 T10).
 //!
 //! Every rule pattern and every regex inside an action is checked with
 //! `regex-lite` (Q12). Syntax `regex-lite` cannot run (look-around,
@@ -19,6 +19,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::conf_common::{split_sections, truthy, unquote};
+use crate::script::{IrScript, IrScriptKind, ScriptCx, Where};
 
 /// Limits applied while parsing (provisional; the data plane keeps its own
 /// copies in `aether_engine::limits`).
@@ -47,14 +48,18 @@ pub enum HttpFlavor {
 pub struct IrHttpConfig {
     pub mitm: IrMitm,
     pub rules: Vec<IrHttpRule>,
+    /// Script entries in source order (M4.15 T10).
+    #[serde(default)]
+    pub scripts: Vec<IrScript>,
     pub warnings: Vec<HttpWarning>,
 }
 
 impl IrHttpConfig {
-    /// True when the document had no MITM settings and no rules.
+    /// True when the document had no MITM settings, no rules and no
+    /// scripts.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty() && self.mitm == IrMitm::default()
+        self.rules.is_empty() && self.scripts.is_empty() && self.mitm == IrMitm::default()
     }
 }
 
@@ -265,9 +270,10 @@ pub enum HttpWarningCode {
 ///
 /// Surge / Shadowrocket: `[URL Rewrite]`, `[Header Rewrite]`,
 /// `[Body Rewrite]`, `[Map Local]`, `[MITM]`. Quantumult X:
-/// `[rewrite_local]` (non-script lines), `[mitm]`. Loon: `[Rewrite]`,
-/// `[MITM]`. Other sections are ignored. Never fails: bad lines become
-/// warnings.
+/// `[rewrite_local]`, `[task_local]`, `[mitm]`. Loon: `[Rewrite]`,
+/// `[Script]`, `[MITM]`. Surge / Shadowrocket also `[Script]`. Script
+/// entries go to [`IrHttpConfig::scripts`]. Other sections are ignored.
+/// Never fails: bad lines become warnings.
 #[must_use]
 pub fn parse_http_sections(input: &str, flavor: HttpFlavor) -> IrHttpConfig {
     let mut cx = Cx::default();
@@ -287,11 +293,20 @@ pub fn parse_http_sections(input: &str, flavor: HttpFlavor) -> IrHttpConfig {
                 (HttpFlavor::Surge, "map local") => cx.surge_map_local(at, line),
                 (HttpFlavor::QuantumultX, "rewrite_local") => cx.quanx_rewrite(at, line),
                 (HttpFlavor::Loon, "rewrite") => cx.loon_rewrite(at, line),
+                (HttpFlavor::Surge, "script") => cx.scripts.surge_line(at.into(), line),
+                (HttpFlavor::Loon, "script") => cx.scripts.loon_line(at.into(), line),
+                (HttpFlavor::QuantumultX, "task_local") => cx.scripts.quanx_task(at.into(), line),
                 _ => break,
             }
+            // Keep warnings in source order.
+            cx.out.warnings.append(&mut cx.scripts.warnings);
         }
     }
-    cx.out
+    let Cx {
+        mut out, scripts, ..
+    } = cx;
+    out.scripts = scripts.scripts;
+    out
 }
 
 /// Checks that `pattern` is a regex the engine can run.
@@ -359,8 +374,18 @@ struct At<'a> {
 #[derive(Default)]
 struct Cx {
     out: IrHttpConfig,
+    scripts: ScriptCx,
     too_many_rules: bool,
     too_many_hosts: bool,
+}
+
+impl<'a> From<At<'a>> for Where<'a> {
+    fn from(at: At<'a>) -> Self {
+        Where {
+            section: at.section,
+            index: at.index,
+        }
+    }
 }
 
 impl Cx {
@@ -785,7 +810,9 @@ impl Cx {
             None => (rest.to_ascii_lowercase(), ""),
         };
         if action.starts_with("script-") {
-            return; // script entries: M4.15 T10
+            self.scripts
+                .quanx_rewrite(at.into(), pattern, &action, args);
+            return;
         }
         let built = match action.as_str() {
             "302" | "307" if !args.is_empty() => IrHttpAction::Redirect {
@@ -1315,7 +1342,8 @@ pub fn to_http_engine_config(
         .cloned()
         .collect();
     let any_included = hostnames.iter().any(|h| !h.starts_with('-'));
-    if rules.is_empty() && !any_included {
+    let scripts = scripts_to_engine(&cfg.scripts, resolve_url, &mut warnings);
+    if rules.is_empty() && scripts.is_empty() && !any_included {
         return (None, warnings);
     }
     let config = rt::HttpEngineConfig {
@@ -1325,9 +1353,66 @@ pub fn to_http_engine_config(
             skip_server_cert_verify: cfg.mitm.skip_server_cert_verify,
         },
         rules,
-        scripts: Vec::new(),
+        scripts,
     };
     (Some(config), warnings)
+}
+
+/// Converts script entries; entries that are off, or whose body was not
+/// downloaded (`resolve_url` gives no SHA-256), are left out — the latter
+/// with a warning.
+fn scripts_to_engine(
+    entries: &[IrScript],
+    resolve_url: &dyn Fn(&str) -> Option<String>,
+    warnings: &mut Vec<HttpWarning>,
+) -> Vec<aether_runtime::HttpScript> {
+    use crate::script::limits;
+    use aether_runtime as rt;
+
+    let mut out = Vec::with_capacity(entries.len());
+    for e in entries.iter().filter(|e| e.enabled) {
+        let Some(sha256) = resolve_url(&e.script_path).filter(|s| rt::is_sha256_hex(s)) else {
+            warnings.push(HttpWarning {
+                section: e.section.clone(),
+                index: e.index,
+                code: HttpWarningCode::UnsupportedOption,
+                detail: format!("script {} was not downloaded", clip(&e.script_path)),
+            });
+            continue;
+        };
+        let max_size = match e.max_size.unwrap_or(limits::DEFAULT_MAX_SIZE) {
+            0 => limits::ENGINE_BODY_MAX_BYTES,
+            n => n.min(limits::ENGINE_BODY_MAX_BYTES),
+        };
+        let timeout_ms = e
+            .timeout_s
+            .unwrap_or(limits::DEFAULT_TIMEOUT_S)
+            .saturating_mul(1000)
+            .clamp(1, limits::ENGINE_TIMEOUT_MS_MAX);
+        out.push(rt::HttpScript {
+            name: e.name.clone(),
+            kind: match e.kind {
+                IrScriptKind::HttpRequest => rt::HttpScriptKind::HttpRequest,
+                IrScriptKind::HttpResponse => rt::HttpScriptKind::HttpResponse,
+                IrScriptKind::Cron => rt::HttpScriptKind::Cron,
+                IrScriptKind::Generic => rt::HttpScriptKind::Generic,
+            },
+            pattern: e.pattern.clone(),
+            sha256,
+            requires_body: e.requires_body,
+            binary_body_mode: e.binary_body_mode,
+            max_size,
+            timeout_ms,
+            argument: e.argument.clone(),
+            origin: match e.origin {
+                HttpFlavor::Surge => rt::HttpScriptOrigin::Surge,
+                HttpFlavor::QuantumultX => rt::HttpScriptOrigin::QuantumultX,
+                HttpFlavor::Loon => rt::HttpScriptOrigin::Loon,
+            },
+            cron: e.cron.clone(),
+        });
+    }
+    out
 }
 
 #[cfg(test)]

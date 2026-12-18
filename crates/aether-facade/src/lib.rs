@@ -45,6 +45,8 @@ mod network_policy;
 #[cfg(feature = "control-plane")]
 mod rule_debug;
 #[cfg(feature = "control-plane")]
+mod scripts;
+#[cfg(feature = "control-plane")]
 mod site_diagnosis;
 #[cfg(feature = "control-plane")]
 mod smart_config;
@@ -4145,14 +4147,23 @@ mod control_plane_impl {
 
         let mut runtime_profile =
             aether_ir::to_runtime_profile(&profile, generation).map_err(map_ir_err)?;
+        let mut script_bodies: Vec<Vec<u8>> = Vec::new();
         if let Some(store) = &state.storage {
             // ADR-0019: per-network overrides travel with the generation.
             runtime_profile.network_policies =
                 crate::network_policy::compile(&profile, &crate::network_policy::load(store));
+            // M4.15 T10: script entries of the profile and the active config,
+            // with the bodies already in storage (downloads happen before the
+            // lock is taken, see `ControlPlaneFacade::compile_and_activate`).
+            let (script_http, bodies, _script_warnings) =
+                crate::scripts::engine_config(store, crate::scripts::collect(state, profile_id));
+            script_bodies = bodies;
+            let profile_http =
+                crate::http_rules::merge_config(runtime_profile.http.take(), script_http);
             // M4.15 T7: user HTTP rules and MITM settings go first.
             runtime_profile.http = crate::http_rules::merge_config(
                 crate::http_rules::build_config(store)?,
-                runtime_profile.http.take(),
+                profile_http,
             );
         }
         let runtime_bytes = aether_runtime::encode_runtime_profile(&runtime_profile)
@@ -4164,15 +4175,16 @@ mod control_plane_impl {
         let (compiled_rules, rule_count) =
             compile_tagged_rules(state, &tagged_rules, groups, generation)?;
 
-        // Schema 5: user rules keep Map Local bodies inline, so no extra
-        // files yet (scripts and module data arrive in later M4.15 tasks).
+        // Schema 5: user rules keep Map Local bodies inline; script bodies
+        // travel as `scripts/<sha256>.js` (module data arrives in T15).
+        let gen_files: Vec<&[u8]> = script_bodies.iter().map(Vec::as_slice).collect();
         publish_generation(
             shared_dir,
             generation,
             &runtime_bytes,
             &compiled_rules.bytes,
             runtime_profile.http.as_ref(),
-            &[],
+            &gen_files,
         )?;
 
         state.next_generation = generation;
@@ -8032,6 +8044,26 @@ impl ControlPlaneFacade {
     /// Compile `runtime.bin` + `rules.arule` into a new generation directory,
     /// publish it atomically, and ask the data plane to reload (SPEC §5.7).
     pub fn compile_and_activate(&self, profile_id: String) -> Result<CompileSummary, AetherError> {
+        // M4.15 T10: script bodies that are missing or due are downloaded
+        // without holding the lock; the compile then reads them from storage.
+        let due = {
+            let guard = self.state.lock().map_err(|_| {
+                AetherError::new(
+                    ErrorCode::InternalError,
+                    "control-plane state lock poisoned",
+                    false,
+                )
+            })?;
+            match &guard.storage {
+                Some(store) => scripts::due_downloads(
+                    store,
+                    &scripts::collect(&guard, &profile_id),
+                    control_plane_impl::now_ms_pub(),
+                ),
+                None => Vec::new(),
+            }
+        };
+        let fetched = sub_fetch::fetch_script_bodies(due);
         let mut guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,
@@ -8039,6 +8071,11 @@ impl ControlPlaneFacade {
                 false,
             )
         })?;
+        if !fetched.is_empty()
+            && let Some(store) = &guard.storage
+        {
+            scripts::store_downloads(store, fetched, control_plane_impl::now_ms_pub());
+        }
         control_plane_impl::compile_and_activate(
             &mut guard,
             &self.shared_dir,

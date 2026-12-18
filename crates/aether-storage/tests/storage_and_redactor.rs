@@ -169,3 +169,53 @@ fn sqlite_m35_subscription_metadata_list_delete_and_settings() {
         Some("direct")
     );
 }
+
+#[test]
+fn script_files_keep_the_last_good_body() {
+    use aether_storage::StoredScriptFile;
+    let dir = std::env::temp_dir().join(format!("aether-script-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("control.sqlite");
+    {
+        let store = Storage::open(&path).expect("open");
+        assert!(
+            store
+                .load_script_file("https://s.example.com/a.js")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !store
+                .mark_script_file_failed("https://s.example.com/a.js", 5, "timeout")
+                .unwrap()
+        );
+        let f = StoredScriptFile {
+            url: "https://s.example.com/a.js".into(),
+            sha256: "ab".repeat(32),
+            body: b"$done({})".to_vec(),
+            fetched_at_ms: 10,
+            checked_at_ms: 10,
+            last_error: None,
+        };
+        store.save_script_file(&f).unwrap();
+        assert!(
+            store
+                .mark_script_file_failed(&f.url, 20, "HTTP 503")
+                .unwrap()
+        );
+    }
+    // Reopening runs the schema setup again on an existing database.
+    let store = Storage::open(&path).expect("reopen");
+    let got = store
+        .load_script_file("https://s.example.com/a.js")
+        .unwrap()
+        .expect("kept");
+    assert_eq!(got.body, b"$done({})");
+    assert_eq!((got.fetched_at_ms, got.checked_at_ms), (10, 20));
+    assert_eq!(got.last_error.as_deref(), Some("HTTP 503"));
+    assert_eq!(store.list_script_files().unwrap().len(), 1);
+    assert!(store.delete_script_file(&got.url).unwrap());
+    assert!(store.list_script_files().unwrap().is_empty());
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

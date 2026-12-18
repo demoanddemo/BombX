@@ -559,3 +559,79 @@ pub fn fetch_remote_lists(raw: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
+
+/// Largest script body downloaded (M4.15 T10). Bodies past this are
+/// refused, not cut.
+pub const MAX_SCRIPT_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Script downloads run at most this many at a time.
+const SCRIPT_FETCH_PARALLEL: usize = 8;
+
+/// Downloads script bodies (`script-path` URLs), several at a time, each
+/// within [`FETCH_TIMEOUT`]. Returns one result per URL, in input order; a
+/// body must be UTF-8 text no larger than [`MAX_SCRIPT_BODY_BYTES`].
+#[must_use]
+pub fn fetch_script_bodies(urls: Vec<String>) -> Vec<(String, Result<Vec<u8>, String>)> {
+    if urls.is_empty() {
+        return Vec::new();
+    }
+    let worker = std::thread::spawn(move || {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                let why = e.to_string();
+                return urls.into_iter().map(|u| (u, Err(why.clone()))).collect();
+            }
+        };
+        rt.block_on(async move {
+            let mut out = Vec::with_capacity(urls.len());
+            for chunk in urls.chunks(SCRIPT_FETCH_PARALLEL) {
+                let mut set = tokio::task::JoinSet::new();
+                for (i, url) in chunk.iter().enumerate() {
+                    let url = url.clone();
+                    set.spawn(async move {
+                        let got = tokio::time::timeout(
+                            FETCH_TIMEOUT,
+                            fetch_raw_async(
+                                url,
+                                DEFAULT_SUBSCRIPTION_UA.to_string(),
+                                MAX_SCRIPT_BODY_BYTES,
+                            ),
+                        )
+                        .await;
+                        let res = match got {
+                            Err(_) => Err(format!("timed out after {}s", FETCH_TIMEOUT.as_secs())),
+                            Ok(Err(e)) => Err(e.message),
+                            Ok(Ok((_, body))) if body.len() > MAX_SCRIPT_BODY_BYTES => {
+                                Err(format!("script larger than {MAX_SCRIPT_BODY_BYTES} bytes"))
+                            }
+                            Ok(Ok((_, body))) if std::str::from_utf8(&body).is_err() => {
+                                Err("script is not UTF-8 text".to_string())
+                            }
+                            Ok(Ok((_, body))) => Ok(body),
+                        };
+                        (i, res)
+                    });
+                }
+                let mut results: Vec<Option<Result<Vec<u8>, String>>> = vec![None; chunk.len()];
+                while let Some(joined) = set.join_next().await {
+                    if let Ok((i, res)) = joined
+                        && let Some(slot) = results.get_mut(i)
+                    {
+                        *slot = Some(res);
+                    }
+                }
+                for (url, res) in chunk.iter().zip(results) {
+                    out.push((
+                        url.clone(),
+                        res.unwrap_or_else(|| Err("download task failed".to_string())),
+                    ));
+                }
+            }
+            out
+        })
+    });
+    worker.join().unwrap_or_default()
+}

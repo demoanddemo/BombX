@@ -11,7 +11,7 @@ pub mod versions;
 
 pub use db::{
     DailyTraffic, Storage, StorageError, StoredHttpRule, StoredModule, StoredRewriteRule,
-    StoredSubscription, UserOverrideRule,
+    StoredScriptFile, StoredSubscription, UserOverrideRule,
 };
 pub use redactor::{LogRedactor, REDACTED_PLACEHOLDER};
 pub use sync::{SyncSnapshot, SyncSubscription, decrypt_snapshot, encrypt_snapshot};

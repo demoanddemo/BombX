@@ -21,6 +21,7 @@ pub mod model;
 pub mod quanx;
 pub mod region;
 pub mod rule_parse;
+pub mod script;
 pub mod shadowrocket;
 pub mod singbox;
 pub mod sip008;
@@ -71,6 +72,42 @@ pub fn remote_proxy_urls(raw: &str) -> Vec<RemoteResource> {
         return loon::remote_urls(trimmed);
     }
     Vec::new()
+}
+
+/// Which syntax a `.conf` document's HTTP sections (`[URL Rewrite]`,
+/// `[rewrite_local]`, `[Script]`, `[MITM]`…) use, or `None` for formats that
+/// have none (JSON, YAML, URI lists). Shadowrocket shares the Surge syntax.
+#[must_use]
+pub fn http_flavor_of(raw: &str) -> Option<http::HttpFlavor> {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if trimmed.starts_with('{') || looks_like_clash_yaml(trimmed) {
+        return None;
+    }
+    if quanx::looks_like_quanx(trimmed) {
+        return Some(http::HttpFlavor::QuantumultX);
+    }
+    if loon::looks_like_loon(trimmed) {
+        return Some(http::HttpFlavor::Loon);
+    }
+    let surge_section = |t: &str| {
+        [
+            "[Proxy]",
+            "[Rule]",
+            "[General]",
+            "[Script]",
+            "[URL Rewrite]",
+            "[Header Rewrite]",
+            "[Body Rewrite]",
+            "[Map Local]",
+            "[MITM]",
+        ]
+        .iter()
+        .any(|s| t.eq_ignore_ascii_case(s))
+    };
+    trimmed
+        .lines()
+        .any(|l| surge_section(l.trim()))
+        .then_some(http::HttpFlavor::Surge)
 }
 
 fn parse_subscription_inner(
