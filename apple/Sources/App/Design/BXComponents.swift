@@ -456,4 +456,75 @@ extension NodeDisplayHelper {
         }
         return letters.count == 2 ? String(letters) : nil
     }
+
+    /// Regional indicator flag emoji for a 2-letter ISO code (e.g. "US" -> "🇺🇸").
+    /// Returns nil for "LAN" or unknown codes.
+    static func flag(forRegionCode code: String?) -> String? {
+        guard let code = code?.uppercased(), code.count == 2 else { return nil }
+        let scalars = code.unicodeScalars.compactMap { scalar -> UnicodeScalar? in
+            let v = scalar.value
+            guard v >= 65 && v <= 90 else { return nil }
+            return UnicodeScalar(0x1F1E6 + (v - 65))
+        }
+        guard scalars.count == 2 else { return nil }
+        return String(String.UnicodeScalarView(scalars))
+    }
+}
+
+/// Refined region flag emblem for the 「此刻」 connection card: crisp flag
+/// inside a soft rounded tile, subtle ember halo when connected, and a compact
+/// ISO code pill at the corner.
+struct BXRegionFlagBadge: View {
+    let code: String?
+    var isConnected: Bool = false
+    var size: CGFloat = 44
+
+    private var flag: String? {
+        NodeDisplayHelper.flag(forRegionCode: code)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                    .fill(isConnected ? BX.Palette.emberSoft : BX.Palette.badge)
+                RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                    .strokeBorder(
+                        isConnected ? BX.Palette.ember.opacity(0.45) : BX.Palette.stroke,
+                        lineWidth: isConnected ? 1.25 : 1
+                    )
+                if let flag {
+                    Text(flag)
+                        .font(.system(size: size * 0.54))
+                } else if code == "LAN" {
+                    Image(systemName: "network")
+                        .font(.system(size: size * 0.40, weight: .semibold))
+                        .foregroundStyle(isConnected ? BX.Palette.ember : BX.Palette.soft)
+                } else {
+                    Image(systemName: "globe")
+                        .font(.system(size: size * 0.40, weight: .semibold))
+                        .foregroundStyle(BX.Palette.text3)
+                }
+            }
+            .frame(width: size, height: size)
+
+            if let code, !code.isEmpty {
+                Text(code)
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isConnected ? BX.Palette.onEmber : BX.Palette.text)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(isConnected ? BX.Palette.ember : BX.Palette.raised)
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(BX.Palette.surface, lineWidth: 1.5)
+                    )
+                    .offset(x: 4, y: 3)
+            }
+        }
+        .accessibilityHidden(true)
+    }
 }

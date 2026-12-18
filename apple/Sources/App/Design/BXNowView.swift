@@ -100,20 +100,54 @@ struct BXNowView: View {
         return vm.nodes.first(where: { $0.id == id })
     }
 
+    private var activeRegionCode: String? {
+        activeNode.flatMap { NodeDisplayHelper.regionCode(for: $0) }
+    }
+
+    private var activeRegionDisplay: String? {
+        guard let code = activeRegionCode else { return nil }
+        let name = BXExitsView.regionName(code)
+        if let flag = NodeDisplayHelper.flag(forRegionCode: code) {
+            return "\(flag) \(name)"
+        }
+        return name
+    }
+
+    private var routeExitLabel: String {
+        if let region = activeRegionDisplay {
+            return region
+        }
+        return activeNode.map { "出口 · \($0.name)" } ?? "出口"
+    }
+
     private var hasNoExits: Bool {
         vm.nodes.isEmpty && vm.subscriptions.isEmpty
     }
 
     private var connectionCard: some View {
         BXCard {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(vm.isConnected ? "流量正经过 BombX" : "流量没有经过 BombX")
                         .font(BX.Typo.note)
                         .foregroundStyle(BX.Palette.text2)
-                    Text(vm.isConnected ? "已连接" : "未连接")
-                        .font(BX.Typo.headline)
-                        .foregroundStyle(BX.Palette.text)
+                    HStack(spacing: 8) {
+                        Text(vm.isConnected ? "已连接" : "未连接")
+                            .font(BX.Typo.headline)
+                            .foregroundStyle(BX.Palette.text)
+                        if let region = activeRegionDisplay {
+                            Text(region)
+                                .font(BX.Typo.note.weight(.semibold))
+                                .foregroundStyle(vm.isConnected ? BX.Palette.ember : BX.Palette.text2)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(vm.isConnected ? BX.Palette.emberSoft : BX.Palette.badge)
+                                )
+                                .lineLimit(1)
+                        }
+                    }
                 }
                 Spacer(minLength: 8)
                 if vm.isConnected, let since = vm.connectedSince {
@@ -130,7 +164,7 @@ struct BXNowView: View {
                 isConnected: vm.isConnected,
                 accessibilitySummary: routeSummary,
                 deviceLabel: Self.deviceLabel,
-                exitLabel: activeNode.map { "出口 · \($0.name)" } ?? "出口",
+                exitLabel: routeExitLabel,
                 internetLabel: "互联网"
             )
 
@@ -154,42 +188,72 @@ struct BXNowView: View {
     private var routeSummary: String {
         guard vm.isConnected else { return "未连接，流量直接上网" }
         var parts = ["已连接"]
+        if let code = activeRegionCode {
+            parts.append("地区 \(BXExitsView.regionName(code))")
+        }
         if let node = activeNode { parts.append("出口 \(node.name)") }
         if let ms = activeNode?.rttMs { parts.append("延迟 \(ms) 毫秒") }
         return parts.joined(separator: "，")
     }
 
     private var exitRow: some View {
-        HStack(spacing: 12) {
-            BXRegionBadge(
-                code: activeNode.flatMap { NodeDisplayHelper.regionCode(for: $0) },
-                isCurrent: vm.isConnected && activeNode != nil
+        Button {
+            BXHaptics.tap()
+            selectTab?(.exits)
+        } label: {
+            HStack(spacing: 12) {
+                BXRegionFlagBadge(
+                    code: activeRegionCode,
+                    isConnected: vm.isConnected && activeNode != nil
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(activeNode?.name ?? "还没选出口")
+                        .font(BX.Typo.rowTitle)
+                        .foregroundStyle(BX.Palette.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(exitNote)
+                        .font(BX.Typo.note)
+                        .foregroundStyle(BX.Palette.text2)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 3) {
+                    Text("换出口")
+                        .font(BX.Typo.note.weight(.semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.bold))
+                }
+                .foregroundStyle(BX.Palette.ember)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(minHeight: BX.Metric.minTap)
+            .background(
+                RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
+                    .fill(BX.Palette.ink.opacity(0.55))
             )
-            VStack(alignment: .leading, spacing: 3) {
-                Text(activeNode?.name ?? "还没选出口")
-                    .font(BX.Typo.rowTitle)
-                    .foregroundStyle(BX.Palette.text)
-                    .lineLimit(1)
-                Text(exitNote)
-                    .font(BX.Typo.note)
-                    .foregroundStyle(BX.Palette.text2)
-                    .lineLimit(1)
-            }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
-            Button {
-                BXHaptics.tap()
-                selectTab?(.exits)
-            } label: {
-                Text("换出口")
-                    .font(BX.Typo.rowTitle)
-                    .foregroundStyle(BX.Palette.ember)
-                    .frame(minWidth: BX.Metric.minTap, minHeight: BX.Metric.minTap)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(selectTab == nil)
+            .overlay(
+                RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
+                    .strokeBorder(BX.Palette.stroke, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .disabled(selectTab == nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(exitRowAccessibilityLabel)
+        .accessibilityHint("去出口页切换节点")
+    }
+
+    private var exitRowAccessibilityLabel: String {
+        var parts: [String] = []
+        if let code = activeRegionCode {
+            parts.append(BXExitsView.regionName(code))
+        }
+        parts.append(activeNode?.name ?? "还没选出口")
+        parts.append(exitNote)
+        return parts.joined(separator: "，")
     }
 
     /// 智能选优 · 42 ms · 解锁 4/5 — only the parts that are known.
