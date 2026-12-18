@@ -25,6 +25,8 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `4bee691`) | 1 | `RESULT: FAIL (1 failed, 0 skipped)`: step `tests workspace`, only `aether-script --test sandbox` `a_one_mib_json_body_of_small_objects_runs_out_of_memory` |
+| 2026-12-18 | M4.15 T9 acceptance (local Mac mini, at `4bee691`): `cargo test -p aether-script`; `cargo build -p aether-script --target aarch64-apple-ios`; `--target aarch64-apple-ios-sim` | 101 / 0 / 101 | tests 38 passed, 1 failed: `a_one_mib_json_body_of_small_objects_runs_out_of_memory` (sandbox.rs:156) expects `Err(OutOfMemory)` but on macOS the 20 000-object ~1 MiB JSON fits in the 6 MiB heap and the script returns the filtered body (heap accounting differs from Linux). iOS device build OK with Xcode libclang. iOS Simulator build FAILS: `rquickjs-sys 0.11.0` build.rs:352 bindgen (`bindgen 0.72.1`) `ClangDiagnostic("error: version 'sim' in target triple 'aarch64-apple-ios-sim' is invalid ... quickjs.h:31:10: fatal error: 'stdio.h' file not found")` — the Rust triple is passed to clang unchanged. Will also break `build_apple_xcframework.sh` (it builds ios-sim) once the tunnel links `aether-script` (T11). Not fixed locally; for the cloud task |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64, Rust 1.100.1) | 0 | `RESULT: PASS` (11/11) after M4.15 T9; also `cargo test -p aether-script` 53/53 (run 4 times), `cargo clippy -p aether-script --all-targets -- -D warnings` clean. iOS targets (bindgen + libclang) not built in the cloud |
 | 2026-12-18 | `scripts/gates/baseline.sh` (local Mac mini, macOS arm64, at `94f979a`) | 0 | `RESULT: PASS` after pulling M4.15 T8 |
 | 2026-12-18 | M4.15 T8 Swift compile (local Mac mini, at `94f979a`): `scripts/build_apple_xcframework.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` (generic iOS) and `AetherProxy-macOS`, Debug | 0 / 0 / 0 / 0 | XCFrameworks built; `BUILD SUCCEEDED` iOS and macOS on the first try: `M415HttpViews.swift`, `AetherViewModel.swift`, `InspectorView.swift`, `RulesAndToolsView.swift` compile with no errors and no warnings in the new file. Not installed |
@@ -114,6 +116,7 @@
 | 2026-12-16 | `scripts/gates/m0.sh` | 2 | `RESULT: INCOMPLETE (4 skipped) — not a pass` (14/14 `[A]` PASS on `P:\tools` MSVC toolchain; 4 `[A-mac]` SKIP on Windows) |
 
 ## Known failures / blockers
+- M4.15 T9 (local Mac, `4bee691`): `baseline.sh` FAIL — `aether-script` test `a_one_mib_json_body_of_small_objects_runs_out_of_memory` expects OOM, macOS fits it; and `cargo build -p aether-script --target aarch64-apple-ios-sim` fails in `rquickjs-sys` bindgen (`aarch64-apple-ios-sim` triple rejected by clang). Device target builds. Cloud task to fix; no local code change.
 - None new from M4.13. Working tree after the iOS / macOS build holds only untracked XcodeGen / UniFFI output (`apple/AetherProxy.xcodeproj/`, `apple/Generated/`, `apple/Info-*.plist`); not source, never commit.
 - M0/M3 `[A-mac]` steps (XCFramework + XcodeGen + `xcodebuild` SwiftUI App & PacketTunnel) need a macOS runner / owner Mac execution.
 - M0/M1/M2a–e/M3 `[H]` real-device sign-offs (signed tunnel, private corpus, 200-node iOS memory load script, Smart Router failover & Inspector one-click rule on iOS) pending owner execution on Mac / real iOS device.
