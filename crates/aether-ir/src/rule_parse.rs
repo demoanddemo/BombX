@@ -361,6 +361,8 @@ fn has_no_resolve(parts: &[&str]) -> bool {
 pub(crate) fn parse_target(s: &str) -> RuleTarget {
     if let Some(builtin) = parse_builtin_target(s) {
         RuleTarget::BuiltIn(builtin)
+    } else if let Some(fuse) = crate::fuse::normalize_fuse_target(s) {
+        RuleTarget::GroupOrNode(fuse)
     } else {
         RuleTarget::GroupOrNode(s.trim().to_string())
     }
