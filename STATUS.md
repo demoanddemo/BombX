@@ -34,6 +34,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | Redesign step 2 (local Mac mini, at `dfa04a8`, Swift only): `scripts/gates/baseline.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` Debug; `devicectl device install` | 0 / 0 / 0 / 0 | baseline `RESULT: PASS`; `BUILD SUCCEEDED`; 2 Swift warnings, both already present in earlier builds (`BombXApp.swift:74` main-actor call to `scheduleSubscriptionRefresh()`, Swift 6 error later; `HomeDashboardView.swift:321` deprecated `appendInterpolation`); XCFrameworks not rebuilt (no Rust change); installed on the iPhone 13 Pro Max (not launched) |
 | 2026-12-18 | redesign step 2: `scripts/gates/baseline.sh` (cloud, Linux x86_64) | 0 | `RESULT: PASS` (12/12); Swift only, no Rust change. Swift not compiled in the cloud; Mac mini build + iPhone check pending |
 | 2026-12-18 | redesign step 1 phone check (owner, iPhone, Mac mini build `72b1c11`) | — | owner "可以": preview page under 设置 › 关于 |
 | 2026-12-18 | Redesign step 1 (local Mac mini, at `1b2dccb`, Swift only): `scripts/gates/baseline.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` Debug; `devicectl device install` | 0 / 0 / 0 / 0 | baseline `RESULT: PASS`; `BUILD SUCCEEDED`, no errors or warnings in `apple/Sources/App/Design/`; XCFrameworks not rebuilt (no Rust change since `201c53e`); installed on the iPhone 13 Pro Max (not launched; owner checks 设置 > 关于 > 新界面样式预览) |
