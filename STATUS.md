@@ -30,6 +30,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | M4.15 T11 fix + F1 (local Mac mini, at `5e9f3e9`): `cargo test -p aether-engine --test decision_log`; `cargo test -p aether-ipc --all-features --test transport`; `scripts/build_apple_xcframework.sh`; `scripts/gates/baseline.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` Debug; `devicectl device install` | 0 / 0 / 0 / 0 / 0 / 0 / 0 | `decision_log` 8/8, `transport` 6/6; both XCFrameworks built (no `___chkstk_darwin`, no iOS-version warnings: the T11 link failure is fixed by `d8db7c7`); baseline `RESULT: PASS`; `BUILD SUCCEEDED`; installed on the iPhone 13 Pro Max (not launched; owner checks the Inspector connection list) |
 | 2026-12-18 | `scripts/gates/baseline.sh` (cloud, Linux x86_64) | 0 | `RESULT: PASS` (12/12) after phone-check fix F1; also `cargo test -p aether-engine --test decision_log` 8, `cargo test -p aether-ipc --all-features --test transport` 6, facade tests, clippy `--all-features -D warnings` clean |
 | 2026-12-18 | T11 fix acceptance (local Mac mini, owner, at `d8db7c7`): `cargo build -p aether-uniffi-tunnel --target aarch64-apple-ios`; `scripts/build_apple_xcframework.sh`; `scripts/gates/baseline.sh` | 0 / 0 / 0 | owner: build `Finished`, both `OK: Built` lines (App + Tunnel XCFramework), baseline `RESULT: PASS` (12/12, pasted). iOS link error fixed |
 | 2026-12-18 | `scripts/build_apple_xcframework.sh` (local Mac mini, at `9993813`) | 101 | App XCFramework written; stops at `aether-uniffi-tunnel` (release-extension) for `aarch64-apple-ios` with the same `___chkstk_darwin` link error as below. Tunnel XCFramework not rebuilt (old one left in `apple/Frameworks/`). No iOS app build possible until fixed |
@@ -132,7 +133,7 @@
 | 2026-12-16 | `scripts/gates/m0.sh` | 2 | `RESULT: INCOMPLETE (4 skipped) — not a pass` (14/14 `[A]` PASS on `P:\tools` MSVC toolchain; 4 `[A-mac]` SKIP on Windows) |
 
 ## Known failures / blockers
-- M4.15 T11 (local Mac, `9993813`): iOS tunnel link fails — `___chkstk_darwin` undefined from `rquickjs-sys` objects built for iOS 27.3 vs rustc link target iOS 10.0; blocks `build_apple_xcframework.sh` and any iOS app build. Fixed in config (deployment targets in `.cargo/config.toml`); Mac mini re-check PASS at `d8db7c7`.
+- M4.15 T11 iOS tunnel link failure (`___chkstk_darwin`) fixed in `d8db7c7`; XCFrameworks and iOS build OK at `5e9f3e9`.
 - Tailscale auth key stored in plaintext in the App Group `UserDefaults` (`apple/Sources/App/SettingsTabView.swift:753`, `@AppStorage("ts_auth_key")`), seen on the iPhone during the M4.15 batch-A check; violates the keychain-only secrets red line (SPEC §5.4). Owner advised to rotate the key; code fix for the cloud task.
 - M4.15 T9 local failures at `4bee691` (sandbox OOM test, ios-sim bindgen triple) fixed in `43e4044`; re-check PASS.
 - None new from M4.13. Working tree after the iOS / macOS build holds only untracked XcodeGen / UniFFI output (`apple/AetherProxy.xcodeproj/`, `apple/Generated/`, `apple/Info-*.plist`); not source, never commit.
