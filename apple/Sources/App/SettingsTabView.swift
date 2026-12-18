@@ -274,12 +274,6 @@ struct SettingsTabView: View {
                     LabeledContent("版本", value: "\(shortVer) (Build \(buildVer))")
                     LabeledContent("内核引擎", value: "Project Aether Pure-Rust")
                     LabeledContent("全量协议", value: "VLESS / Trojan / SS / VMess / Hy2 / TUIC / WG / AnyTLS / S5 / HTTP")
-                    // Redesign step 1: look at the new building blocks on the phone.
-                    NavigationLink {
-                        DesignPreviewView()
-                    } label: {
-                        Label("新界面样式预览", systemImage: "paintpalette")
-                    }
                 }
 
                 if let msg = vm.backupMessage {
@@ -309,7 +303,7 @@ struct SettingsTabView: View {
     }
 }
 
-private struct OnDemandSettingsSubView: View {
+struct OnDemandSettingsSubView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage("ondemand_always_on") private var alwaysOn: Bool = false
     @AppStorage("ondemand_enabled") private var enabled: Bool = false
@@ -443,7 +437,7 @@ private struct OnDemandSettingsSubView: View {
     }
 }
 
-private struct LatencyMethodSubView: View {
+struct LatencyMethodSubView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage("url_test_endpoint") private var testUrl: String = "http://www.gstatic.com/generate_204"
     @AppStorage("url_test_timeout_ms") private var timeoutMs: Int = 2500
@@ -511,7 +505,7 @@ private struct LatencyMethodSubView: View {
     }
 }
 
-private struct ShortcutsSettingsSubView: View {
+struct ShortcutsSettingsSubView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage("shortcut_exit_after_connect") private var exitAfterConnect: Bool = false
     @State private var copiedHint: String? = nil
@@ -571,7 +565,7 @@ private struct ShortcutsSettingsSubView: View {
     }
 }
 
-private struct DiagnosticsSettingsSubView: View {
+struct DiagnosticsSettingsSubView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage("diag_memory_monitor", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var memoryMonitorEnabled: Bool = true
@@ -634,7 +628,7 @@ private struct DiagnosticsSettingsSubView: View {
     }
 }
 
-private struct TunnelAdvancedSubView: View {
+struct TunnelAdvancedSubView: View {
     @Binding var ipv6Enabled: Bool
     @Binding var udpEnabled: Bool
     @Binding var customMtu: Int
@@ -665,7 +659,7 @@ private struct TunnelAdvancedSubView: View {
 
 /// User-supplied GEO databases (M4.6, OPEN_QUESTIONS Q1 (a)). Nothing is bundled;
 /// GEOIP / GEOSITE / IP-ASN rules are skipped with a warning until data is downloaded.
-private struct GeoDataSettingsSubView: View {
+struct GeoDataSettingsSubView: View {
     @ObservedObject var vm: AetherViewModel
     @State private var geoipUrl: String = ""
     @State private var geositeUrl: String = ""
@@ -759,7 +753,7 @@ private struct GeoDataSettingsSubView: View {
     }
 }
 
-private struct TailscaleSettingsSubView: View {
+struct TailscaleSettingsSubView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage("ts_enabled", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
     private var enabled: Bool = false

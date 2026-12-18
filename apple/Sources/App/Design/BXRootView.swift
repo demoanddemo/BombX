@@ -31,8 +31,8 @@ extension EnvironmentValues {
 /// settings in a panel. Step 2 mounts the existing pages in their new places;
 /// steps 3–7 replace them one by one. Nothing is removed. Step 3: 此刻 is
 /// the new BXNowView; step 4: 出口 is the new BXExitsView; step 5: 流向 is
-/// the new BXFlowView (the old 数据 page opens from its 更多 menu until
-/// step 7 moves it into settings); step 6: 策略 is the new BXStrategyView.
+/// the new BXFlowView; step 6: 策略 is the new BXStrategyView; step 7: 设置
+/// panel is the new BXSettingsView (with old 数据 entries moved in).
 struct BXRootView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
@@ -90,7 +90,7 @@ struct BXRootView: View {
             if visibleTabs.contains(target) { tab = target }
         })
         .sheet(isPresented: $showSettings) {
-            SettingsTabView(vm: vm)
+            BXSettingsView(vm: vm)
         }
         .onChange(of: isBeginnerMode) { _ in
             if !visibleTabs.contains(tab) { tab = .now }

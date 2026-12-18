@@ -227,7 +227,7 @@ struct DataTabView: View {
     }
 }
 
-private struct ICloudBackupSubView: View {
+struct ICloudBackupSubView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage("icloud_auto_sync") private var autoSync: Bool = true
     @AppStorage("icloud_nodes_sync_ts") private var nodesSyncTs: String = "尚未完成"
@@ -395,7 +395,7 @@ private struct ICloudBackupSubView: View {
     }
 }
 
-private struct AppleTvSyncSubView: View {
+struct AppleTvSyncSubView: View {
     @ObservedObject var vm: AetherViewModel
     @State private var selectedCategory: String? = nil
 
@@ -489,7 +489,7 @@ private struct AppleTvSyncSubView: View {
     }
 }
 
-private struct DnsLogSubView: View {
+struct DnsLogSubView: View {
     @ObservedObject var vm: AetherViewModel
     @State private var domain = "x.com"
     @State private var server = "223.5.5.5:53"
@@ -544,7 +544,7 @@ private struct DnsLogSubView: View {
     }
 }
 
-private struct TrafficStatsSubView: View {
+struct TrafficStatsSubView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage("stats_archive_enabled") private var archiveEnabled: Bool = false
 

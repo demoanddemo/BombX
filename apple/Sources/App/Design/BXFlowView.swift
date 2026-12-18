@@ -103,7 +103,6 @@ struct BXFlowView: View {
     @State private var searching = false
     @State private var searchText = ""
     @State private var showHttpList = false
-    @State private var showData = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -133,7 +132,6 @@ struct BXFlowView: View {
             .refreshable { refresh() }
             .onAppear { refresh() }
             .sheet(isPresented: $showHttpList) { InspectorView(vm: vm) }
-            .sheet(isPresented: $showData) { DataTabView(vm: vm) }
         }
     }
 
@@ -237,24 +235,12 @@ struct BXFlowView: View {
             .overlay(Circle().strokeBorder(BX.Palette.stroke, lineWidth: 1))
     }
 
-    /// The old full lists and the 数据 page stay reachable here until they
-    /// move into the settings panel (redesign step 7).
+    /// Opens the full HTTP request list (old 数据 page entries moved into
+    /// the settings panel in redesign step 7).
     private var moreMenu: some View {
-        Menu {
-            Button {
-                showHttpList = true
-            } label: {
-                Label("HTTP 请求记录", systemImage: "list.bullet.rectangle")
-            }
-            Button {
-                showData = true
-            } label: {
-                Label("日志、统计与数据", systemImage: "tray.full")
-            }
-        } label: {
-            circleLabel(symbol: "ellipsis")
+        iconButton(symbol: "list.bullet.rectangle", label: "HTTP 请求记录") {
+            showHttpList = true
         }
-        .accessibilityLabel("更多")
     }
 
     private var searchField: some View {
