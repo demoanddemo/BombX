@@ -329,6 +329,15 @@ impl DnsEngine {
             return resp.map(DnsHandleOutcome::Synthetic);
         }
 
+        // 1c. Fuse mesh `<device>.fuse` internal DNS resolution (M4.16, ADR-0027).
+        if let Some(vip) = crate::fuse::FuseRuntime::global().resolve_fuse_domain(&q.qname) {
+            let resp = match q.qtype {
+                QTYPE_A => build_a_response(query_packet, vip, HOSTS_TTL_SECS),
+                _ => build_empty_noerror_response(query_packet),
+            };
+            return resp.map(DnsHandleOutcome::Synthetic);
+        }
+
         // 2. Captive Portal domains bypass Fake-IP and resolve directly (SPEC §5.3.3).
         if is_captive_portal_domain(&q.qname) {
             return Some(DnsHandleOutcome::NeedsUpstream {

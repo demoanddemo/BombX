@@ -649,6 +649,9 @@ pub(crate) fn outbound_for_hit(
         Action::Direct => Some(Arc::new(DirectOutbound)),
         Action::ProxyGroup(idx) => {
             let group = loaded.profile.groups.get(idx as usize)?;
+            if let Some(ob) = crate::fuse::FuseRuntime::global().outbound_for_target(&group.name) {
+                return Some(ob);
+            }
             // Smart groups pick their node per connection (M4.12, ADR-0017).
             if group.strategy == aether_runtime::GroupStrategy::SmartAuto {
                 let rt = crate::smart::runtime::SmartRuntime::global();
@@ -673,6 +676,9 @@ pub(crate) fn outbound_for_hit(
             if let Some(id) = sel_id {
                 if id.eq_ignore_ascii_case("DIRECT") {
                     return Some(Arc::new(DirectOutbound));
+                }
+                if let Some(ob) = crate::fuse::FuseRuntime::global().outbound_for_target(&id) {
+                    return Some(ob);
                 }
                 if let Some(ob) = reg.get(&id) {
                     return Some(ob);

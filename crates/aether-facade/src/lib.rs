@@ -4502,16 +4502,20 @@ mod control_plane_impl {
             // M4.16 T7: Fuse device mesh runtime config (None when disabled; never includes private key).
             runtime_profile.fuse = crate::fuse_store::build_runtime_config(store)?;
         }
-        let runtime_bytes = aether_runtime::encode_runtime_profile(&runtime_profile)
-            .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
-
-        let mut groups: Vec<String> = profile.groups.iter().map(|g| g.name.clone()).collect();
         let mut effective_pin_rules = pin_rules;
         if let Some(ref fuse_cfg) = runtime_profile.fuse {
             for peer in &fuse_cfg.peers {
                 let target = aether_ir::fuse::format_fuse_target(&peer.device_id);
-                if !groups.contains(&target) {
-                    groups.push(target.clone());
+                if !runtime_profile.groups.iter().any(|g| g.name == target) {
+                    runtime_profile.groups.push(aether_runtime::RuntimeGroup {
+                        id: target.clone(),
+                        name: target.clone(),
+                        strategy: aether_runtime::GroupStrategy::Manual,
+                        members: vec![aether_runtime::GroupMember::Node(target.clone())],
+                        test_url: None,
+                        interval_secs: None,
+                        smart: None,
+                    });
                 }
                 let domain = format!("{}.fuse", peer.device_id);
                 effective_pin_rules.push(SourceRule::DomainExact {
@@ -4530,6 +4534,14 @@ mod control_plane_impl {
                 });
             }
         }
+        let runtime_bytes = aether_runtime::encode_runtime_profile(&runtime_profile)
+            .map_err(|e| AetherError::new(ErrorCode::CompileFailed, e.to_string(), false))?;
+
+        let groups: Vec<String> = runtime_profile
+            .groups
+            .iter()
+            .map(|g| g.name.clone())
+            .collect();
         let tagged_rules = build_tagged_rules(
             state,
             &profile,

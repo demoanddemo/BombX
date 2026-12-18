@@ -114,6 +114,19 @@ impl FuseRuntime {
             .map(|c| Arc::clone(c) as Arc<dyn Outbound>)
     }
 
+    /// Reverse-maps a peer's `100.127.x.y` virtual IPv4 address to its
+    /// `("FUSE:<device>", FuseClientTunnel)` outbound.
+    #[must_use]
+    pub fn outbound_for_virtual_ip(&self, ip: Ipv4Addr) -> Option<(String, Arc<dyn Outbound>)> {
+        let dev_id = self.dns.read().ok()?.lookup_ip(ip)?.to_string();
+        let guard = self.inner.lock().ok()?;
+        let ob = guard
+            .clients
+            .get(&dev_id)
+            .map(|c| Arc::clone(c) as Arc<dyn Outbound>)?;
+        Some((format!("FUSE:{dev_id}"), ob))
+    }
+
     /// Synchronizes the Fuse data plane with `cfg` from `runtime.bin` schema 6
     /// and the local X25519 private key loaded from the OS Keychain.
     ///

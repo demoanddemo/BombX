@@ -173,6 +173,11 @@ fn pick_group_outbound(
         };
         chain.push(group.name.clone());
 
+        // Fuse synthetic groups (`FUSE:<device>`) route directly to FuseClientTunnel (M4.16).
+        if let Some(ob) = crate::fuse::FuseRuntime::global().outbound_for_target(&group.name) {
+            return (ob, chain);
+        }
+
         // Smart groups pick their node per connection (M4.12, ADR-0017).
         if group.strategy == aether_runtime::GroupStrategy::SmartAuto {
             let rt = crate::smart::runtime::SmartRuntime::global();
@@ -203,6 +208,10 @@ fn pick_group_outbound(
             if target_id.eq_ignore_ascii_case("DIRECT") {
                 chain.push("DIRECT".to_string());
                 return (Arc::new(DirectOutbound), chain);
+            }
+            if let Some(ob) = crate::fuse::FuseRuntime::global().outbound_for_target(&target_id) {
+                chain.push(target_id);
+                return (ob, chain);
             }
             if let Some(ob) = registry.get(&target_id) {
                 chain.push(target_id);
@@ -242,7 +251,11 @@ fn pick_fallback_outbound(
     primary_chain: &[String],
 ) -> Option<(Arc<dyn Outbound>, String)> {
     let primary_id = primary_chain.last().map(String::as_str).unwrap_or("");
-    if primary_id.eq_ignore_ascii_case("DIRECT") {
+    if primary_id.eq_ignore_ascii_case("DIRECT")
+        || primary_chain
+            .iter()
+            .any(|c| c.len() > 5 && c[..5].eq_ignore_ascii_case("FUSE:"))
+    {
         return None;
     }
     for node in &loaded.profile.nodes {
@@ -283,6 +296,43 @@ fn decide_route(
                 rule_priority: None,
             },
             IpcRouteKind::Tailscale,
+        );
+    }
+
+    // Fuse mesh domains (`<device>.fuse`) and virtual IPs (`100.127.0.0/16`) always
+    // route to their FuseClientTunnel regardless of Global/Direct mode overrides (M4.16).
+    if let Some(h) = host
+        && let Some(dev_id) = crate::fuse::parse_fuse_domain(h)
+    {
+        let target_id = format!("FUSE:{dev_id}");
+        if let Some(ob) = crate::fuse::FuseRuntime::global().outbound_for_target(&target_id) {
+            let gen_id = generations.current().map_or(0, |g| g.generation);
+            return (
+                gen_id,
+                RouteDecision::Outbound {
+                    outbound: ob,
+                    fallback: None,
+                    chain: vec![target_id],
+                    rule_priority: None,
+                },
+                IpcRouteKind::Rules,
+            );
+        }
+    }
+    if let IpAddr::V4(v4) = dst_ip
+        && let Some((target_id, ob)) =
+            crate::fuse::FuseRuntime::global().outbound_for_virtual_ip(v4)
+    {
+        let gen_id = generations.current().map_or(0, |g| g.generation);
+        return (
+            gen_id,
+            RouteDecision::Outbound {
+                outbound: ob,
+                fallback: None,
+                chain: vec![target_id],
+                rule_priority: None,
+            },
+            IpcRouteKind::Rules,
         );
     }
 
