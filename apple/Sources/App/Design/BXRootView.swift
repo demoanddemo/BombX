@@ -32,7 +32,7 @@ extension EnvironmentValues {
 /// steps 3–7 replace them one by one. Nothing is removed. Step 3: 此刻 is
 /// the new BXNowView; step 4: 出口 is the new BXExitsView; step 5: 流向 is
 /// the new BXFlowView (the old 数据 page opens from its 更多 menu until
-/// step 7 moves it into settings).
+/// step 7 moves it into settings); step 6: 策略 is the new BXStrategyView.
 struct BXRootView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
@@ -68,7 +68,7 @@ struct BXRootView: View {
                 page(BXExitsView(vm: vm)).tag(BXTab.exits)
                 if !isBeginnerMode {
                     page(BXFlowView(vm: vm)).tag(BXTab.flow)
-                    page(ConfigTabView(vm: vm)).tag(BXTab.playbook)
+                    page(BXStrategyView(vm: vm)).tag(BXTab.playbook)
                 }
             }
             if !keyboardVisible {
