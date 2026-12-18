@@ -33,6 +33,7 @@
 ## Last gate runs
 | date | command | exit | notes |
 |---|---|---|---|
+| 2026-12-18 | Redesign step 1 (local Mac mini, at `1b2dccb`, Swift only): `scripts/gates/baseline.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` Debug; `devicectl device install` | 0 / 0 / 0 / 0 | baseline `RESULT: PASS`; `BUILD SUCCEEDED`, no errors or warnings in `apple/Sources/App/Design/`; XCFrameworks not rebuilt (no Rust change since `201c53e`); installed on the iPhone 13 Pro Max (not launched; owner checks 设置 > 关于 > 新界面样式预览) |
 | 2026-12-18 | redesign step 1: `scripts/gates/baseline.sh` (cloud, Linux x86_64) | 0 | `RESULT: PASS` (12/12); Swift only, no Rust change. Swift not compiled in the cloud (no toolchain); Mac mini build + iPhone check pending |
 | 2026-12-18 | F3 phone check (owner, iPhone, at `201c53e`) | — | owner "完成": Tailscale page shows 已保存在钥匙串, connects, new key saves, delete works |
 | 2026-12-18 | M4.15 F3 (local Mac mini, at `201c53e`): `cargo test -p aether-facade --all-features --test f3_tailscale_key`; `cargo test -p aether-engine --test tailscale_auth_key`; `scripts/build_apple_xcframework.sh`; `scripts/gates/baseline.sh`; `xcodegen generate`; signed `xcodebuild` `AetherProxy-iOS` Debug; `devicectl device install` | 0 / 0 / 0 / 0 / 0 / 0 / 0 | `f3_tailscale_key` 1/1, `tailscale_auth_key` 1/1; both XCFrameworks `OK: Built`; baseline `RESULT: PASS`; `BUILD SUCCEEDED`; installed on the iPhone 13 Pro Max (not launched; owner checks the Tailscale settings page and the key migration) |
