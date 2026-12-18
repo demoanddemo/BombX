@@ -1,0 +1,9 @@
+# Synthetic Quantumult X rewrite reference (.snippet)
+#!name=QX Ad Snippet
+#!desc=Bare hostname and rewrite lines without section headers
+
+hostname = api.example.net, *.cdn.example.net
+
+^https://api\.example\.net/ads url reject-dict
+^https://api\.example\.net/feed url script-response-body https://scripts.example.net/feed.js
+^https://old\.example\.net/(.*) url 302 https://new.example.net/$1

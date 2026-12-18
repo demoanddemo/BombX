@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "doc": "Module parser fixtures (M4.15 T14, ADR-0025). Covers Surge .sgmodule, Shadowrocket .srmodule, Quantumult X .snippet, and Loon .plugin.",
+  "cases": [
+    {
+      "file": "surge_ads.sgmodule",
+      "format": "Surge",
+      "expect": {
+        "name": "Example Ad Cleaner",
+        "arguments": 2,
+        "rules": 3,
+        "http_rules": 3,
+        "scripts": 1,
+        "hosts": 1,
+        "mitm_hostnames": ["api.example.com", "ads.example.com", "-pinned.example.com"],
+        "skipped_sections": ["[panel]"],
+        "warnings": [
+          { "section": "general", "index": 2, "code": "UnsupportedGeneralKey" },
+          { "section": "panel", "index": 0, "code": "UnsupportedSection" }
+        ]
+      }
+    },
+    {
+      "file": "shadowrocket_privacy.srmodule",
+      "format": "Shadowrocket",
+      "expect": {
+        "name": "Shadowrocket Privacy Module",
+        "arguments": 0,
+        "rules": 2,
+        "http_rules": 1,
+        "scripts": 0,
+        "hosts": 0,
+        "mitm_hostnames": ["ads.example.org"],
+        "skipped_sections": [],
+        "warnings": []
+      }
+    },
+    {
+      "file": "qx_rewrite.snippet",
+      "format": "QuantumultX",
+      "expect": {
+        "name": "QX Ad Snippet",
+        "arguments": 0,
+        "rules": 0,
+        "http_rules": 2,
+        "scripts": 1,
+        "hosts": 0,
+        "mitm_hostnames": ["api.example.net", "*.cdn.example.net"],
+        "skipped_sections": [],
+        "warnings": []
+      }
+    },
+    {
+      "file": "loon_demo.plugin",
+      "format": "Loon",
+      "expect": {
+        "name": "Loon Demo Plugin",
+        "arguments": 2,
+        "rules": 1,
+        "http_rules": 1,
+        "scripts": 1,
+        "hosts": 0,
+        "mitm_hostnames": ["api.example.org", "ad.example.org"],
+        "skipped_sections": [],
+        "warnings": []
+      }
+    }
+  ]
+}

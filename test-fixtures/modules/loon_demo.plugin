@@ -1,0 +1,20 @@
+#!name=Loon Demo Plugin
+#!desc=Synthetic Loon plugin with [Argument], [Rule], [Rewrite], [Script], [MITM]
+#!author=BombX-Test
+#!homepage=https://example.com/loon
+
+[Argument]
+mode = select, "strict", "relaxed", tag = 过滤级别, desc = 选择过滤强度
+customHost = input, "ad.example.org", tag = 广告域名
+
+[Rule]
+DOMAIN-SUFFIX, {customHost}, REJECT
+
+[Rewrite]
+^https://{customHost}/splash reject-img
+
+[Script]
+http-response ^https://api\.example\.org/v1 script-path=https://scripts.example.org/v1.js, requires-body=true, tag=LoonV1, argument={mode}
+
+[MITM]
+hostname = api.example.org, {customHost}

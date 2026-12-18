@@ -18,6 +18,7 @@ pub mod group_graph;
 pub mod http;
 pub mod loon;
 pub mod model;
+pub mod module;
 pub mod quanx;
 pub mod region;
 pub mod rule_parse;

@@ -1,0 +1,13 @@
+#!name=Shadowrocket Privacy Module
+#!desc=Synthetic Shadowrocket module using Surge-compatible syntax
+#!system=shadowrocket
+
+[Rule]
+DOMAIN,metrics.example.org,REJECT
+IP-CIDR,198.51.100.0/24,DIRECT,no-resolve
+
+[URL Rewrite]
+^https://ads\.example\.org/pixel - reject-200
+
+[MITM]
+hostname = %APPEND% ads.example.org

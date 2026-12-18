@@ -373,7 +373,7 @@ pub struct ImportExtras {
 }
 
 /// A section skipped during import.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedSection {
     pub name: String,
     pub lines: u32,

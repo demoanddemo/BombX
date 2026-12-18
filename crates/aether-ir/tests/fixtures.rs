@@ -346,3 +346,107 @@ fn http_fixtures_conform_to_manifest() {
         );
     }
 }
+
+#[test]
+fn module_fixtures_conform_to_manifest() {
+    use aether_ir::module::parse_module;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/modules");
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("manifest.json")).expect("read modules manifest"),
+    )
+    .expect("valid modules manifest JSON");
+    let cases = manifest["cases"].as_array().expect("cases array");
+    assert!(!cases.is_empty());
+
+    for case in cases {
+        let rel = case["file"].as_str().expect("case.file");
+        let raw = std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("failed reading module fixture {rel}: {e}"));
+        let parsed = parse_module(&raw, Some(rel))
+            .unwrap_or_else(|e| panic!("failed parsing module fixture {rel}: {e}"));
+        let expect = &case["expect"];
+
+        assert_eq!(
+            format!("{:?}", parsed.format),
+            case["format"].as_str().expect("case.format"),
+            "{rel}: format mismatch"
+        );
+        assert_eq!(
+            parsed.metadata.name.as_deref(),
+            expect["name"].as_str(),
+            "{rel}: name mismatch"
+        );
+        assert_eq!(
+            parsed.arguments.len() as u64,
+            expect["arguments"].as_u64().expect("expect.arguments"),
+            "{rel}: arguments count"
+        );
+        assert_eq!(
+            parsed.rules.len() as u64,
+            expect["rules"].as_u64().expect("expect.rules"),
+            "{rel}: rules count"
+        );
+        assert_eq!(
+            parsed.http.rules.len() as u64,
+            expect["http_rules"].as_u64().expect("expect.http_rules"),
+            "{rel}: http_rules count (http warnings: {:?})",
+            parsed.http.warnings
+        );
+        assert_eq!(
+            parsed.http.scripts.len() as u64,
+            expect["scripts"].as_u64().expect("expect.scripts"),
+            "{rel}: scripts count (http warnings: {:?})",
+            parsed.http.warnings
+        );
+        assert_eq!(
+            parsed.hosts.len() as u64,
+            expect["hosts"].as_u64().expect("expect.hosts"),
+            "{rel}: hosts count"
+        );
+        let exp_hosts: Vec<String> = expect["mitm_hostnames"]
+            .as_array()
+            .expect("mitm_hostnames")
+            .iter()
+            .map(|v| v.as_str().expect("str").to_string())
+            .collect();
+        assert_eq!(
+            parsed.http.mitm.hostnames, exp_hosts,
+            "{rel}: mitm_hostnames"
+        );
+
+        let actual_skipped: Vec<String> = parsed
+            .skipped_sections
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        let exp_skipped: Vec<String> = expect["skipped_sections"]
+            .as_array()
+            .expect("skipped_sections")
+            .iter()
+            .map(|v| v.as_str().expect("str").to_string())
+            .collect();
+        assert_eq!(actual_skipped, exp_skipped, "{rel}: skipped_sections");
+
+        let mut actual_warns: BTreeMap<(String, u32, String), usize> = BTreeMap::new();
+        for w in &parsed.warnings {
+            *actual_warns
+                .entry((w.section.clone(), w.index, format!("{:?}", w.code)))
+                .or_insert(0) += 1;
+        }
+        let mut expected_warns: BTreeMap<(String, u32, String), usize> = BTreeMap::new();
+        for w in expect["warnings"].as_array().expect("expect.warnings") {
+            let key = (
+                w["section"].as_str().expect("section").to_string(),
+                w["index"].as_u64().expect("index") as u32,
+                w["code"].as_str().expect("code").to_string(),
+            );
+            *expected_warns.entry(key).or_insert(0) += 1;
+        }
+        assert_eq!(
+            actual_warns, expected_warns,
+            "{rel}: module warnings {:?}",
+            parsed.warnings
+        );
+    }
+}

@@ -1,0 +1,36 @@
+#!name=Example Ad Cleaner
+#!desc=Synthetic Surge module covering arguments, rules, HTTP rewrites, scripts, Host, General, and MITM
+#!category=Privacy
+#!system=ios, macos
+#!arguments=adHost:ads.example.com,bannerTag:clean
+#!arguments-desc=adHost: domain to block; bannerTag: header tag value
+
+[General]
+skip-proxy = %APPEND% local.example.com, *.lan
+dns-server = %INSERT% 1.1.1.1
+unsupported-option = true
+
+[Rule]
+DOMAIN-SUFFIX,{{{adHost}}},REJECT
+DOMAIN-KEYWORD,tracker,REJECT
+AND,((DOMAIN-SUFFIX,video.example.com),(DST-PORT,443)),DIRECT
+
+[Host]
+api.example.com = 192.0.2.10
+
+[URL Rewrite]
+^https://{{{adHost}}}/banner - reject-img
+^https://old\.example\.com/(.*) https://new.example.com/$1 302
+
+[Header Rewrite]
+^https://api\.example\.com/ header-add X-BombX-Tag {{{bannerTag}}}
+
+[Script]
+clean_feed = type=http-response,pattern=^https://api\.example\.com/feed,requires-body=1,max-size=131072,script-path=https://scripts.example.com/clean.js,argument={{{bannerTag}}}
+
+[MITM]
+hostname = %APPEND% api.example.com, {{{adHost}}}, -pinned.example.com
+hostname-disabled = disabled.example.com
+
+[Panel]
+status = script-name=panel,title=Unsupported
