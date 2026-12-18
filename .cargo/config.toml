@@ -1,0 +1,7 @@
+# rquickjs-sys (M4.15 T9, ADR-0023) runs bindgen on iOS and passes the Rust
+# target name to clang as `--target=<rust target>`. Clang rejects
+# `aarch64-apple-ios-sim` ("version 'sim' in target triple is invalid"), so
+# give clang the matching Apple triple; bindgen appends these arguments after
+# the crate's own and the last `--target` wins.
+[env]
+BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim = "--target=arm64-apple-ios-simulator"

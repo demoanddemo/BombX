@@ -137,9 +137,12 @@ fn a_half_mib_json_body_fits_the_heap() {
 }
 
 #[test]
-fn a_one_mib_json_body_of_small_objects_runs_out_of_memory() {
-    // Recorded for T12 / [H] 4: with the 6 MiB heap a ~1 MiB JSON body of
-    // 20 000 small objects does not fit; the caller passes the original.
+fn a_one_mib_json_body_of_small_objects_fits_or_runs_out_of_memory() {
+    // Recorded for T12 / [H] 4: whether a ~1 MiB JSON body of 20 000 small
+    // objects fits the 6 MiB heap depends on how the platform's allocator
+    // counts block sizes (out of memory on Linux x86_64, fits on macOS
+    // arm64). Either way the result is the right body or `OutOfMemory`,
+    // never another error, and the engine keeps working.
     let r = rig();
     let mut items = String::from("[");
     for i in 0..20_000 {
@@ -153,6 +156,46 @@ fn a_one_mib_json_body_of_small_objects_runs_out_of_memory() {
     }
     items.push(']');
     let src = "const a = JSON.parse($response.body).filter((x) => !x.ad); $done({ body: JSON.stringify(a) });";
+    match r.engine.run(resp_input(Surge, src, Some(items.as_bytes()))) {
+        Ok(out) => {
+            assert!(out.heap_used_bytes <= limits::HEAP_LIMIT_BYTES as u64);
+            let body = body_text(&out.action);
+            assert!(
+                body.starts_with("[{\"id\":1,"),
+                "{}",
+                body.chars().take(40).collect::<String>()
+            );
+            assert_eq!(body.matches("\"id\":").count(), 13_333);
+            eprintln!("1 MiB JSON fits, heap used {} bytes", out.heap_used_bytes);
+        }
+        Err(e) => {
+            assert_eq!(e, ScriptError::OutOfMemory);
+            eprintln!("1 MiB JSON ran out of memory");
+        }
+    }
+    assert_eq!(
+        first_log(&ok(&r, cron_input(Surge, "console.log('alive'); $done();"))),
+        "alive"
+    );
+}
+
+#[test]
+fn a_json_body_needing_more_than_the_heap_runs_out_of_memory() {
+    // Just under the 2 MiB body limit, about 690 000 empty objects: tens of
+    // MiB once parsed on any platform, far over the 6 MiB heap.
+    let r = rig();
+    let n = (limits::BODY_MAX_BYTES - 16) / 3;
+    let mut items = String::with_capacity(n * 3 + 2);
+    items.push('[');
+    for i in 0..n {
+        if i > 0 {
+            items.push(',');
+        }
+        items.push_str("{}");
+    }
+    items.push(']');
+    assert!(items.len() <= limits::BODY_MAX_BYTES);
+    let src = "const a = JSON.parse($response.body); $done({ body: String(a.length) });";
     assert_eq!(
         r.engine.run(resp_input(Surge, src, Some(items.as_bytes()))),
         Err(ScriptError::OutOfMemory)
