@@ -30,7 +30,7 @@ extension EnvironmentValues {
 /// Top-level layout of the 「航线」 redesign: four places in a floating bar,
 /// settings in a panel. Step 2 mounts the existing pages in their new places;
 /// steps 3–7 replace them one by one. Nothing is removed. Step 3: 此刻 is
-/// the new BXNowView.
+/// the new BXNowView; step 4: 出口 is the new BXExitsView.
 struct BXRootView: View {
     @ObservedObject var vm: AetherViewModel
     @AppStorage(InterfaceMode.key, store: InterfaceMode.store) private var isBeginnerMode: Bool = true
@@ -56,9 +56,7 @@ struct BXRootView: View {
         #if os(iOS)
         TabView(selection: $tab) {
             page(BXNowView(vm: vm)).tag(BXTab.now)
-            // Until the new exits page (step 4), 出口 shows the full exit
-            // list, quick dock and links that used to sit on the home page.
-            page(HomeDashboardView(vm: vm, title: "出口", autoOnboarding: false)).tag(BXTab.exits)
+            page(BXExitsView(vm: vm)).tag(BXTab.exits)
             if !isBeginnerMode {
                 page(DataTabView(vm: vm)).tag(BXTab.flow)
                 page(ConfigTabView(vm: vm)).tag(BXTab.playbook)

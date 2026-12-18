@@ -1,0 +1,817 @@
+import SwiftUI
+import AetherKit
+
+/// 出口 (redesign step 4): which lines use which exit, every exit as a card
+/// grouped by region, sources as a filter, and one button that tests them
+/// all. Presentation only: every action calls an existing view-model method.
+struct BXExitsView: View {
+    @ObservedObject var vm: AetherViewModel
+
+    enum Arrangement: String, CaseIterable {
+        case recommended, region, source, latency
+
+        var title: String {
+            switch self {
+            case .recommended: return "推荐"
+            case .region: return "地区"
+            case .source: return "来源"
+            case .latency: return "延迟"
+            }
+        }
+
+        var note: String {
+            switch self {
+            case .recommended: return "推荐的排在前面"
+            case .region: return "按地区排列"
+            case .source: return "按来源查看"
+            case .latency: return "最快的排在前面"
+            }
+        }
+    }
+
+    @AppStorage("bx_exits_arrangement") private var arrangementRaw: String = Arrangement.recommended.rawValue
+    @State private var showAddNode = false
+    @State private var showQRScanner = false
+    @State private var probedThisSession = false
+    @State private var renameTargetId: String?
+    @State private var renameDraft = ""
+    @State private var deleteTarget: SubscriptionView?
+    @State private var showReport = false
+    @State private var reportTargetName = ""
+
+    private var arrangement: Arrangement {
+        Arrangement(rawValue: arrangementRaw) ?? .recommended
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: BX.Metric.gap) {
+                    header
+                    if !vm.groups.isEmpty {
+                        linesCard
+                    }
+                    arrangementChips
+                    if arrangement == .source {
+                        sourcesList
+                    }
+                    if vm.nodes.isEmpty {
+                        emptyCard
+                    } else {
+                        exitSections
+                    }
+                }
+                .padding(.horizontal, BX.Metric.pagePadding)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+            }
+            .background(BX.Palette.ink.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !vm.nodes.isEmpty {
+                    testBar
+                }
+            }
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
+            .navigationTitle("出口")
+            .navigationDestination(isPresented: $showAddNode) { AddNodeView(vm: vm) }
+            .sheet(isPresented: $showQRScanner) {
+                QRCodeScannerView { payload in
+                    vm.handleScannedPayload(payload)
+                }
+            }
+            .sheet(isPresented: $showReport) {
+                SubscriptionReportView(report: vm.subscriptionReport, fallbackName: reportTargetName)
+            }
+            .alert(
+                "重命名来源",
+                isPresented: Binding(
+                    get: { renameTargetId != nil },
+                    set: { if !$0 { renameTargetId = nil } }
+                )
+            ) {
+                TextField("名称", text: $renameDraft)
+                Button("取消", role: .cancel) { renameTargetId = nil }
+                Button("保存") {
+                    if let id = renameTargetId {
+                        vm.renameSubscription(profileId: id, name: renameDraft)
+                    }
+                    renameTargetId = nil
+                }
+            } message: {
+                Text("以后更新也会保留这个名字。")
+            }
+            .confirmationDialog(
+                "删除来源「\(deleteTarget?.name ?? "")」？",
+                isPresented: Binding(
+                    get: { deleteTarget != nil },
+                    set: { if !$0 { deleteTarget = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    if let target = deleteTarget {
+                        vm.deleteSubscription(profileId: target.profileId)
+                    }
+                    deleteTarget = nil
+                }
+                Button("取消", role: .cancel) { deleteTarget = nil }
+            } message: {
+                Text("这个来源里的出口会一起删除。")
+            }
+            .onChange(of: vm.isProbing) { probing in
+                if !probing { probedThisSession = true }
+            }
+        }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("出口")
+                    .font(BX.Typo.pageTitle)
+                    .foregroundStyle(BX.Palette.text)
+                    .accessibilityAddTraits(.isHeader)
+                Text(headerNote)
+                    .font(BX.Typo.note)
+                    .foregroundStyle(BX.Palette.text2)
+            }
+            Spacer(minLength: 8)
+            addMenu
+        }
+        .padding(.top, 4)
+    }
+
+    private var headerNote: String {
+        var parts = ["\(vm.nodes.count) 个出口"]
+        if !vm.subscriptions.isEmpty {
+            parts.append("\(vm.subscriptions.count) 个来源")
+        }
+        parts.append(arrangement.note)
+        return parts.joined(separator: " · ")
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button {
+                showAddNode = true
+            } label: {
+                Label("添加订阅或出口", systemImage: "plus")
+            }
+            #if os(iOS)
+            Button {
+                showQRScanner = true
+            } label: {
+                Label("扫码导入", systemImage: "qrcode.viewfinder")
+            }
+            #endif
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(BX.Palette.soft)
+                .frame(width: BX.Metric.minTap, height: BX.Metric.minTap)
+                .background(Circle().fill(BX.Palette.surface))
+                .overlay(Circle().strokeBorder(BX.Palette.stroke, lineWidth: 1))
+        }
+        .accessibilityLabel("添加出口")
+    }
+
+    // MARK: - Lines
+
+    private var linesCard: some View {
+        BXCard(padding: 6) {
+            Text("线路 · 谁走哪个出口")
+                .font(BX.Typo.section)
+                .foregroundStyle(BX.Palette.text)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(vm.groups, id: \.id) { group in
+                    NavigationLink {
+                        BXLineDetailView(vm: vm, groupId: group.id)
+                    } label: {
+                        lineRow(group)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Divider().overlay(BX.Palette.divider).padding(.horizontal, 12)
+                linkRow(
+                    title: "智能选路",
+                    note: vm.smartUpgradeCandidates.isEmpty ? nil : "\(vm.smartUpgradeCandidates.count) 个组可升级"
+                ) { SmartGroupsView(vm: vm) }
+                linkRow(title: "线路设置", note: nil) { GroupsSettingsView(vm: vm) }
+            }
+        }
+    }
+
+    private func lineRow(_ group: GroupView) -> some View {
+        let active = group.activeNodeId.flatMap { id in vm.nodes.first(where: { $0.id == id }) }
+        let activeName = active?.name ?? group.activeNodeId ?? "未选"
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(group.name)
+                    .font(BX.Typo.rowTitle)
+                    .foregroundStyle(BX.Palette.text)
+                    .lineLimit(1)
+                Text(BXExitsView.strategyNote(group.strategy))
+                    .font(BX.Typo.note)
+                    .foregroundStyle(BX.Palette.text2)
+            }
+            Spacer(minLength: 8)
+            Text(activeName)
+                .font(BX.Typo.body)
+                .foregroundStyle(BX.Palette.text)
+                .lineLimit(1)
+            if let ms = active?.rttMs {
+                Text("\(ms)")
+                    .font(BX.Typo.figureNote)
+                    .foregroundStyle(BX.Palette.text2)
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(BX.Palette.text3)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func linkRow<Destination: View>(
+        title: String,
+        note: String?,
+        @ViewBuilder destination: @escaping () -> Destination
+    ) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(BX.Typo.rowTitle)
+                    .foregroundStyle(BX.Palette.text)
+                Spacer(minLength: 8)
+                if let note {
+                    Text(note)
+                        .font(BX.Typo.note)
+                        .foregroundStyle(BX.Palette.amber)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(BX.Palette.text3)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Arrangement
+
+    private var arrangementChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Arrangement.allCases, id: \.self) { option in
+                    BXChip(title: option.title, isSelected: option == arrangement) {
+                        withAnimation(.easeInOut(duration: 0.2)) { arrangementRaw = option.rawValue }
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("排列方式")
+    }
+
+    // MARK: - Exit cards
+
+    private struct ExitSection: Identifiable {
+        let id: String
+        let title: String
+        let note: String
+        let nodes: [NodeView]
+    }
+
+    private var sections: [ExitSection] {
+        let activeId = vm.activeNodeId
+        let byLatency: (NodeView, NodeView) -> Bool = { a, b in
+            let ra = a.rttMs ?? UInt32.max
+            let rb = b.rttMs ?? UInt32.max
+            if ra != rb { return ra < rb }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        switch arrangement {
+        case .latency:
+            let sorted = vm.nodes.sorted(by: byLatency)
+            return [ExitSection(id: "latency", title: "按延迟", note: fastestNote(sorted), nodes: sorted)]
+        case .source:
+            let sorted = vm.nodes.sorted(by: byLatency)
+            let name = vm.subscriptions.first(where: { $0.profileId == vm.activeProfileId })?.name
+                ?? (vm.subscriptions.isEmpty ? "本地出口" : "当前来源")
+            return [ExitSection(id: "source", title: name, note: fastestNote(sorted), nodes: sorted)]
+        case .recommended, .region:
+            var buckets: [String: [NodeView]] = [:]
+            for node in vm.nodes {
+                buckets[NodeDisplayHelper.regionCode(for: node) ?? "", default: []].append(node)
+            }
+            var result: [ExitSection] = buckets.map { code, nodes in
+                let ordered: [NodeView]
+                if arrangement == .recommended {
+                    ordered = nodes.sorted { a, b in
+                        if a.id == activeId { return true }
+                        if b.id == activeId { return false }
+                        return byLatency(a, b)
+                    }
+                } else {
+                    ordered = nodes.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                }
+                return ExitSection(
+                    id: code.isEmpty ? "other" : code,
+                    title: "\(BXExitsView.regionName(code)) \(nodes.count)",
+                    note: fastestNote(nodes),
+                    nodes: ordered
+                )
+            }
+            if arrangement == .recommended {
+                result.sort { a, b in
+                    let aActive = a.nodes.contains { $0.id == activeId }
+                    let bActive = b.nodes.contains { $0.id == activeId }
+                    if aActive != bActive { return aActive }
+                    let fa = a.nodes.compactMap(\.rttMs).min() ?? UInt32.max
+                    let fb = b.nodes.compactMap(\.rttMs).min() ?? UInt32.max
+                    if fa != fb { return fa < fb }
+                    return a.nodes.count > b.nodes.count
+                }
+            } else {
+                result.sort { a, b in
+                    if a.id == "other" { return false }
+                    if b.id == "other" { return true }
+                    return a.title.localizedStandardCompare(b.title) == .orderedAscending
+                }
+            }
+            return result
+        }
+    }
+
+    private func fastestNote(_ nodes: [NodeView]) -> String {
+        if let ms = nodes.compactMap(\.rttMs).min() { return "最快 \(ms) ms" }
+        return probedThisSession ? "都没测通" : "还没测速"
+    }
+
+    private var exitSections: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(sections) { section in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(section.title)
+                            .font(BX.Typo.section)
+                            .foregroundStyle(BX.Palette.text)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 8)
+                        Text(section.note)
+                            .font(BX.Typo.figureNote)
+                            .foregroundStyle(BX.Palette.text2)
+                    }
+                    .padding(.horizontal, 4)
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                        spacing: 10
+                    ) {
+                        ForEach(section.nodes, id: \.id) { node in
+                            exitCard(node)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func exitCard(_ node: NodeView) -> some View {
+        let isCurrent = vm.activeNodeId == node.id
+        let timedOut = node.rttMs == nil && probedThisSession
+        let latencyText: String = {
+            if let ms = node.rttMs { return "\(ms)" }
+            return timedOut ? "超时" : "—"
+        }()
+        let detail = isCurrent ? "正在使用" : NodeDisplayHelper.protocolSubtitle(for: node)
+        return Button {
+            BXHaptics.tap()
+            vm.selectNode(groupId: vm.defaultGroupId, nodeId: node.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    BXRegionBadge(code: NodeDisplayHelper.regionCode(for: node), isCurrent: isCurrent, size: 30)
+                    Text(node.name)
+                        .font(BX.Typo.rowTitle)
+                        .foregroundStyle(BX.Palette.text)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    BXLatencyBar(rttMs: node.rttMs, isCurrent: isCurrent)
+                    Text(latencyText)
+                        .font(BX.Typo.figureNote.weight(.semibold))
+                        .foregroundStyle(timedOut ? BX.Palette.amber : BX.Palette.text)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                Text(detail)
+                    .font(BX.Typo.note)
+                    .foregroundStyle(isCurrent ? BX.Palette.ember : BX.Palette.text2)
+                    .lineLimit(1)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
+                    .fill(BX.Palette.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: BX.Metric.tileRadius, style: .continuous)
+                    .strokeBorder(isCurrent ? BX.Palette.ember : BX.Palette.stroke, lineWidth: isCurrent ? 1.5 : 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(exitSpokenLabel(node, isCurrent: isCurrent, timedOut: timedOut))
+        .accessibilityHint(isCurrent ? "" : "设为当前出口")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    private func exitSpokenLabel(_ node: NodeView, isCurrent: Bool, timedOut: Bool) -> String {
+        var parts = [node.name]
+        if let ms = node.rttMs {
+            parts.append("延迟 \(ms) 毫秒")
+        } else {
+            parts.append(timedOut ? "超时" : "还没测速")
+        }
+        if isCurrent { parts.append("正在使用") }
+        return parts.joined(separator: "，")
+    }
+
+    // MARK: - Sources
+
+    private var sourcesList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if vm.subscriptions.isEmpty {
+                Text("还没有订阅来源，现在的出口都是手动添加的。")
+                    .font(BX.Typo.body)
+                    .foregroundStyle(BX.Palette.text2)
+                    .padding(.horizontal, 4)
+            }
+            ForEach(vm.subscriptions, id: \.profileId) { sub in
+                sourceCard(sub)
+            }
+        }
+    }
+
+    private func sourceCard(_ sub: SubscriptionView) -> some View {
+        let isActive = vm.activeProfileId == sub.profileId
+        let hasPending = vm.pendingUpdates.contains {
+            $0.sourceKind == "subscription" && $0.sourceName == sub.name
+        }
+        return BXCard(padding: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(sub.name)
+                        .font(BX.Typo.rowTitle)
+                        .foregroundStyle(BX.Palette.text)
+                        .lineLimit(1)
+                    Text(sourceNote(sub, isActive: isActive))
+                        .font(BX.Typo.note)
+                        .foregroundStyle(BX.Palette.text2)
+                    if hasPending {
+                        HStack(spacing: 6) {
+                            BXRouteGlyph(destination: .attention, size: 9)
+                            Text("更新待确认")
+                                .font(BX.Typo.note)
+                                .foregroundStyle(BX.Palette.amber)
+                        }
+                    }
+                }
+                Spacer(minLength: 8)
+                sourceMenu(sub)
+            }
+            if let total = sub.totalBytes, total > 0 {
+                usageBar(sub, total: total)
+            }
+            if !isActive {
+                Button("改用这个来源") {
+                    BXHaptics.tap()
+                    vm.activateConfigFile(profileId: sub.profileId)
+                }
+                .buttonStyle(BXCapsuleButtonStyle(tone: .quiet))
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: BX.Metric.cardRadius, style: .continuous)
+                .strokeBorder(isActive ? BX.Palette.ember : Color.clear, lineWidth: 1.5)
+        )
+    }
+
+    private func sourceNote(_ sub: SubscriptionView, isActive: Bool) -> String {
+        var parts: [String] = []
+        if isActive { parts.append("正在使用") }
+        parts.append("\(sub.nodeCount) 个出口")
+        let ts = NodeDisplayHelper.formatTimestampMs(sub.updatedAtMs)
+        if !ts.isEmpty { parts.append("更新于 \(ts)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func sourceMenu(_ sub: SubscriptionView) -> some View {
+        Menu {
+            if sub.sourceUrl != nil {
+                Button {
+                    vm.refreshSubscription(profileId: sub.profileId)
+                } label: {
+                    Label("立即更新", systemImage: "arrow.clockwise")
+                }
+            }
+            Button {
+                vm.loadSubscriptionReport(profileId: sub.profileId)
+                reportTargetName = sub.name
+                showReport = true
+            } label: {
+                Label("更新报告", systemImage: "doc.text.magnifyingglass")
+            }
+            Button {
+                renameDraft = sub.name
+                renameTargetId = sub.profileId
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                deleteTarget = sub
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(BX.Palette.soft)
+                .frame(width: BX.Metric.minTap, height: BX.Metric.minTap)
+                .contentShape(Rectangle())
+        }
+        .disabled(vm.isBusy)
+        .accessibilityLabel("\(sub.name) 的操作")
+    }
+
+    private func usageBar(_ sub: SubscriptionView, total: UInt64) -> some View {
+        let used = (sub.uploadBytes ?? 0) + (sub.downloadBytes ?? 0)
+        let fraction = min(Double(used) / Double(total), 1.0)
+        return VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(BX.Palette.raised)
+                    Capsule()
+                        .fill(fraction > 0.9 ? BX.Palette.amber : BX.Palette.tide)
+                        .frame(width: max(4, geo.size.width * fraction))
+                }
+            }
+            .frame(height: 5)
+            HStack {
+                Text("已用 \(BXExitsView.bytesText(used)) / \(BXExitsView.bytesText(total))")
+                Spacer(minLength: 8)
+                if let exp = sub.expireUnix, exp > 0 {
+                    Text("到期 \(Date(timeIntervalSince1970: TimeInterval(exp)), style: .date)")
+                }
+            }
+            .font(BX.Typo.figureNote)
+            .foregroundStyle(BX.Palette.text2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Empty state and test bar
+
+    private var emptyCard: some View {
+        BXCard {
+            Text(vm.subscriptions.isEmpty ? "还没有出口" : "当前来源里没有出口")
+                .font(BX.Typo.headline)
+                .foregroundStyle(BX.Palette.text)
+            Text("添加订阅链接或节点，也可以扫二维码导入。支持 URI 列表、Clash、sing-box、SIP008 和 .conf 配置。")
+                .font(BX.Typo.body)
+                .foregroundStyle(BX.Palette.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("添加出口") {
+                    BXHaptics.tap()
+                    showAddNode = true
+                }
+                .buttonStyle(BXCapsuleButtonStyle(tone: .primary))
+                #if os(iOS)
+                Button("扫码导入") {
+                    BXHaptics.tap()
+                    showQRScanner = true
+                }
+                .buttonStyle(BXCapsuleButtonStyle(tone: .quiet))
+                #endif
+            }
+        }
+    }
+
+    private var testBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                BXHaptics.tap()
+                vm.smartSelectFastestNode()
+            } label: {
+                Text("换到最快")
+            }
+            .buttonStyle(BXCapsuleButtonStyle(tone: .quiet))
+            .accessibilityHint("测一遍，然后换到最快的出口")
+
+            Button {
+                BXHaptics.tap()
+                vm.probeAllNodes()
+            } label: {
+                HStack(spacing: 8) {
+                    if vm.isProbing {
+                        ProgressView().tint(BX.Palette.onEmber)
+                    }
+                    Text(vm.isProbing ? "正在测…" : "全部测一遍")
+                }
+            }
+            .buttonStyle(BXCapsuleButtonStyle(tone: .primary))
+            .accessibilityHint("测每个出口的延迟")
+        }
+        .disabled(vm.isProbing)
+        .padding(.horizontal, BX.Metric.pagePadding)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(
+            LinearGradient(
+                colors: [BX.Palette.ink.opacity(0), BX.Palette.ink],
+                startPoint: .top,
+                endPoint: .center
+            )
+        )
+    }
+
+    // MARK: - Presentation helpers
+
+    static func strategyNote(_ strategy: GroupStrategy) -> String {
+        switch strategy {
+        case .manual: return "手动选"
+        case .smartAuto: return "自动选最快"
+        case .fallback: return "按顺序回退"
+        case .loadBalance: return "分摊到多个出口"
+        case .smart: return "智能选路"
+        }
+    }
+
+    /// Short Chinese region names for the region letters; falls back to the
+    /// system name, then to the letters themselves.
+    static func regionName(_ code: String) -> String {
+        guard !code.isEmpty else { return "其他" }
+        let short: [String: String] = [
+            "HK": "香港", "TW": "台湾", "MO": "澳门", "CN": "中国大陆", "JP": "日本",
+            "KR": "韩国", "SG": "新加坡", "US": "美国", "GB": "英国", "DE": "德国",
+            "FR": "法国", "NL": "荷兰", "CA": "加拿大", "AU": "澳大利亚", "IN": "印度",
+            "RU": "俄罗斯", "TR": "土耳其", "MY": "马来西亚", "TH": "泰国", "VN": "越南",
+            "PH": "菲律宾", "ID": "印度尼西亚", "AR": "阿根廷", "BR": "巴西",
+        ]
+        if let name = short[code] { return name }
+        return Locale(identifier: "zh_Hans").localizedString(forRegionCode: code) ?? code
+    }
+
+    static func bytesText(_ bytes: UInt64) -> String {
+        let gb = Double(bytes) / 1_073_741_824.0
+        if gb >= 1 { return String(format: "%.2f GB", gb) }
+        return String(format: "%.1f MB", Double(bytes) / 1_048_576.0)
+    }
+}
+
+/// Faster exits get a longer bar; no bar when untested or timed out.
+struct BXLatencyBar: View {
+    let rttMs: UInt32?
+    var isCurrent: Bool = false
+
+    private var fraction: CGFloat {
+        guard let ms = rttMs else { return 0 }
+        return max(0.08, 1 - CGFloat(min(ms, 800)) / 800)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(BX.Palette.raised)
+                if fraction > 0 {
+                    Capsule()
+                        .fill(isCurrent ? BX.Palette.ember : BX.Palette.soft.opacity(0.7))
+                        .frame(width: geo.size.width * fraction)
+                }
+            }
+        }
+        .frame(height: 4)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One line (policy group): pick which exit it uses. Members can be exits or
+/// other lines, so each is shown by name when it is a known exit.
+struct BXLineDetailView: View {
+    @ObservedObject var vm: AetherViewModel
+    let groupId: String
+
+    private var group: GroupView? {
+        vm.groups.first(where: { $0.id == groupId })
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: BX.Metric.gap) {
+                if let group {
+                    Text(BXExitsView.strategyNote(group.strategy))
+                        .font(BX.Typo.note)
+                        .foregroundStyle(BX.Palette.text2)
+                    if group.strategy == .smart {
+                        Text(smartSummary(group))
+                            .font(BX.Typo.body)
+                            .foregroundStyle(BX.Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    BXCard(padding: 6) {
+                        VStack(spacing: 0) {
+                            ForEach(group.memberIds, id: \.self) { member in
+                                memberRow(member, in: group)
+                            }
+                        }
+                    }
+                } else {
+                    Text("这条线路已经不在了。")
+                        .font(BX.Typo.body)
+                        .foregroundStyle(BX.Palette.text2)
+                }
+            }
+            .padding(.horizontal, BX.Metric.pagePadding)
+            .padding(.vertical, 12)
+        }
+        .background(BX.Palette.ink.ignoresSafeArea())
+        .navigationTitle(group?.name ?? "线路")
+        .onAppear {
+            if vm.isConnected, group?.strategy == .smart {
+                vm.refreshSmartRouting()
+            }
+        }
+    }
+
+    private func memberRow(_ member: String, in group: GroupView) -> some View {
+        let node = vm.nodes.first(where: { $0.id == member })
+        let selected = group.activeNodeId == member
+        return Button {
+            BXHaptics.tap()
+            vm.selectNode(groupId: group.id, nodeId: member)
+        } label: {
+            HStack(spacing: 10) {
+                BXRegionBadge(code: node.flatMap { NodeDisplayHelper.regionCode(for: $0) }, isCurrent: selected, size: 30)
+                Text(node?.name ?? member)
+                    .font(BX.Typo.rowTitle)
+                    .foregroundStyle(BX.Palette.text)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let ms = node?.rttMs {
+                    Text("\(ms) ms")
+                        .font(BX.Typo.figureNote)
+                        .foregroundStyle(BX.Palette.text2)
+                }
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(BX.Palette.ember)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func smartSummary(_ group: GroupView) -> String {
+        guard vm.isConnected else { return "连接后，会按真实连接为每个网站选出口。" }
+        guard let st = vm.smartGroups.first(where: { $0.groupId == group.id || $0.groupName == group.name }) else {
+            return "正在读取智能选路的状态…"
+        }
+        let sites = st.choices.filter { $0.site != "*" }
+        let healthy = st.nodes.filter { $0.health == "healthy" }.count
+        guard !sites.isEmpty else {
+            return "还没有记住任何网站，\(healthy)/\(st.nodes.count) 个出口状态良好。"
+        }
+        var counts: [String: Int] = [:]
+        for c in sites { counts[c.nodeName, default: 0] += 1 }
+        var text = "已为 \(sites.count) 个网站记住出口"
+        if let top = counts.max(by: { $0.value < $1.value }) {
+            text += "，最常用 \(top.key)（\(top.value) 个网站）"
+        }
+        text += "；\(healthy)/\(st.nodes.count) 个出口状态良好。"
+        return text
+    }
+}

@@ -11,9 +11,10 @@ import UIKit
 /// - Collapsible Subscription & Local Node cards with country flags, signal bars & RTT pills
 struct HomeDashboardView: View {
     @ObservedObject var vm: AetherViewModel
-    /// 出口 in the new iOS layout (redesign step 3), 首页 on macOS.
+    /// macOS still uses this page as 首页; the iOS layout replaced it with
+    /// 此刻 and 出口 (redesign steps 3 and 4).
     var title: String = "首页"
-    /// The new layout opens onboarding from 此刻, so 出口 does not open it again.
+    /// Off where another page already opens onboarding.
     var autoOnboarding: Bool = true
 
     @AppStorage("routing_scene_mode_active", store: UserDefaults(suiteName: AetherSharedConstants.appGroupIdentifier))
