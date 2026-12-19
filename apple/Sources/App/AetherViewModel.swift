@@ -2181,6 +2181,14 @@ final class AetherViewModel: ObservableObject {
         }
     }
 
+    private static func fuseRecordHasWanEndpoints(_ record: String) -> Bool {
+        guard let data = record.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let wan = object["wan_endpoints"] as? [Any]
+        else { return false }
+        return !wan.isEmpty
+    }
+
     private func fuseCloudRound() async {
         guard let facade, fuseSettings?.enabled == true, !isSyncingFuse else { return }
         let deviceId = fuseSettings?.deviceId ?? ""
@@ -2194,7 +2202,10 @@ final class AetherViewModel: ObservableObject {
                case .success = await FuseCloudSync.publishRecord(deviceId: deviceId, payloadJson: record)
             {
                 fuseLastPublishAt = Date()
-                fusePublishPending = false
+                // No public address yet (tunnel just started, STUN still
+                // running): publish again on the next poll instead of
+                // waiting for the 10-minute republish.
+                fusePublishPending = !Self.fuseRecordHasWanEndpoints(record)
             }
         }
         if case .success(let records) = await FuseCloudSync.fetchAllRecords(),
