@@ -55,7 +55,7 @@ targets:
             CFBundleURLSchemes:
               - bombx
               - bombx-fuse
-        BombXCloudKitEnabled: false
+        BombXCloudKitEnabled: true
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: "Scan QR codes to import network configurations."
         NSLocalNetworkUsageDescription: "Fetch subscriptions and connect to proxy servers, routers and the Wi-Fi dashboard on your local network."
@@ -167,7 +167,7 @@ targets:
             CFBundleURLSchemes:
               - bombx
               - bombx-fuse
-        BombXCloudKitEnabled: false
+        BombXCloudKitEnabled: true
         NSLocalNetworkUsageDescription: "Fetch subscriptions and connect to proxy servers, routers and the Wi-Fi dashboard on your local network."
     dependencies:
       - target: AetherKit_macOS

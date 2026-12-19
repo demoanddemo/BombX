@@ -12,6 +12,14 @@
 	<array>
 		<string>group.com.X7C6U5RBVY.bombx.shared</string>
 	</array>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>iCloud.com.X7C6U5RBVY.bombx</string>
+	</array>
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.X7C6U5RBVY.bombx.shared</string>
