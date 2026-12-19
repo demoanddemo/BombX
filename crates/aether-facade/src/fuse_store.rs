@@ -38,7 +38,7 @@ pub const FUSE_QR_PREFIX: &str = "bombx-fuse://pair?";
 pub const FUSE_QR_VERSION: u8 = 1;
 
 const MAX_DISPLAY_NAME_LEN: usize = 64;
-const MAX_ENDPOINTS_PER_PEER: usize = 16;
+pub(crate) const MAX_ENDPOINTS_PER_PEER: usize = 16;
 const MAX_LAN_CIDRS_PER_PEER: usize = 16;
 const QR_SIG_DOMAIN: &[u8] = b"bombx-fuse-qr-v1\0";
 const SIGNALING_SIG_DOMAIN: &[u8] = b"bombx-fuse-sig-v1\0";

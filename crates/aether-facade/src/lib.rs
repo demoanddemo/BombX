@@ -9361,6 +9361,31 @@ impl ControlPlaneFacade {
         Ok(peers)
     }
 
+    /// This device's own public Fuse endpoints from the data plane, minus any
+    /// already listed as LAN endpoints, at most what a signaling record holds.
+    fn fuse_self_wan_endpoints(&self, lan_endpoints: &[String]) -> Vec<String> {
+        let endpoints = match control_plane_impl::send_ipc_oneshot(
+            &self.ipc_endpoint,
+            aether_ipc::IpcRequest::GetFuseSelfEndpoints,
+        ) {
+            Ok(aether_ipc::IpcResponse::FuseSelfEndpoints { endpoints }) => endpoints,
+            _ => return Vec::new(),
+        };
+        let mut out: Vec<String> = Vec::new();
+        for ep in endpoints {
+            let Ok(addr) = ep.parse::<std::net::SocketAddr>() else {
+                continue;
+            };
+            let s = addr.to_string();
+            if lan_endpoints.iter().any(|l| l == &s) || out.contains(&s) {
+                continue;
+            }
+            out.push(s);
+        }
+        out.truncate(crate::fuse_store::MAX_ENDPOINTS_PER_PEER);
+        out
+    }
+
     /// Sends an on-demand IPC v1.6 `FusePing` to measure a peer's active path and RTT.
     pub fn ping_fuse_peer(&self, device_id: String) -> Result<FusePingResult, AetherError> {
         let norm = crate::fuse_store::validate_device_id(&device_id)?;
@@ -9519,11 +9544,21 @@ impl ControlPlaneFacade {
 
     /// Serializes and signs the local device's CloudKit signaling record JSON
     /// for the thin Apple shell to save in `CKDatabase.privateCloudDatabase`.
+    ///
+    /// When `wan_endpoints` is empty, the data plane is asked over IPC v1.7
+    /// `GetFuseSelfEndpoints` for this device's own public (STUN) endpoints, so
+    /// the record works as a CallMeMaybe for hole punching (ADR-0027 amendment,
+    /// Q55). A stopped tunnel simply yields no public endpoints.
     pub fn export_fuse_signaling_record(
         &self,
         lan_endpoints: Vec<String>,
         wan_endpoints: Vec<String>,
     ) -> Result<String, AetherError> {
+        let wan_endpoints = if wan_endpoints.is_empty() {
+            self.fuse_self_wan_endpoints(&lan_endpoints)
+        } else {
+            wan_endpoints
+        };
         let guard = self.state.lock().map_err(|_| {
             AetherError::new(
                 ErrorCode::InternalError,

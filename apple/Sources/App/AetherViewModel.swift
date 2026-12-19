@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 import SwiftUI
 import AetherKit
@@ -148,6 +149,11 @@ final class AetherViewModel: ObservableObject {
     private var sceneIsActive = true
     private var tunnelManager: NETunnelProviderManager?
     private var vpnStatusObserver: NSObjectProtocol?
+    /// M4.16 T14: background CloudKit signaling (publish our record, read peers').
+    private var fuseAutoSyncTask: Task<Void, Never>?
+    private var fusePathMonitor: NWPathMonitor?
+    private var fuseLastPublishAt: Date?
+    private var fusePublishPending = true
 
     init() {
         initializeFacade()
@@ -160,6 +166,9 @@ final class AetherViewModel: ObservableObject {
                 self?.syncTunnelStatus()
                 if self?.tunnelManager?.connection.status == .connected {
                     self?.subscribeTelemetryIfNeeded()
+                    // The tunnel learns its public endpoints by STUN right after
+                    // start; republish so the Mac can punch towards them.
+                    self?.kickFuseAutoSync(publish: true, after: 3)
                 }
             }
         }
@@ -214,6 +223,7 @@ final class AetherViewModel: ObservableObject {
             self.networkPolicies = (try? facade.listNetworkPolicies()) ?? self.networkPolicies
             self.fuseSettings = (try? facade.getFuseSettings()) ?? self.fuseSettings
             self.fusePeers = (try? facade.listFusePeers()) ?? self.fusePeers
+            updateFuseAutoSync()
             self.groups = try facade.listGroups()
             self.smartUpgradeCandidates = (try? facade.smartUpgradeCandidates()) ?? []
             self.nodes = try facade.listNodes(groupId: nil)
@@ -2106,6 +2116,95 @@ final class AetherViewModel: ObservableObject {
             self.fusePeers = live
         } else if let stored = try? facade.listFusePeers() {
             self.fusePeers = stored
+        }
+        updateFuseAutoSync()
+    }
+
+    // MARK: Fuse CloudKit auto signaling (M4.16 T14, Q54)
+    //
+    // Shell glue only: the record (incl. this device's public endpoints from the
+    // data plane) is built and verified in Rust. Here we decide when to move it.
+    // Host (Mac): read peers every 15 s so a phone that switched to 5G is seen
+    // quickly; Client (iPhone): every 60 s while the app is open. Both publish on
+    // tunnel start, network change and at least every 10 minutes.
+
+    private static let fuseHostPollSeconds: UInt64 = 15
+    private static let fuseClientPollSeconds: UInt64 = 60
+    private static let fuseRepublishSeconds: TimeInterval = 600
+
+    private func updateFuseAutoSync() {
+        let shouldRun = FuseCloudSync.isCloudKitEnabled && fuseSettings?.enabled == true
+        if shouldRun {
+            startFusePathMonitorIfNeeded()
+            if fuseAutoSyncTask == nil {
+                fuseAutoSyncTask = Task { @MainActor [weak self] in
+                    while !Task.isCancelled {
+                        guard let self else { return }
+                        await self.fuseCloudRound()
+                        let wait = self.fuseSettings?.role == .host
+                            ? Self.fuseHostPollSeconds
+                            : Self.fuseClientPollSeconds
+                        try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+                    }
+                }
+            }
+        } else {
+            fuseAutoSyncTask?.cancel()
+            fuseAutoSyncTask = nil
+            fusePathMonitor?.cancel()
+            fusePathMonitor = nil
+        }
+    }
+
+    private func startFusePathMonitorIfNeeded() {
+        guard fusePathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        var first = true
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                // The first callback reports the current path, not a change.
+                if first { first = false; return }
+                self?.kickFuseAutoSync(publish: true, after: 3)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.X7C6U5RBVY.bombx.fuse-path"))
+        fusePathMonitor = monitor
+    }
+
+    /// Runs one signaling round soon, outside the regular poll cadence.
+    private func kickFuseAutoSync(publish: Bool, after seconds: UInt64) {
+        guard FuseCloudSync.isCloudKitEnabled, fuseSettings?.enabled == true else { return }
+        if publish { fusePublishPending = true }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            await self?.fuseCloudRound()
+        }
+    }
+
+    private func fuseCloudRound() async {
+        guard let facade, fuseSettings?.enabled == true, !isSyncingFuse else { return }
+        let deviceId = fuseSettings?.deviceId ?? ""
+        let due = fusePublishPending
+            || fuseLastPublishAt.map { Date().timeIntervalSince($0) >= Self.fuseRepublishSeconds } ?? true
+        if due, !deviceId.isEmpty {
+            let port = fuseSettings?.listenPort ?? 51821
+            let lan = FuseCloudSync.discoverLocalLanEndpoints(port: port == 0 ? 51821 : port)
+            // Empty WAN list: Rust fills it from the tunnel's STUN endpoints.
+            if let record = try? facade.exportFuseSignalingRecord(lanEndpoints: lan, wanEndpoints: []),
+               case .success = await FuseCloudSync.publishRecord(deviceId: deviceId, payloadJson: record)
+            {
+                fuseLastPublishAt = Date()
+                fusePublishPending = false
+            }
+        }
+        if case .success(let records) = await FuseCloudSync.fetchAllRecords(),
+           let merged = try? facade.importFuseSignalingRecords(recordsJson: records)
+        {
+            if let live = try? facade.getFuseStatus() {
+                self.fusePeers = live
+            } else {
+                self.fusePeers = merged
+            }
         }
     }
 
