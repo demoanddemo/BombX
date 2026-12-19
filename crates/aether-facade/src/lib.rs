@@ -767,6 +767,9 @@ pub struct FusePeerInfo {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub last_handshake_ms: u64,
+    /// Why there is no direct path, in plain Chinese, with what to do next
+    /// (M4.16 T15, Q55). `None` on a direct path or while the tunnel is off.
+    pub direct_hint: Option<String>,
 }
 
 /// Result of an on-demand Disco ping to a Fuse peer.
@@ -8715,6 +8718,7 @@ fn stored_peer_to_info(p: aether_storage::StoredFusePeer) -> FusePeerInfo {
         rx_bytes: 0,
         tx_bytes: 0,
         last_handshake_ms: 0,
+        direct_hint: None,
     }
 }
 
@@ -9344,6 +9348,7 @@ impl ControlPlaneFacade {
             aether_ipc::IpcRequest::GetFuseStatus,
         );
         if let Ok(aether_ipc::IpcResponse::FuseStatus { peers: live_peers }) = live {
+            let self_wan = self.fuse_self_wan_endpoints(&[]);
             for lp in live_peers {
                 if let Some(p) = peers
                     .iter_mut()
@@ -9355,6 +9360,16 @@ impl ControlPlaneFacade {
                     p.rx_bytes = lp.rx_bytes;
                     p.tx_bytes = lp.tx_bytes;
                     p.last_handshake_ms = lp.last_handshake_ms;
+                    p.direct_hint = crate::fuse_store::direct_failure_hint(
+                        &crate::fuse_store::DirectHintInput {
+                            path_kind: &p.path_kind,
+                            self_wan: &self_wan,
+                            peer_lan: &p.lan_endpoints,
+                            peer_wan: &p.wan_endpoints,
+                            peer_static: &p.static_endpoints,
+                            relay_group: p.relay_group.as_deref(),
+                        },
+                    );
                 }
             }
         }

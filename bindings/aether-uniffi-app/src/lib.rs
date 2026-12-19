@@ -158,6 +158,7 @@ pub struct FusePeerInfo {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub last_handshake_ms: u64,
+    pub direct_hint: Option<String>,
 }
 
 impl From<aether_facade::FusePeerInfo> for FusePeerInfo {
@@ -184,6 +185,7 @@ impl From<aether_facade::FusePeerInfo> for FusePeerInfo {
             rx_bytes: v.rx_bytes,
             tx_bytes: v.tx_bytes,
             last_handshake_ms: v.last_handshake_ms,
+            direct_hint: v.direct_hint,
         }
     }
 }

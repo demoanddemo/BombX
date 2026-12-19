@@ -617,6 +617,11 @@ private struct BXFusePeerCard: View {
                             .buttonStyle(.plain)
                     }
                 }
+
+                // M4.16 T15: why there is no direct path (worded in Rust).
+                if let hint = peer.directHint, !hint.isEmpty {
+                    BXFuseHintText(hint: hint)
+                }
             }
         }
         .buttonStyle(.plain)
@@ -635,6 +640,24 @@ private struct BXFusePeerCard: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(Capsule().fill(BX.Palette.raised))
+    }
+}
+
+/// Plain-language reason a peer has no direct path, with the next step.
+private struct BXFuseHintText: View {
+    let hint: String
+
+    var body: some View {
+        Label {
+            Text(hint)
+                .font(BX.Typo.note)
+                .foregroundStyle(BX.Palette.text2)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "info.circle")
+                .foregroundStyle(BX.Palette.text3)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -969,6 +992,9 @@ private struct BXFusePeerDetailSheet: View {
 
                         // Scene 3: Optional L3 UDP proxy relay group (Q50)
                         VStack(alignment: .leading, spacing: 6) {
+                            if let hint = peer.directHint, !hint.isEmpty {
+                                BXFuseHintText(hint: hint)
+                            }
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("代理中转线路（对称 NAT 兜底）")

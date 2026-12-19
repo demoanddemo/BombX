@@ -1028,3 +1028,150 @@ pub fn publish_endpoints_file(
     })?;
     Ok(generation)
 }
+
+// ---------------------------------------------------------------------------
+// Direct-path diagnosis (M4.16 T15, Q55)
+// ---------------------------------------------------------------------------
+
+/// What [`direct_failure_hint`] looks at for one peer.
+pub struct DirectHintInput<'a> {
+    /// Live path: `"lan"` / `"p2p"` / `"relay"` / `"offline"`.
+    pub path_kind: &'a str,
+    /// This device's own public endpoints (data plane STUN).
+    pub self_wan: &'a [String],
+    pub peer_lan: &'a [String],
+    pub peer_wan: &'a [String],
+    pub peer_static: &'a [String],
+    /// Relay group chosen for this peer, if any (Q50: off by default).
+    pub relay_group: Option<&'a str>,
+}
+
+fn has_public_v6(endpoints: &[String]) -> bool {
+    endpoints.iter().any(|e| {
+        e.parse::<std::net::SocketAddr>()
+            .is_ok_and(|a| match a.ip() {
+                std::net::IpAddr::V6(v6) => {
+                    let seg0 = v6.segments().first().copied().unwrap_or(0);
+                    // Global unicast 2000::/3 only (no ULA / link-local).
+                    (seg0 & 0xe000) == 0x2000
+                }
+                std::net::IpAddr::V4(_) => false,
+            })
+    })
+}
+
+/// Explains, in plain Chinese, why a peer has no direct path and what the user
+/// can do. `None` when the path is direct (`lan` / `p2p`).
+#[must_use]
+pub fn direct_failure_hint(i: &DirectHintInput<'_>) -> Option<String> {
+    let relay = i.relay_group.map(str::trim).filter(|g| !g.is_empty());
+    match i.path_kind {
+        "lan" | "p2p" => return None,
+        "relay" | "proxy_relay" => {
+            return Some(format!(
+                "直连没有打通，正在经中转线路「{}」传输，会消耗这条线路的流量。",
+                relay.unwrap_or("代理")
+            ));
+        }
+        _ => {}
+    }
+    if let Some(g) = relay {
+        return Some(format!(
+            "直连和中转线路「{g}」都没有连上：确认这条线路支持 UDP 转发，或换一条线路。"
+        ));
+    }
+    const PICK_RELAY: &str =
+        "可以在下面选一条支持 UDP 的中转线路（Hysteria2、TUIC、Shadowsocks 等）。";
+    if i.peer_wan.is_empty() && i.peer_lan.is_empty() && i.peer_static.is_empty() {
+        return Some(
+            "还不知道这台设备的地址：确认它开着 BombX 并登录了同一个 iCloud，或重新扫码配对。"
+                .to_string(),
+        );
+    }
+    if i.peer_wan.is_empty() {
+        return Some(format!(
+            "对方没有上报公网地址：确认它开着 BombX、引信已开启并登录了同一个 iCloud。不在同一个局域网时，{PICK_RELAY}"
+        ));
+    }
+    if i.self_wan.is_empty() {
+        return Some(format!(
+            "本机还没拿到公网地址（STUN 服务器没有回应），稍等片刻会自动重试。也{PICK_RELAY}"
+        ));
+    }
+    if has_public_v6(i.self_wan) && has_public_v6(i.peer_wan) {
+        return Some(format!(
+            "已经向对方打洞，但没有收到回应，多半是家里路由器的防火墙挡住了入站 UDP。可以在路由器里放行 UDP 51821，或者{PICK_RELAY}"
+        ));
+    }
+    Some(format!(
+        "至少一端只有 IPv4，运营商的对称 NAT 下通常无法直连，{PICK_RELAY}"
+    ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod direct_hint_tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    #[test]
+    fn hints_cover_each_failure_and_stay_silent_on_direct_paths() {
+        let v6_self = s(&["[2408:8000::1]:40000"]);
+        let v6_peer = s(&["[2409:8000::2]:51821"]);
+        let v4 = s(&["203.0.113.5:40000"]);
+        let lan = s(&["192.168.1.5:51821"]);
+        let none: Vec<String> = Vec::new();
+        let input = |path: &'static str,
+                     self_wan: &'static [String],
+                     peer_wan: &'static [String],
+                     peer_lan: &'static [String],
+                     relay: Option<&'static str>| DirectHintInput {
+            path_kind: path,
+            self_wan,
+            peer_lan,
+            peer_wan,
+            peer_static: &[],
+            relay_group: relay,
+        };
+        let leak = |v: Vec<String>| -> &'static [String] { Box::leak(v.into_boxed_slice()) };
+        let (v6_self, v6_peer, v4, lan, none) = (
+            leak(v6_self),
+            leak(v6_peer),
+            leak(v4),
+            leak(lan),
+            leak(none),
+        );
+
+        assert_eq!(
+            direct_failure_hint(&input("p2p", none, none, none, None)),
+            None
+        );
+        assert_eq!(
+            direct_failure_hint(&input("lan", none, none, none, None)),
+            None
+        );
+        let relay =
+            direct_failure_hint(&input("relay", v6_self, v6_peer, lan, Some("HK"))).unwrap();
+        assert!(relay.contains("「HK」"));
+        let relay_down =
+            direct_failure_hint(&input("offline", v6_self, v6_peer, lan, Some("HK"))).unwrap();
+        assert!(relay_down.contains("支持 UDP 转发"));
+        let unknown = direct_failure_hint(&input("offline", v6_self, none, none, None)).unwrap();
+        assert!(unknown.contains("扫码配对"));
+        let no_peer_wan = direct_failure_hint(&input("offline", v6_self, none, lan, None)).unwrap();
+        assert!(no_peer_wan.contains("没有上报公网地址"));
+        let no_self = direct_failure_hint(&input("offline", none, v6_peer, lan, None)).unwrap();
+        assert!(no_self.contains("STUN"));
+        let firewall = direct_failure_hint(&input("offline", v6_self, v6_peer, lan, None)).unwrap();
+        assert!(firewall.contains("UDP 51821"));
+        let nat = direct_failure_hint(&input("offline", v4, v6_peer, lan, None)).unwrap();
+        assert!(nat.contains("对称 NAT"));
+        // Unique local / link-local IPv6 is not public.
+        let ula: &'static [String] = leak(s(&["[fd00::1]:1"]));
+        let nat2 = direct_failure_hint(&input("offline", ula, v6_peer, lan, None)).unwrap();
+        assert!(nat2.contains("对称 NAT"));
+    }
+}
