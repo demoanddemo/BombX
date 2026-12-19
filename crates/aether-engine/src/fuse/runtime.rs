@@ -507,7 +507,7 @@ impl FuseRuntime {
         });
     }
 
-    /// Handles IPC v1.6 `GetFuseStatus` and `FusePing` requests.
+    /// Handles IPC v1.6 `GetFuseStatus` / `FusePing` and v1.7 `GetFuseSelfEndpoints`.
     pub async fn handle_ipc(&self, req: &IpcRequest) -> Option<IpcResponse> {
         match req {
             IpcRequest::GetFuseStatus => {
@@ -577,6 +577,9 @@ impl FuseRuntime {
                     }),
                 }
             }
+            IpcRequest::GetFuseSelfEndpoints => Some(IpcResponse::FuseSelfEndpoints {
+                endpoints: Vec::new(),
+            }),
             _ => None,
         }
     }

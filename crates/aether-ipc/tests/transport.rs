@@ -81,6 +81,9 @@ impl IpcHandler for EchoHandler {
                     path_kind: "lan".to_string(),
                     rtt_ms: Some(2),
                 }),
+                IpcRequest::GetFuseSelfEndpoints => Ok(IpcResponse::FuseSelfEndpoints {
+                    endpoints: Vec::new(),
+                }),
             }
         })
     }

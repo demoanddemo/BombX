@@ -86,6 +86,10 @@ pub enum IpcRequest {
     FusePing {
         device_id: String,
     },
+    /// v1.7 (ADR-0027 amendment): this device's own public Fuse candidate
+    /// endpoints (STUN-mapped IPv4/IPv6 plus the IPv6 bound port), used by the
+    /// control plane to fill the signed signaling record's `wan_endpoints`.
+    GetFuseSelfEndpoints,
 }
 
 /// Frame sent from the data plane to the control plane.
@@ -166,6 +170,12 @@ pub enum IpcResponse {
         /// `"lan"` / `"p2p"` / `"relay"` / `"offline"`.
         path_kind: String,
         rtt_ms: Option<u32>,
+    },
+    /// v1.7: reply to `GetFuseSelfEndpoints` (`ip:port` / `[ipv6]:port`,
+    /// deduplicated, at most `FUSE_SELF_ENDPOINTS_MAX`; empty when Fuse is
+    /// off or no probe has succeeded yet).
+    FuseSelfEndpoints {
+        endpoints: Vec<String>,
     },
 }
 

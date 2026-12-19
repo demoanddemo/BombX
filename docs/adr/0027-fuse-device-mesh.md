@@ -44,3 +44,9 @@
 - 规范同步：`docs/SPEC.md` §5.8 补入 Fuse 私钥（Keychain）与 `fuse_endpoints.bin` 状态归属；`docs/IPC_PROTOCOL.md` 升级至 v1.6；`docs/ARULE_FORMAT.md` 补充 `FUSE:<device>` 目标说明。
 - 新增测试：模拟 NAT 回环双节点握手、打洞失败自动回退代理 UDP 中转、密钥轮换、`FUSE:` / `DEVICE:` 规则编译与匹配、`runtime.bin` schema 6 编解码兼容、CloudKit 信令载荷校验。
 - 重评条件：若未来用户强烈要求 iOS 之间直连或 Apple TV 作为常驻 Host，再基于本架构扩展 Host 角色，不改 WireGuard 与信令协议。
+
+## 追记（2026-12-19，M4.16 T11–T16，Q53–Q55 已决）
+- **CloudKit 记录即 CallMeMaybe**：没有 DERP 时，签名的 CloudKit 设备记录承担 Tailscale `CallMeMaybe` 的角色。两端各自通过 STUN（Q53：默认 `stun.cloudflare.com:3478`，失败再试 `stun.l.google.com:19302`，可改可关）和 IPv6 绑定端口得到本机公网候选端点，写入记录的 `wan_endpoints`；对端读到更新后双方同时向对方全部候选端点连发 Disco Ping，先出站的一方让自己这侧的防火墙 / NAT 放行回包。
+- **IPC v1.7**（仅追加）：`IpcRequest::GetFuseSelfEndpoints`、`IpcResponse::FuseSelfEndpoints { endpoints }`；`export_fuse_signaling_record` 签名不变，`wan_endpoints` 传空时控制面经 IPC 自动补（Q55）。
+- **Host 也打洞**：Host 端读取 `fuse_endpoints.bin` 中的对端候选端点并主动发 Ping；`fuse_endpoints.bin` 格式不变。
+- **Mac Host 拉取**（Q54）：Host 开启时 App 每 15 s 拉一次 CloudKit，唤醒 / 切网时立刻拉；CloudKit 推送订阅留作后续。

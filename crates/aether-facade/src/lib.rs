@@ -12260,7 +12260,9 @@ mod data_plane_impl {
                                 ))
                             })
                     }
-                    req @ (IpcRequest::GetFuseStatus | IpcRequest::FusePing { .. }) => {
+                    req @ (IpcRequest::GetFuseStatus
+                    | IpcRequest::FusePing { .. }
+                    | IpcRequest::GetFuseSelfEndpoints) => {
                         aether_engine::fuse::FuseRuntime::global()
                             .handle_ipc(&req)
                             .await

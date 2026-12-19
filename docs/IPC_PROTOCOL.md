@@ -1,4 +1,4 @@
-# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.5）
+# IPC_PROTOCOL.md — 本地跨进程通信协议（v1.7）
 
 控制面（UI 进程）与数据面（Extension / Android `:vpn` / daemon）之间使用本地二进制流协议。常量以 `crates/aether-ipc/src/lib.rs` 为准。
 
@@ -66,6 +66,7 @@ pub enum IpcRequest {
     ClearScriptStore { script_name: Option<String> },    // v1.5；None = 清空整个存储
     GetFuseStatus,                              // v1.6（ADR-0027）；所有 Fuse 对端的连接路径与 RTT
     FusePing { device_id: String },             // v1.6（ADR-0027）；主动探活一个 Fuse 对端
+    GetFuseSelfEndpoints,                       // v1.7（ADR-0027 追记）；本机 Fuse 公网候选端点（STUN 映射 + IPv6 绑定端口）
 }
 
 // server -> client
@@ -91,6 +92,7 @@ pub enum IpcResponse {
     ScriptStoreKeys { entries: Vec<IpcScriptStoreKey> },      // v1.5；只有键名与字节数，不含值
     FuseStatus { peers: Vec<IpcFusePeerStatus> },             // v1.6（ADR-0027）
     FusePong { device_id: String, path_kind: String, rtt_ms: Option<u32> }, // v1.6；path_kind = lan / p2p / relay / offline
+    FuseSelfEndpoints { endpoints: Vec<String> },             // v1.7；去重，最多 FUSE_SELF_ENDPOINTS_MAX 个；Fuse 关闭或尚未探测成功时为空
 }
 
 pub enum IpcEvent {

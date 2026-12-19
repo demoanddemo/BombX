@@ -369,6 +369,44 @@ fn v15_variants_are_appended_at_the_end() {
     );
 }
 
+/// v1.7 variants follow the v1.6 Fuse variants, roundtrip, and keep earlier tags.
+#[test]
+fn v17_fuse_self_endpoints_is_appended_and_roundtrips() {
+    let req_tag = |body| -> u8 {
+        let bytes = encode_frame(&ClientFrame::Request { id: 1, body }).unwrap();
+        *bytes.get(aether_ipc::FRAME_HEADER_LEN + 2).unwrap()
+    };
+    let ping = req_tag(IpcRequest::FusePing {
+        device_id: String::new(),
+    });
+    assert_eq!(req_tag(IpcRequest::GetFuseSelfEndpoints), ping + 1);
+
+    let resp_tag = |body| -> u8 {
+        let bytes = encode_frame(&ServerFrame::Response { id: 1, body }).unwrap();
+        *bytes.get(aether_ipc::FRAME_HEADER_LEN + 2).unwrap()
+    };
+    let pong = resp_tag(IpcResponse::FusePong {
+        device_id: String::new(),
+        path_kind: String::new(),
+        rtt_ms: None,
+    });
+    assert_eq!(
+        resp_tag(IpcResponse::FuseSelfEndpoints { endpoints: vec![] }),
+        pong + 1
+    );
+
+    let frame = ServerFrame::Response {
+        id: 7,
+        body: IpcResponse::FuseSelfEndpoints {
+            endpoints: vec!["203.0.113.5:40000".into(), "[2001:db8::1]:51821".into()],
+        },
+    };
+    let bytes = encode_frame(&frame).unwrap();
+    let (decoded, consumed): (ServerFrame, usize) = decode_frame_from_slice(&bytes).unwrap();
+    assert_eq!(consumed, bytes.len());
+    assert_eq!(decoded, frame);
+}
+
 #[test]
 fn rejects_bad_lengths_truncated_and_version_mismatch() {
     // length == 0
