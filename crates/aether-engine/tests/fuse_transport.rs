@@ -346,3 +346,134 @@ async fn disco_hole_punching_stun_and_l3_proxy_relay_fallback_end_to_end() {
     let host_wg_count = host_handle.await.unwrap();
     assert_eq!(host_wg_count, 2);
 }
+
+/// Loopback STUN server answering every Binding Request with the requester's
+/// real source address (XOR-MAPPED-ADDRESS), like a public STUN server would.
+async fn spawn_echo_stun_server() -> SocketAddr {
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+            if n < 20 {
+                continue;
+            }
+            let SocketAddr::V4(from4) = from else {
+                continue;
+            };
+            let cookie: u32 = 0x2112_A442;
+            let xport = from4.port() ^ ((cookie >> 16) as u16);
+            let xip = u32::from(*from4.ip()) ^ cookie;
+            let mut resp = Vec::new();
+            resp.extend_from_slice(&0x0101u16.to_be_bytes());
+            resp.extend_from_slice(&12u16.to_be_bytes());
+            resp.extend_from_slice(&cookie.to_be_bytes());
+            resp.extend_from_slice(&buf[8..20]);
+            resp.extend_from_slice(&0x0020u16.to_be_bytes());
+            resp.extend_from_slice(&8u16.to_be_bytes());
+            resp.extend_from_slice(&[0, 1]);
+            resp.extend_from_slice(&xport.to_be_bytes());
+            resp.extend_from_slice(&xip.to_be_bytes());
+            let _ = sock.send_to(&resp, from).await;
+        }
+    });
+    addr
+}
+
+/// M4.16 T12: tunnels learn their own public endpoint over their own socket,
+/// fall back to the next STUN server when the first stays silent, and the
+/// runtime reports it over IPC v1.7 `GetFuseSelfEndpoints`.
+#[tokio::test]
+async fn tunnels_discover_own_public_endpoints_with_stun_fallback() {
+    use aether_engine::fuse::{
+        DefaultHostDialer, FuseAuthorizedPeer, FuseHostConfig, FuseHostPolicy, FuseHostServer,
+        FuseRuntime, FuseStunServer,
+    };
+    use aether_ipc::{IpcRequest, IpcResponse};
+    use aether_runtime::{FusePeerRuntime, FuseRole, FuseRuntimeConfig};
+    use std::net::Ipv4Addr;
+
+    let stun = spawn_echo_stun_server().await;
+    // A bound socket that never answers: the prober must move on to `stun`.
+    let silent_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let silent = silent_sock.local_addr().unwrap();
+    let servers = vec![FuseStunServer::Addr(silent), FuseStunServer::Addr(stun)];
+
+    let (h_priv, h_pub) = gen_keypair();
+    let (c_priv, c_pub) = gen_keypair();
+
+    // Host: its single socket's reflexive address is its own bound address here.
+    let host = FuseHostServer::start(
+        FuseHostConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            local_priv_key: h_priv,
+            local_pub_key: h_pub,
+            policy: FuseHostPolicy::new(Ipv4Addr::new(100, 127, 9, 1), false, false, &[]),
+            peers: vec![FuseAuthorizedPeer {
+                device_id: "phone".into(),
+                display_name: "Phone".into(),
+                public_key: c_pub,
+                virtual_ip: Ipv4Addr::new(100, 127, 9, 2),
+            }],
+            stun_servers: servers.clone(),
+        },
+        Arc::new(DefaultHostDialer),
+    )
+    .await
+    .unwrap();
+
+    // Client tunnels via the runtime (as the PacketTunnel starts them).
+    let rt = FuseRuntime::new();
+    rt.set_stun_servers(servers);
+    let cfg = FuseRuntimeConfig {
+        enabled: true,
+        device_id: "phone".into(),
+        display_name: "Phone".into(),
+        role: FuseRole::Client,
+        listen_port: 0,
+        virtual_ip: [100, 127, 9, 2],
+        allow_lan_access: false,
+        allow_exit_node: false,
+        default_relay_group: None,
+        peers: vec![FusePeerRuntime {
+            device_id: "mac".into(),
+            display_name: "Mac".into(),
+            public_key: h_pub,
+            virtual_ip: [100, 127, 9, 1],
+            allow_lan_access: false,
+            allow_exit_node: false,
+            lan_cidrs: Vec::new(),
+            relay_group: None,
+            static_endpoints: Vec::new(),
+        }],
+    };
+    rt.sync_config(Some(&cfg), Some(c_priv), None, None)
+        .await
+        .unwrap();
+
+    // Silent server times out (1.5 s), then the 1 s reactor tick moves on.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let host_addr = host.local_udp_addr();
+    loop {
+        let host_eps = host.self_endpoints();
+        let rt_eps = match rt.handle_ipc(&IpcRequest::GetFuseSelfEndpoints).await {
+            Some(IpcResponse::FuseSelfEndpoints { endpoints }) => endpoints,
+            other => panic!("unexpected {other:?}"),
+        };
+        if host_eps == vec![host_addr] && !rt_eps.is_empty() {
+            assert!(rt_eps.len() <= limits::FUSE_SELF_ENDPOINTS_MAX);
+            let parsed: SocketAddr = rt_eps[0].parse().unwrap();
+            assert_eq!(parsed.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+            assert_ne!(parsed.port(), 0);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no STUN endpoints: host {host_eps:?} runtime {rt_eps:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    drop(silent_sock);
+    host.shutdown().await;
+    rt.shutdown().await;
+}

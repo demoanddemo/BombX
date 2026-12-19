@@ -109,6 +109,29 @@ pub mod limits {
     pub const FUSE_SWITCH_GAIN: f64 = 0.2;
     /// Consecutive faster probes required before switching within the same tier.
     pub const FUSE_SWITCH_STREAK: u8 = 2;
+    /// STUN servers for Fuse own public endpoints, tried in order (Q53).
+    pub const FUSE_STUN_SERVERS: &[(&str, u16)] =
+        &[("stun.cloudflare.com", 3478), ("stun.l.google.com", 19302)];
+    /// Periodic STUN refresh while the tunnel is active (also on start, wake and
+    /// network change).
+    pub const FUSE_STUN_REFRESH_SECS: u64 = 300;
+    /// Wait for a STUN response before trying the next server.
+    pub const FUSE_STUN_TIMEOUT_MS: u64 = 1500;
+    /// DNS resolution timeout for a STUN server name.
+    pub const FUSE_STUN_RESOLVE_TIMEOUT_SECS: u64 = 2;
+    /// Most own endpoints reported over IPC `GetFuseSelfEndpoints` (v1.7).
+    pub const FUSE_SELF_ENDPOINTS_MAX: usize = 8;
+    /// Hole-punch burst after a peer's endpoints change or the network changes.
+    pub const FUSE_PUNCH_BURST_SECS: u64 = 10;
+    /// Disco Ping spacing inside a hole-punch burst.
+    pub const FUSE_PUNCH_BURST_INTERVAL_MS: u64 = 500;
+    /// Host: background Disco Ping to every known peer candidate (keeps the
+    /// home router's pinhole ready for a phone that starts sending).
+    pub const FUSE_HOST_PUNCH_INTERVAL_SECS: u64 = 20;
+    /// Keepalive on a confirmed direct P2P path so NAT / firewall state stays open.
+    pub const FUSE_PINHOLE_KEEPALIVE_SECS: u64 = 25;
+    /// A confirmed direct endpoint counts as live this long after its last packet.
+    pub const FUSE_DIRECT_FRESH_SECS: u64 = 120;
     /// UDP NAT LRU capacity.
     pub const UDP_NAT_CAPACITY: usize = 2048;
     /// UDP NAT idle timeout.

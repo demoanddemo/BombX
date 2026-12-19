@@ -54,6 +54,9 @@ pub enum FuseInboundDatagram {
         tx_id: [u8; 12],
         via_relay: bool,
     },
+    /// STUN Binding Response on a direct socket (M4.16 T12): this socket's
+    /// reflexive (public) address as seen by the STUN server.
+    Stun { tx_id: [u8; 12], mapped: SocketAddr },
     /// Raw WireGuard UDP payload (ciphertext) ready for `boringtun`.
     WireGuard {
         from: SocketAddr,
@@ -132,6 +135,16 @@ pub fn parse_stun_binding_response_any(
         off += (attr_len + 3) & !3;
     }
     fallback
+}
+
+/// Recognizes a STUN Binding Response and returns its transaction id and
+/// mapped address. WireGuard and Disco packets never carry the STUN magic
+/// cookie at bytes 4..8 together with type `0x0101`, so this does not steal them.
+#[must_use]
+pub fn parse_stun_response_with_tx(pkt: &[u8]) -> Option<([u8; 12], SocketAddr)> {
+    let tx: [u8; 12] = pkt.get(8..20)?.try_into().ok()?;
+    let mapped = parse_stun_binding_response_any(pkt, &tx)?;
+    Some((tx, mapped))
 }
 
 /// Probes a STUN server at a known `SocketAddr` (IPv4 or IPv6) on `sock` to
@@ -265,6 +278,18 @@ impl FuseUdpTransport {
         Ok(())
     }
 
+    /// Sends a STUN Binding Request to `server` on the matching direct socket
+    /// (IPv6 servers via the IPv6 socket). The response comes back through
+    /// [`Self::recv`] as [`FuseInboundDatagram::Stun`].
+    pub async fn send_stun_request(
+        &self,
+        server: SocketAddr,
+        tx_id: [u8; 12],
+    ) -> Result<(), EngineError> {
+        let req = build_stun_binding_request(tx_id);
+        self.send_direct(&req, server).await
+    }
+
     /// Probes a STUN server by `SocketAddr` using this transport's UDP socket.
     pub async fn stun_probe(&self, stun_addr: SocketAddr) -> Option<SocketAddr> {
         stun_probe_addr(&self.direct, stun_addr).await
@@ -392,6 +417,12 @@ impl FuseUdpTransport {
         let from = normalize_sockaddr(raw_from);
 
         let pkt = &buf[..n];
+        if !via_relay && let Some((tx_id, mapped)) = parse_stun_response_with_tx(pkt) {
+            return Ok(FuseInboundDatagram::Stun {
+                tx_id,
+                mapped: normalize_sockaddr(mapped),
+            });
+        }
         if is_disco_packet(pkt)
             && let Some((sender_pub, msg)) = parse_disco_packet(pkt, self.self_priv)
         {

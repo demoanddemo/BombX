@@ -153,6 +153,7 @@ async fn wireguard_client_host_loopback_fuse_domain_lan_forwarding_and_key_rotat
                 public_key: c_pub,
                 virtual_ip: client_vip,
             }],
+            stun_servers: vec![],
         },
         Arc::new(RedirectLanDialer {
             expected_lan: simulated_nas,
@@ -174,6 +175,7 @@ async fn wireguard_client_host_loopback_fuse_domain_lan_forwarding_and_key_rotat
             initial_endpoints: vec![host.local_udp_addr()],
             relay_group: None,
             bind_addr: "127.0.0.1:0".parse().unwrap(),
+            stun_servers: vec![],
         },
         None,
     )
@@ -265,6 +267,7 @@ async fn fuse_runtime_ipc_endpoints_hot_reload_and_pressure_degradation() {
                 public_key: c_pub,
                 virtual_ip: Ipv4Addr::from(client_vip),
             }],
+            stun_servers: vec![],
         },
         Arc::new(DefaultHostDialer),
     )
@@ -272,6 +275,7 @@ async fn fuse_runtime_ipc_endpoints_hot_reload_and_pressure_degradation() {
     .unwrap();
 
     let rt = FuseRuntime::new();
+    rt.set_stun_servers(vec![]);
     assert!(!rt.is_enabled());
 
     // Start with NO static endpoints -> hot-reload via `fuse_endpoints.bin`.

@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::EngineError;
 use crate::fuse::dns::FuseDnsTable;
 use crate::fuse::path::{FuseActivePath, FusePathKind, FusePathLadder, is_lan_ip};
+use crate::fuse::stun::{FuseStunProber, FuseStunServer, SelfEndpoints};
 use crate::fuse::transport::{FuseInboundDatagram, FuseRelayDialer, FuseUdpTransport};
 use crate::limits::TCP_BUFFER_DEFAULT;
 use crate::outbound::{BoxedStream, Outbound, TargetAddr, UdpOutboundSocket};
@@ -258,6 +259,8 @@ pub struct FuseClientPeerConfig {
     pub initial_endpoints: Vec<SocketAddr>,
     pub relay_group: Option<String>,
     pub bind_addr: SocketAddr,
+    /// STUN servers for this tunnel's own public endpoints (empty = no STUN).
+    pub stun_servers: Vec<FuseStunServer>,
 }
 
 enum ClientCmd {
@@ -299,6 +302,7 @@ pub struct FuseClientTunnel {
     dns: Arc<FuseDnsTable>,
     cmd_tx: mpsc::Sender<ClientCmd>,
     local_udp_addr: SocketAddr,
+    self_endpoints: SelfEndpoints,
 }
 
 impl FuseClientTunnel {
@@ -321,19 +325,31 @@ impl FuseClientTunnel {
 
         let outbound_id = format!("FUSE:{}", cfg.device_id);
         let (cmd_tx, cmd_rx) = mpsc::channel(256);
-        tokio::spawn(run_client_reactor(cfg, transport, cmd_rx));
+        let stun = FuseStunProber::new(cfg.stun_servers.clone());
+        let self_endpoints = stun.shared();
+        tokio::spawn(run_client_reactor(cfg, transport, stun, cmd_rx));
 
         Ok(Self {
             outbound_id,
             dns: Arc::new(dns),
             cmd_tx,
             local_udp_addr,
+            self_endpoints,
         })
     }
 
     #[must_use]
     pub fn local_udp_addr(&self) -> SocketAddr {
         self.local_udp_addr
+    }
+
+    /// This tunnel's own public (STUN-reflexive) endpoints found so far.
+    #[must_use]
+    pub fn self_endpoints(&self) -> Vec<SocketAddr> {
+        self.self_endpoints
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub async fn update_endpoints(&self, lan: Vec<SocketAddr>, wan: Vec<SocketAddr>) {
@@ -455,6 +471,7 @@ impl Outbound for FuseClientTunnel {
 async fn run_client_reactor(
     cfg: FuseClientPeerConfig,
     transport: FuseUdpTransport,
+    mut stun: FuseStunProber,
     mut cmd_rx: mpsc::Receiver<ClientCmd>,
 ) {
     let start = StdInstant::now();
@@ -497,6 +514,11 @@ async fn run_client_reactor(
     for (ep, tx_id) in ladder.begin_probe_round(start, random_tx_id) {
         let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
     }
+    // Learn our own public endpoints right away (the control plane puts them
+    // into the signed signaling record so the Host can punch towards us).
+    let mut low_power = false;
+    stun.start_round(start);
+    stun.pump(&transport, start).await;
 
     let mut rx_bytes: u64 = 0;
     let mut tx_bytes: u64 = 0;
@@ -522,6 +544,9 @@ async fn run_client_reactor(
                 };
                 let now = StdInstant::now();
                 match dg {
+                    FuseInboundDatagram::Stun { tx_id, mapped } => {
+                        let _ = stun.on_response(tx_id, mapped);
+                    }
                     FuseInboundDatagram::DiscoPong { from, tx_id, .. } => {
                         let _ = ladder.on_pong(from, tx_id, now);
                         let kind = ladder.current().kind();
@@ -632,9 +657,15 @@ async fn run_client_reactor(
                         ladder.set_relay_group(group);
                     }
                     ClientCmd::SetLowPower(lp) => {
+                        low_power = lp;
                         ladder.set_low_power(lp);
                     }
                     ClientCmd::NetworkChanged => {
+                        stun.reset();
+                        if !low_power {
+                            stun.start_round(now);
+                            stun.pump(&transport, now).await;
+                        }
                         let _ = ladder.on_network_change(now);
                         for (ep, tx_id) in ladder.begin_probe_round(now, random_tx_id) {
                             let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
@@ -707,6 +738,10 @@ async fn run_client_reactor(
 
             _ = wg_timer.tick() => {
                 let now = StdInstant::now();
+                if !ladder.is_idle(now) && stun.refresh_due(now) {
+                    stun.start_round(now);
+                }
+                stun.pump(&transport, now).await;
                 let _ = ladder.tick(now);
                 if ladder.probe_due(now) {
                     let probes = ladder.begin_probe_round(now, random_tx_id);
@@ -825,6 +860,8 @@ pub struct FuseHostConfig {
     pub local_pub_key: [u8; 32],
     pub policy: FuseHostPolicy,
     pub peers: Vec<FuseAuthorizedPeer>,
+    /// STUN servers for the Host socket's own public endpoints (empty = no STUN).
+    pub stun_servers: Vec<FuseStunServer>,
 }
 
 enum HostCmd {
@@ -838,6 +875,8 @@ enum HostCmd {
         reply: oneshot::Sender<()>,
     },
     GetStatus(oneshot::Sender<Vec<FusePeerStatusSnapshot>>),
+    SetLowPower(bool),
+    NetworkChanged,
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -864,6 +903,7 @@ struct ActiveHostFlow {
 pub struct FuseHostServer {
     local_udp_addr: SocketAddr,
     cmd_tx: mpsc::Sender<HostCmd>,
+    self_endpoints: SelfEndpoints,
 }
 
 impl FuseHostServer {
@@ -876,11 +916,31 @@ impl FuseHostServer {
                 .await?;
         let local_udp_addr = transport.local_addr()?;
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
-        tokio::spawn(run_host_reactor(cfg, transport, dialer, cmd_rx));
+        let stun = FuseStunProber::new(cfg.stun_servers.clone());
+        let self_endpoints = stun.shared();
+        tokio::spawn(run_host_reactor(cfg, transport, dialer, stun, cmd_rx));
         Ok(Self {
             local_udp_addr,
             cmd_tx,
+            self_endpoints,
         })
+    }
+
+    /// The Host socket's own public (STUN-reflexive) endpoints found so far.
+    #[must_use]
+    pub fn self_endpoints(&self) -> Vec<SocketAddr> {
+        self.self_endpoints
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub async fn set_low_power(&self, low_power: bool) {
+        let _ = self.cmd_tx.send(HostCmd::SetLowPower(low_power)).await;
+    }
+
+    pub async fn notify_network_changed(&self) {
+        let _ = self.cmd_tx.send(HostCmd::NetworkChanged).await;
     }
 
     #[must_use]
@@ -938,9 +998,13 @@ async fn run_host_reactor(
     cfg: FuseHostConfig,
     transport: FuseUdpTransport,
     dialer: Arc<dyn FuseHostDialer>,
+    mut stun: FuseStunProber,
     mut cmd_rx: mpsc::Receiver<HostCmd>,
 ) {
     let start = StdInstant::now();
+    let mut low_power = false;
+    stun.start_round(start);
+    stun.pump(&transport, start).await;
     let mut local_priv = cfg.local_priv_key;
     let mut peers: Vec<HostPeerState> = cfg
         .peers
@@ -977,6 +1041,9 @@ async fn run_host_reactor(
             recv_res = transport.recv(&mut udp_buf) => {
                 let Ok(dg) = recv_res else { continue; };
                 match dg {
+                    FuseInboundDatagram::Stun { tx_id, mapped } => {
+                        let _ = stun.on_response(tx_id, mapped);
+                    }
                     FuseInboundDatagram::DiscoPing { sender_pub, from, .. }
                     | FuseInboundDatagram::DiscoPong { sender_pub, from, .. } => {
                         if let Some(p) = peers.iter_mut().find(|p| p.info.public_key == sender_pub) {
@@ -1069,6 +1136,17 @@ async fn run_host_reactor(
                             })
                             .collect();
                         let _ = reply.send(list);
+                    }
+                    HostCmd::SetLowPower(lp) => {
+                        low_power = lp;
+                    }
+                    HostCmd::NetworkChanged => {
+                        let now = StdInstant::now();
+                        stun.reset();
+                        if !low_power {
+                            stun.start_round(now);
+                            stun.pump(&transport, now).await;
+                        }
                     }
                     HostCmd::Shutdown(done) => {
                         drop(transport);
@@ -1209,6 +1287,11 @@ async fn run_host_reactor(
             }
 
             _ = wg_timer.tick() => {
+                let now = StdInstant::now();
+                if !low_power && stun.refresh_due(now) {
+                    stun.start_round(now);
+                }
+                stun.pump(&transport, now).await;
                 for peer in &mut peers {
                     let Some(ep) = peer.endpoint else { continue; };
                     if let TunnResult::WriteToNetwork(pkt) = peer.tunn.update_timers(&mut wg_tx) {

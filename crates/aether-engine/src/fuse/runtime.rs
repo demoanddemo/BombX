@@ -25,12 +25,14 @@ use boringtun::x25519::{PublicKey as WgPublicKey, StaticSecret as WgStaticSecret
 use crate::EngineError;
 use crate::fuse::dns::FuseDnsTable;
 use crate::fuse::path::FusePathKind;
+use crate::fuse::stun::{FuseStunServer, default_stun_servers};
 use crate::fuse::transport::FuseRelayDialer;
 use crate::fuse::tunnel::{
     DefaultHostDialer, FuseAuthorizedPeer, FuseClientPeerConfig, FuseClientTunnel, FuseHostConfig,
     FuseHostDialer, FuseHostPolicy, FuseHostServer, FusePeerStatusSnapshot,
 };
 use crate::generation::{GenerationStore, SelectionStore};
+use crate::limits;
 use crate::outbound::{Outbound, OutboundRegistry, TargetAddr, UdpOutboundSocket};
 
 const ENDPOINTS_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -145,6 +147,8 @@ pub struct FuseRuntime {
     inner: Mutex<RuntimeInner>,
     dns: RwLock<FuseDnsTable>,
     watcher_stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// STUN servers handed to tunnels started by [`Self::sync_config`] (Q53 default).
+    stun_servers: RwLock<Vec<FuseStunServer>>,
 }
 
 impl Default for FuseRuntime {
@@ -160,7 +164,23 @@ impl FuseRuntime {
             inner: Mutex::new(RuntimeInner::default()),
             dns: RwLock::new(FuseDnsTable::new()),
             watcher_stop: Mutex::new(None),
+            stun_servers: RwLock::new(default_stun_servers()),
         }
+    }
+
+    /// Replaces the STUN server list used by tunnels started from now on
+    /// (empty = no STUN; tests use loopback servers).
+    pub fn set_stun_servers(&self, servers: Vec<FuseStunServer>) {
+        if let Ok(mut g) = self.stun_servers.write() {
+            *g = servers;
+        }
+    }
+
+    fn stun_servers(&self) -> Vec<FuseStunServer> {
+        self.stun_servers
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn global() -> &'static Self {
@@ -271,6 +291,7 @@ impl FuseRuntime {
                         &[],
                     ),
                     peers: authorized,
+                    stun_servers: self.stun_servers(),
                 },
                 dialer,
             )
@@ -303,6 +324,7 @@ impl FuseRuntime {
                 initial_endpoints,
                 relay_group,
                 bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+                stun_servers: self.stun_servers(),
             };
             if let Ok(tunnel) = FuseClientTunnel::start(client_cfg, relay_dialer.clone()).await {
                 clients.insert(peer.device_id.to_ascii_lowercase(), Arc::new(tunnel));
@@ -327,6 +349,10 @@ impl FuseRuntime {
         if effective_lp {
             for c in clients.values() {
                 c.set_low_power(true).await;
+            }
+            let host = self.inner.lock().ok().and_then(|g| g.host.clone());
+            if let Some(h) = host {
+                h.set_low_power(true).await;
             }
         }
         Ok(())
@@ -424,6 +450,7 @@ impl FuseRuntime {
             }
             Err(_) => return,
         };
+        self.host_set_low_power(effective, handle);
         if !clients.is_empty() {
             handle.spawn(async move {
                 for c in clients {
@@ -443,6 +470,7 @@ impl FuseRuntime {
             }
             Err(_) => return,
         };
+        self.host_set_low_power(effective, handle);
         if !clients.is_empty() {
             handle.spawn(async move {
                 for c in clients {
@@ -461,6 +489,7 @@ impl FuseRuntime {
             }
             Err(_) => return,
         };
+        self.host_set_low_power(true, handle);
         if !clients.is_empty() {
             handle.spawn(async move {
                 for c in clients {
@@ -480,6 +509,7 @@ impl FuseRuntime {
             }
             Err(_) => return,
         };
+        self.host_set_low_power(effective, handle);
         if !clients.is_empty() {
             handle.spawn(async move {
                 for c in clients {
@@ -497,6 +527,12 @@ impl FuseRuntime {
             .lock()
             .map(|g| g.clients.values().cloned().collect())
             .unwrap_or_default();
+        let host = self.inner.lock().ok().and_then(|g| g.host.clone());
+        if let Some(h) = host {
+            handle.spawn(async move {
+                h.notify_network_changed().await;
+            });
+        }
         if clients.is_empty() {
             return;
         }
@@ -578,10 +614,50 @@ impl FuseRuntime {
                 }
             }
             IpcRequest::GetFuseSelfEndpoints => Some(IpcResponse::FuseSelfEndpoints {
-                endpoints: Vec::new(),
+                endpoints: self.self_endpoints(),
             }),
             _ => None,
         }
+    }
+
+    fn host_set_low_power(&self, low_power: bool, handle: &tokio::runtime::Handle) {
+        let host = self.inner.lock().ok().and_then(|g| g.host.clone());
+        if let Some(h) = host {
+            handle.spawn(async move {
+                h.set_low_power(low_power).await;
+            });
+        }
+    }
+
+    /// This device's own public Fuse endpoints (Host socket first, then every
+    /// Client tunnel), deduplicated, at most `FUSE_SELF_ENDPOINTS_MAX`.
+    #[must_use]
+    pub fn self_endpoints(&self) -> Vec<String> {
+        let (host, clients) = match self.inner.lock() {
+            Ok(g) if g.enabled => (
+                g.host.clone(),
+                g.clients.values().cloned().collect::<Vec<_>>(),
+            ),
+            _ => return Vec::new(),
+        };
+        let mut all: Vec<SocketAddr> = Vec::new();
+        if let Some(h) = host {
+            all.extend(h.self_endpoints());
+        }
+        for c in clients {
+            all.extend(c.self_endpoints());
+        }
+        let mut out: Vec<String> = Vec::new();
+        for a in all {
+            let s = a.to_string();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+            if out.len() >= limits::FUSE_SELF_ENDPOINTS_MAX {
+                break;
+            }
+        }
+        out
     }
 
     /// Stops all active Fuse clients, Host server, and endpoint watcher.
