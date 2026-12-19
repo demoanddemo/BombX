@@ -9634,6 +9634,15 @@ impl ControlPlaneFacade {
             AetherError::new(ErrorCode::StorageError, "storage unavailable", false)
         })?;
         let local_id = crate::fuse_store::load_local_settings(store)?.device_id;
+        // This device never pairs with itself; drop a self entry left over from
+        // an earlier import so it does not show as an offline peer.
+        let mut self_removed = false;
+        if !local_id.is_empty() {
+            self_removed |= store
+                .delete_fuse_peer(&local_id.to_ascii_lowercase())
+                .unwrap_or(false);
+            self_removed |= store.delete_fuse_peer(&local_id).unwrap_or(false);
+        }
         let existing = store
             .list_fuse_peers()
             .map_err(control_plane_impl::map_storage_err)?;
@@ -9642,7 +9651,7 @@ impl ControlPlaneFacade {
             .filter_map(|p| crate::fuse_store::parse_virtual_ip(&p.virtual_ip).ok())
             .collect();
 
-        let mut new_peer_added = false;
+        let mut new_peer_added = self_removed;
         for rec in decoded {
             if !local_id.is_empty() && rec.device_id.eq_ignore_ascii_case(&local_id) {
                 continue;
