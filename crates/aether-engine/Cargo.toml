@@ -59,3 +59,7 @@ aether-rules = { workspace = true, features = ["compiler", "mmap-reader"] }
 tokio = { workspace = true, features = ["test-util"] }
 # Test fixtures write PEM files for the interop peers.
 rcgen = { workspace = true, features = ["pem"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+# Fuse: send from the stable IPv6 address, not a temporary one.
+libc.workspace = true

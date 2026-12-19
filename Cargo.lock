@@ -75,6 +75,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "http",
+ "libc",
  "ml-kem",
  "postcard",
  "quinn",

@@ -232,6 +232,10 @@ impl FuseUdpTransport {
         } else {
             (Arc::new(UdpSocket::bind(bind_addr).await?), None)
         };
+        prefer_stable_ipv6_source(&direct);
+        if let Some(v6) = &direct_v6 {
+            prefer_stable_ipv6_source(v6);
+        }
         Ok(Self {
             direct,
             direct_v6,
@@ -493,3 +497,34 @@ impl FuseUdpTransport {
         Ok(sock)
     }
 }
+
+/// Sends from the stable ("secured") IPv6 address instead of a temporary one.
+///
+/// Apple systems prefer temporary IPv6 addresses as the source. A peer that
+/// pings our stable address (from a QR code or a signaling record) would then
+/// get the Pong and every WireGuard packet from another address, which the
+/// peer's carrier or home-router firewall drops as unsolicited. Peers learn
+/// the stable address, and it does not rotate daily.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[allow(unsafe_code)]
+fn prefer_stable_ipv6_source(sock: &UdpSocket) {
+    use std::os::fd::AsRawFd;
+    // <netinet6/in6.h>: IPV6_PREFER_TEMPADDR (not exported by the libc crate).
+    const IPV6_PREFER_TEMPADDR: libc::c_int = 63;
+    let off: libc::c_int = 0;
+    if sock.local_addr().map(|a| a.is_ipv6()).unwrap_or(false) {
+        // SAFETY: valid fd owned by `sock`; option value is a c_int.
+        unsafe {
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::IPPROTO_IPV6,
+                IPV6_PREFER_TEMPADDR,
+                std::ptr::addr_of!(off).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn prefer_stable_ipv6_source(_sock: &UdpSocket) {}

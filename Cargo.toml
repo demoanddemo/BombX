@@ -96,6 +96,8 @@ aes-gcm = "0.10"
 blake2 = "0.10"
 chacha20poly1305 = "0.10"
 getrandom = "0.2"
+# Fuse: IPV6_PREFER_TEMPADDR on Apple tunnel sockets (M4.16 live fix).
+libc = "0.2"
 ml-kem = { version = "0.3.8", default-features = false }
 hkdf = "0.12"
 hmac = "0.12"
