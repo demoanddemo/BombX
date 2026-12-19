@@ -304,15 +304,34 @@ impl FusePathLadder {
 
     /// Starts a probe round, returning `(endpoint, tx_id)` pairs ordered L1 LAN
     /// first, then L2 P2P, and recording outstanding ping timestamps.
-    pub fn begin_probe_round<F>(
-        &mut self,
-        now: Instant,
-        mut next_tx: F,
-    ) -> Vec<(SocketAddr, [u8; 12])>
+    pub fn begin_probe_round<F>(&mut self, now: Instant, next_tx: F) -> Vec<(SocketAddr, [u8; 12])>
     where
         F: FnMut() -> [u8; 12],
     {
-        if self.is_idle(now) || self.candidates.is_empty() {
+        if self.is_idle(now) {
+            return Vec::new();
+        }
+        self.probe_all(now, next_tx)
+    }
+
+    /// Hole-punch round (M4.16 T13): like [`Self::begin_probe_round`] but also
+    /// while idle, because the peer is punching towards us right now and both
+    /// sides must send for the pinholes to open. Still nothing in Low Power Mode.
+    pub fn begin_punch_round<F>(&mut self, now: Instant, next_tx: F) -> Vec<(SocketAddr, [u8; 12])>
+    where
+        F: FnMut() -> [u8; 12],
+    {
+        if self.low_power {
+            return Vec::new();
+        }
+        self.probe_all(now, next_tx)
+    }
+
+    fn probe_all<F>(&mut self, now: Instant, mut next_tx: F) -> Vec<(SocketAddr, [u8; 12])>
+    where
+        F: FnMut() -> [u8; 12],
+    {
+        if self.candidates.is_empty() {
             return Vec::new();
         }
         self.last_probe = Some(now);

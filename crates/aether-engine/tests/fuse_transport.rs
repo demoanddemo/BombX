@@ -477,3 +477,119 @@ async fn tunnels_discover_own_public_endpoints_with_stun_fallback() {
     host.shutdown().await;
     rt.shutdown().await;
 }
+
+/// Waits for the next Disco Ping on `t` (auto-answered with a Pong) and
+/// returns its sender key, or `None` after `within`.
+async fn next_disco_ping(t: &FuseUdpTransport, within: Duration) -> Option<[u8; 32]> {
+    let deadline = Instant::now() + within;
+    let mut buf = vec![0u8; 2048];
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        match tokio::time::timeout(left, t.recv(&mut buf)).await {
+            Ok(Ok(FuseInboundDatagram::DiscoPing { sender_pub, .. })) => return Some(sender_pub),
+            Ok(_) => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// M4.16 T13: the Host punches from its listening socket towards a peer's
+/// signaled candidates as soon as they arrive (it never did before), and learns
+/// the peer's endpoint from the answer; an idle Client also punches towards
+/// new Host candidates instead of waiting for traffic.
+#[tokio::test]
+async fn host_and_idle_client_punch_towards_signaled_candidates() {
+    use aether_engine::fuse::{
+        DefaultHostDialer, FuseAuthorizedPeer, FuseClientPeerConfig, FuseClientTunnel,
+        FuseHostConfig, FuseHostPolicy, FuseHostServer,
+    };
+    use std::net::Ipv4Addr;
+
+    let (h_priv, h_pub) = gen_keypair();
+    let (p_priv, p_pub) = gen_keypair();
+
+    // "Phone" side: a bare Fuse transport standing in for the phone's socket.
+    let phone = FuseUdpTransport::bind("127.0.0.1:0".parse().unwrap(), p_priv, p_pub, None)
+        .await
+        .unwrap();
+    let phone_addr = phone.local_addr().unwrap();
+
+    let host = FuseHostServer::start(
+        FuseHostConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            local_priv_key: h_priv,
+            local_pub_key: h_pub,
+            policy: FuseHostPolicy::new(Ipv4Addr::new(100, 127, 8, 1), false, false, &[]),
+            peers: vec![FuseAuthorizedPeer {
+                device_id: "Phone".into(),
+                display_name: "Phone".into(),
+                public_key: p_pub,
+                virtual_ip: Ipv4Addr::new(100, 127, 8, 2),
+            }],
+            stun_servers: vec![],
+        },
+        Arc::new(DefaultHostDialer),
+    )
+    .await
+    .unwrap();
+
+    // Without signaled candidates the Host never sends first.
+    assert_eq!(
+        next_disco_ping(&phone, Duration::from_millis(800)).await,
+        None
+    );
+
+    // Signaling delivers the phone's endpoint: the Host punches within one burst tick.
+    host.update_peer_endpoints("phone", vec![phone_addr]).await;
+    assert_eq!(
+        next_disco_ping(&phone, Duration::from_secs(2)).await,
+        Some(h_pub)
+    );
+
+    // The phone's automatic Pong tells the Host where the phone is.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let st = host.status().await.unwrap();
+        if st.first().and_then(|s| s.endpoint.clone()) == Some(phone_addr.to_string()) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "host never learned endpoint: {st:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    host.shutdown().await;
+
+    // Client side: no traffic at all (idle), then new Host candidates arrive.
+    let (m_priv, m_pub) = gen_keypair();
+    let mac = FuseUdpTransport::bind("127.0.0.1:0".parse().unwrap(), m_priv, m_pub, None)
+        .await
+        .unwrap();
+    let mac_addr = mac.local_addr().unwrap();
+    let client = FuseClientTunnel::start(
+        FuseClientPeerConfig {
+            device_id: "mac".into(),
+            display_name: "Mac".into(),
+            local_priv_key: p_priv,
+            local_pub_key: p_pub,
+            local_virtual_ip: Ipv4Addr::new(100, 127, 8, 2),
+            peer_pub_key: m_pub,
+            peer_virtual_ip: Ipv4Addr::new(100, 127, 8, 1),
+            initial_endpoints: vec![],
+            relay_group: None,
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            stun_servers: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    // Let the start-up burst (no candidates yet) pass the idle check window.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client.update_endpoints(vec![], vec![mac_addr]).await;
+    assert_eq!(
+        next_disco_ping(&mac, Duration::from_secs(2)).await,
+        Some(p_pub)
+    );
+}

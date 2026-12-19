@@ -368,7 +368,7 @@ impl FuseRuntime {
             Err(e) => return Err(EngineError::Io(e)),
         };
         let state: FuseEndpointsState = decode_fuse_endpoints(&bytes)?;
-        let clients = {
+        let (clients, host) = {
             let mut g = self
                 .inner
                 .lock()
@@ -377,7 +377,7 @@ impl FuseRuntime {
                 return Ok(false);
             }
             g.last_endpoints_gen = state.generation;
-            g.clients.clone()
+            (g.clients.clone(), g.host.clone())
         };
 
         for peer_ep in &state.peers {
@@ -394,6 +394,16 @@ impl FuseRuntime {
                     .filter_map(|s| s.parse().ok())
                     .collect();
                 client.update_endpoints(lan, wan).await;
+            }
+            // The Host punches from its listening socket towards the peer (T13).
+            if let Some(h) = host.as_ref() {
+                let eps: Vec<SocketAddr> = peer_ep
+                    .wan_endpoints
+                    .iter()
+                    .chain(peer_ep.lan_endpoints.iter())
+                    .filter_map(|s| s.parse().ok())
+                    .collect();
+                h.update_peer_endpoints(&peer_ep.device_id, eps).await;
             }
         }
         Ok(true)

@@ -32,7 +32,7 @@ use crate::fuse::dns::FuseDnsTable;
 use crate::fuse::path::{FuseActivePath, FusePathKind, FusePathLadder, is_lan_ip};
 use crate::fuse::stun::{FuseStunProber, FuseStunServer, SelfEndpoints};
 use crate::fuse::transport::{FuseInboundDatagram, FuseRelayDialer, FuseUdpTransport};
-use crate::limits::TCP_BUFFER_DEFAULT;
+use crate::limits::{self, TCP_BUFFER_DEFAULT};
 use crate::outbound::{BoxedStream, Outbound, TargetAddr, UdpOutboundSocket};
 use crate::tun::packet::parse_tcp_syn_info;
 use crate::tun::stack::TunTcpStack;
@@ -535,6 +535,16 @@ async fn run_client_reactor(
 
     let mut poll_tick = tokio::time::interval(Duration::from_millis(5));
     let mut wg_timer = tokio::time::interval(Duration::from_secs(1));
+    let mut punch_tick =
+        tokio::time::interval(Duration::from_millis(limits::FUSE_PUNCH_BURST_INTERVAL_MS));
+    // Hole-punch burst (T13): the Host punches towards us when it reads our
+    // new endpoints, so we ping all its candidates at the same time.
+    let mut punch_until: Option<StdInstant> =
+        Some(start + Duration::from_secs(limits::FUSE_PUNCH_BURST_SECS));
+    // WireGuard packets produced while no path is known yet (typically the
+    // first handshake initiation racing the first Disco Pong). Without this the
+    // handshake is lost and boringtun only retries after 5 s.
+    let mut held_wg: VecDeque<Vec<u8>> = VecDeque::new();
 
     loop {
         tokio::select! {
@@ -555,9 +565,11 @@ async fn run_client_reactor(
                             let (_, reply) = pending_pings.remove(pos);
                             let _ = reply.send(Ok((kind, rtt)));
                         }
+                        flush_held(&transport, &ladder, &mut held_wg).await;
                     }
                     FuseInboundDatagram::DiscoPing { from, .. } => {
                         let _ = ladder.on_inbound_packet(from, now);
+                        flush_held(&transport, &ladder, &mut held_wg).await;
                     }
                     FuseInboundDatagram::WireGuard { from, payload, via_relay } => {
                         rx_bytes = rx_bytes.saturating_add(payload.len() as u64);
@@ -570,12 +582,12 @@ async fn run_client_reactor(
                             TunnResult::WriteToNetwork(reply) => {
                                 last_handshake_ms = Some(now_unix_ms());
                                 tx_bytes = tx_bytes.saturating_add(reply.len() as u64);
-                                let _ = transport.send_wireguard(ladder.current(), reply).await;
+                                send_or_hold(&transport, &ladder, &mut held_wg, reply).await;
                                 while let TunnResult::WriteToNetwork(queued) =
                                     tunn.decapsulate(None, &[], &mut wg_tx)
                                 {
                                     tx_bytes = tx_bytes.saturating_add(queued.len() as u64);
-                                    let _ = transport.send_wireguard(ladder.current(), queued).await;
+                                    send_or_hold(&transport, &ladder, &mut held_wg, queued).await;
                                 }
                             }
                             TunnResult::WriteToTunnelV4(plain, _) => {
@@ -651,7 +663,11 @@ async fn run_client_reactor(
                             .into_iter()
                             .filter(|a| a.is_ipv4() || can_v6)
                             .collect();
+                        let before = ladder.candidates();
                         ladder.update_endpoints(&lan_f, &wan_f);
+                        if ladder.candidates() != before {
+                            punch_until = Some(now + Duration::from_secs(limits::FUSE_PUNCH_BURST_SECS));
+                        }
                     }
                     ClientCmd::SetRelayGroup(group) => {
                         ladder.set_relay_group(group);
@@ -667,7 +683,8 @@ async fn run_client_reactor(
                             stun.pump(&transport, now).await;
                         }
                         let _ = ladder.on_network_change(now);
-                        for (ep, tx_id) in ladder.begin_probe_round(now, random_tx_id) {
+                        punch_until = Some(now + Duration::from_secs(limits::FUSE_PUNCH_BURST_SECS));
+                        for (ep, tx_id) in ladder.begin_punch_round(now, random_tx_id) {
                             let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
                         }
                     }
@@ -729,9 +746,22 @@ async fn run_client_reactor(
                     match tunn.encapsulate(&ip_pkt, &mut wg_tx) {
                         TunnResult::WriteToNetwork(pkt) => {
                             tx_bytes = tx_bytes.saturating_add(pkt.len() as u64);
-                            let _ = transport.send_wireguard(ladder.current(), pkt).await;
+                            send_or_hold(&transport, &ladder, &mut held_wg, pkt).await;
                         }
                         TunnResult::Done | TunnResult::Err(_) | TunnResult::WriteToTunnelV4(..) | TunnResult::WriteToTunnelV6(..) => {}
+                    }
+                }
+            }
+
+            _ = punch_tick.tick(), if punch_until.is_some() => {
+                let now = StdInstant::now();
+                if punch_until.is_some_and(|t| now >= t)
+                    || matches!(ladder.current(), FuseActivePath::Direct { .. })
+                {
+                    punch_until = None;
+                } else {
+                    for (ep, tx_id) in ladder.begin_punch_round(now, random_tx_id) {
+                        let _ = transport.send_disco_ping(peer_pub, ep, tx_id).await;
                     }
                 }
             }
@@ -743,6 +773,7 @@ async fn run_client_reactor(
                 }
                 stun.pump(&transport, now).await;
                 let _ = ladder.tick(now);
+                flush_held(&transport, &ladder, &mut held_wg).await;
                 if ladder.probe_due(now) {
                     let probes = ladder.begin_probe_round(now, random_tx_id);
                     for (ep, tx_id) in probes {
@@ -751,7 +782,7 @@ async fn run_client_reactor(
                 }
                 if let TunnResult::WriteToNetwork(pkt) = tunn.update_timers(&mut wg_tx) {
                     tx_bytes = tx_bytes.saturating_add(pkt.len() as u64);
-                    let _ = transport.send_wireguard(ladder.current(), pkt).await;
+                    send_or_hold(&transport, &ladder, &mut held_wg, pkt).await;
                 }
             }
         }
@@ -877,6 +908,10 @@ enum HostCmd {
     GetStatus(oneshot::Sender<Vec<FusePeerStatusSnapshot>>),
     SetLowPower(bool),
     NetworkChanged,
+    UpdatePeerEndpoints {
+        device_id: String,
+        endpoints: Vec<SocketAddr>,
+    },
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -884,6 +919,11 @@ struct HostPeerState {
     info: FuseAuthorizedPeer,
     tunn: Tunn,
     endpoint: Option<SocketAddr>,
+    /// Peer candidates from signaling (`fuse_endpoints.bin`) the Host punches to.
+    candidates: Vec<SocketAddr>,
+    punch_until: Option<StdInstant>,
+    last_punch: Option<StdInstant>,
+    last_heard: Option<StdInstant>,
     rx_bytes: u64,
     tx_bytes: u64,
     last_handshake_ms: Option<u64>,
@@ -941,6 +981,18 @@ impl FuseHostServer {
 
     pub async fn notify_network_changed(&self) {
         let _ = self.cmd_tx.send(HostCmd::NetworkChanged).await;
+    }
+
+    /// Replaces one peer's signaled candidate endpoints; a change starts a
+    /// hole-punch burst towards them (M4.16 T13).
+    pub async fn update_peer_endpoints(&self, device_id: &str, endpoints: Vec<SocketAddr>) {
+        let _ = self
+            .cmd_tx
+            .send(HostCmd::UpdatePeerEndpoints {
+                device_id: device_id.to_string(),
+                endpoints,
+            })
+            .await;
     }
 
     #[must_use]
@@ -1015,6 +1067,10 @@ async fn run_host_reactor(
                 info,
                 tunn,
                 endpoint: None,
+                candidates: Vec::new(),
+                punch_until: None,
+                last_punch: None,
+                last_heard: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
                 last_handshake_ms: None,
@@ -1035,9 +1091,15 @@ async fn run_host_reactor(
 
     let mut poll_tick = tokio::time::interval(Duration::from_millis(5));
     let mut wg_timer = tokio::time::interval(Duration::from_secs(1));
+    let mut punch_tick =
+        tokio::time::interval(Duration::from_millis(limits::FUSE_PUNCH_BURST_INTERVAL_MS));
 
     loop {
         tokio::select! {
+            _ = punch_tick.tick() => {
+                host_punch_round(&mut peers, &transport, low_power, StdInstant::now()).await;
+            }
+
             recv_res = transport.recv(&mut udp_buf) => {
                 let Ok(dg) = recv_res else { continue; };
                 match dg {
@@ -1048,6 +1110,7 @@ async fn run_host_reactor(
                     | FuseInboundDatagram::DiscoPong { sender_pub, from, .. } => {
                         if let Some(p) = peers.iter_mut().find(|p| p.info.public_key == sender_pub) {
                             p.endpoint = Some(from);
+                            p.last_heard = Some(StdInstant::now());
                         }
                     }
                     FuseInboundDatagram::WireGuard { from, payload, .. } => {
@@ -1056,6 +1119,7 @@ async fn run_host_reactor(
                             match peer.tunn.decapsulate(Some(from.ip()), &payload, &mut wg_dst) {
                                 TunnResult::WriteToNetwork(reply) => {
                                     peer.endpoint = Some(from);
+                                    peer.last_heard = Some(StdInstant::now());
                                     peer.rx_bytes = peer.rx_bytes.saturating_add(payload.len() as u64);
                                     peer.last_handshake_ms = Some(now_unix_ms());
                                     peer.tx_bytes = peer.tx_bytes.saturating_add(reply.len() as u64);
@@ -1075,6 +1139,7 @@ async fn run_host_reactor(
                                 }
                                 TunnResult::WriteToTunnelV4(plain, _) => {
                                     peer.endpoint = Some(from);
+                                    peer.last_heard = Some(StdInstant::now());
                                     peer.rx_bytes = peer.rx_bytes.saturating_add(payload.len() as u64);
                                     let pkt = plain.to_vec();
                                     // Policy check on TCP SYN before injecting into smoltcp.
@@ -1089,6 +1154,7 @@ async fn run_host_reactor(
                                 }
                                 TunnResult::Done => {
                                     peer.endpoint = Some(from);
+                                    peer.last_heard = Some(StdInstant::now());
                                     peer.rx_bytes = peer.rx_bytes.saturating_add(payload.len() as u64);
                                     break;
                                 }
@@ -1140,8 +1206,34 @@ async fn run_host_reactor(
                     HostCmd::SetLowPower(lp) => {
                         low_power = lp;
                     }
+                    HostCmd::UpdatePeerEndpoints { device_id, endpoints } => {
+                        let now = StdInstant::now();
+                        let can_v6 = transport.supports_ipv6();
+                        if let Some(p) = peers.iter_mut().find(|p| p.info.device_id.eq_ignore_ascii_case(&device_id)) {
+                            let mut eps: Vec<SocketAddr> = Vec::new();
+                            for ep in endpoints {
+                                if (ep.is_ipv4() || can_v6)
+                                    && !ep.ip().is_unspecified()
+                                    && ep.port() != 0
+                                    && !eps.contains(&ep)
+                                {
+                                    eps.push(ep);
+                                }
+                            }
+                            eps.truncate(limits::FUSE_MAX_CANDIDATES);
+                            if eps != p.candidates {
+                                p.candidates = eps;
+                                p.punch_until = Some(now + Duration::from_secs(limits::FUSE_PUNCH_BURST_SECS));
+                            }
+                        }
+                    }
                     HostCmd::NetworkChanged => {
                         let now = StdInstant::now();
+                        for p in &mut peers {
+                            if !p.candidates.is_empty() {
+                                p.punch_until = Some(now + Duration::from_secs(limits::FUSE_PUNCH_BURST_SECS));
+                            }
+                        }
                         stun.reset();
                         if !low_power {
                             stun.start_round(now);
@@ -1305,6 +1397,102 @@ async fn run_host_reactor(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Sends a client WireGuard packet on the current path, or holds it (bounded,
+/// oldest dropped) while the path is still `Offline`.
+async fn send_or_hold(
+    transport: &FuseUdpTransport,
+    ladder: &FusePathLadder,
+    held: &mut VecDeque<Vec<u8>>,
+    pkt: &[u8],
+) {
+    if matches!(ladder.current(), FuseActivePath::Offline) {
+        if held.len() >= limits::FUSE_HELD_WG_PACKETS_MAX {
+            held.pop_front();
+        }
+        held.push_back(pkt.to_vec());
+    } else {
+        let _ = transport.send_wireguard(ladder.current(), pkt).await;
+    }
+}
+
+/// Sends held WireGuard packets once a path exists.
+async fn flush_held(
+    transport: &FuseUdpTransport,
+    ladder: &FusePathLadder,
+    held: &mut VecDeque<Vec<u8>>,
+) {
+    if held.is_empty() || matches!(ladder.current(), FuseActivePath::Offline) {
+        return;
+    }
+    while let Some(pkt) = held.pop_front() {
+        let _ = transport.send_wireguard(ladder.current(), &pkt).await;
+    }
+}
+
+/// Host side of hole punching (M4.16 T13). Per peer:
+/// - during a burst (new candidates or network change): ping every candidate;
+/// - with a live direct endpoint: keepalive ping so NAT / firewall state stays;
+/// - otherwise: ping every candidate every `FUSE_HOST_PUNCH_INTERVAL_SECS`, so
+///   the home router already lets a phone in when it starts sending.
+///
+/// Our outbound ping is what makes the home router (IPv6 SPI firewall or IPv4
+/// NAT) accept the phone's packets from that address.
+async fn host_punch_round(
+    peers: &mut [HostPeerState],
+    transport: &FuseUdpTransport,
+    low_power: bool,
+    now: StdInstant,
+) {
+    let secs = Duration::from_secs;
+    for p in peers.iter_mut() {
+        let fresh = p.last_heard.is_some_and(|t| {
+            now.saturating_duration_since(t) < secs(limits::FUSE_DIRECT_FRESH_SECS)
+        });
+        let since_punch = |every: u64| {
+            p.last_punch
+                .is_none_or(|t| now.saturating_duration_since(t) >= secs(every))
+        };
+        let in_burst = p.punch_until.is_some_and(|t| now < t);
+        if !in_burst {
+            p.punch_until = None;
+        }
+        let targets: Vec<SocketAddr> = if in_burst {
+            let mut t = p.candidates.clone();
+            if let Some(ep) = p.endpoint
+                && !t.contains(&ep)
+            {
+                t.push(ep);
+            }
+            t
+        } else if low_power {
+            Vec::new()
+        } else if fresh {
+            match p.endpoint {
+                Some(ep)
+                    if crate::fuse::classify_endpoint(ep) == FusePathKind::P2pDirect
+                        && since_punch(limits::FUSE_PINHOLE_KEEPALIVE_SECS) =>
+                {
+                    vec![ep]
+                }
+                _ => Vec::new(),
+            }
+        } else if since_punch(limits::FUSE_HOST_PUNCH_INTERVAL_SECS) {
+            p.candidates.clone()
+        } else {
+            Vec::new()
+        };
+        if targets.is_empty() {
+            continue;
+        }
+        p.last_punch = Some(now);
+        for ep in targets {
+            let _ = transport
+                .send_disco_ping(p.info.public_key, ep, random_tx_id())
+                .await;
         }
     }
 }

@@ -132,6 +132,8 @@ pub mod limits {
     pub const FUSE_PINHOLE_KEEPALIVE_SECS: u64 = 25;
     /// A confirmed direct endpoint counts as live this long after its last packet.
     pub const FUSE_DIRECT_FRESH_SECS: u64 = 120;
+    /// Client WireGuard packets held while no path is known yet (first handshake).
+    pub const FUSE_HELD_WG_PACKETS_MAX: usize = 8;
     /// UDP NAT LRU capacity.
     pub const UDP_NAT_CAPACITY: usize = 2048;
     /// UDP NAT idle timeout.
