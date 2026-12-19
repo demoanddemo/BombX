@@ -129,6 +129,9 @@ pub mod limits {
     /// home router's pinhole ready for a phone that starts sending).
     pub const FUSE_HOST_PUNCH_INTERVAL_SECS: u64 = 20;
     /// Keepalive on a confirmed direct P2P path so NAT / firewall state stays open.
+    /// Host keeps a peer's endpoint while packets keep arriving from it;
+    /// Disco from another address takes over only after this much quiet.
+    pub const FUSE_HOST_ENDPOINT_QUIET_SECS: u64 = 10;
     pub const FUSE_PINHOLE_KEEPALIVE_SECS: u64 = 25;
     /// A confirmed direct endpoint counts as live this long after its last packet.
     pub const FUSE_DIRECT_FRESH_SECS: u64 = 120;

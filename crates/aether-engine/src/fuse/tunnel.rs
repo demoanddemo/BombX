@@ -924,9 +924,40 @@ struct HostPeerState {
     punch_until: Option<StdInstant>,
     last_punch: Option<StdInstant>,
     last_heard: Option<StdInstant>,
+    /// When a packet last arrived from `endpoint` itself.
+    endpoint_heard: Option<StdInstant>,
     rx_bytes: u64,
     tx_bytes: u64,
     last_handshake_ms: Option<u64>,
+}
+
+impl HostPeerState {
+    /// WireGuard packets are authenticated: the peer's real current path, so
+    /// they always move the endpoint (WireGuard roaming).
+    fn heard_wireguard(&mut self, from: SocketAddr, now: StdInstant) {
+        self.endpoint = Some(from);
+        self.endpoint_heard = Some(now);
+        self.last_heard = Some(now);
+    }
+
+    /// A client pings every candidate from both its IPv4 and IPv6 sockets, so
+    /// Disco must not flip the endpoint on each ping: it moves the endpoint
+    /// only when there is none or the current one has gone quiet.
+    fn heard_disco(&mut self, from: SocketAddr, now: StdInstant) {
+        self.last_heard = Some(now);
+        if self.endpoint == Some(from) {
+            self.endpoint_heard = Some(now);
+            return;
+        }
+        let quiet = self.endpoint_heard.is_none_or(|t| {
+            now.saturating_duration_since(t)
+                >= Duration::from_secs(limits::FUSE_HOST_ENDPOINT_QUIET_SECS)
+        });
+        if self.endpoint.is_none() || quiet {
+            self.endpoint = Some(from);
+            self.endpoint_heard = Some(now);
+        }
+    }
 }
 
 struct ActiveHostFlow {
@@ -1071,6 +1102,7 @@ async fn run_host_reactor(
                 punch_until: None,
                 last_punch: None,
                 last_heard: None,
+                endpoint_heard: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
                 last_handshake_ms: None,
@@ -1109,8 +1141,7 @@ async fn run_host_reactor(
                     FuseInboundDatagram::DiscoPing { sender_pub, from, .. }
                     | FuseInboundDatagram::DiscoPong { sender_pub, from, .. } => {
                         if let Some(p) = peers.iter_mut().find(|p| p.info.public_key == sender_pub) {
-                            p.endpoint = Some(from);
-                            p.last_heard = Some(StdInstant::now());
+                            p.heard_disco(from, StdInstant::now());
                         }
                     }
                     FuseInboundDatagram::WireGuard { from, payload, .. } => {
@@ -1118,8 +1149,7 @@ async fn run_host_reactor(
                         for peer in &mut peers {
                             match peer.tunn.decapsulate(Some(from.ip()), &payload, &mut wg_dst) {
                                 TunnResult::WriteToNetwork(reply) => {
-                                    peer.endpoint = Some(from);
-                                    peer.last_heard = Some(StdInstant::now());
+                                    peer.heard_wireguard(from, StdInstant::now());
                                     peer.rx_bytes = peer.rx_bytes.saturating_add(payload.len() as u64);
                                     peer.last_handshake_ms = Some(now_unix_ms());
                                     peer.tx_bytes = peer.tx_bytes.saturating_add(reply.len() as u64);
@@ -1138,8 +1168,7 @@ async fn run_host_reactor(
                                     break;
                                 }
                                 TunnResult::WriteToTunnelV4(plain, _) => {
-                                    peer.endpoint = Some(from);
-                                    peer.last_heard = Some(StdInstant::now());
+                                    peer.heard_wireguard(from, StdInstant::now());
                                     peer.rx_bytes = peer.rx_bytes.saturating_add(payload.len() as u64);
                                     let pkt = plain.to_vec();
                                     // Policy check on TCP SYN before injecting into smoltcp.
@@ -1153,8 +1182,7 @@ async fn run_host_reactor(
                                     break;
                                 }
                                 TunnResult::Done => {
-                                    peer.endpoint = Some(from);
-                                    peer.last_heard = Some(StdInstant::now());
+                                    peer.heard_wireguard(from, StdInstant::now());
                                     peer.rx_bytes = peer.rx_bytes.saturating_add(payload.len() as u64);
                                     break;
                                 }
@@ -1190,8 +1218,16 @@ async fn run_host_reactor(
                                 device_id: p.info.device_id.clone(),
                                 display_name: p.info.display_name.clone(),
                                 virtual_ip: p.info.virtual_ip.to_string(),
+                                // A phone that left (or went to sleep) keeps its
+                                // last endpoint; report it offline once quiet.
                                 path_kind: p
                                     .endpoint
+                                    .filter(|_| {
+                                        p.last_heard.is_some_and(|t| {
+                                            t.elapsed()
+                                                < Duration::from_secs(limits::FUSE_DIRECT_FRESH_SECS)
+                                        })
+                                    })
                                     .map(crate::fuse::classify_endpoint)
                                     .unwrap_or(FusePathKind::Offline),
                                 endpoint: p.endpoint.map(|a| a.to_string()),
