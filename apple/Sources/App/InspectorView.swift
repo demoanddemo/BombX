@@ -48,7 +48,7 @@ struct InspectorView: View {
                                         .font(.headline)
                                         .lineLimit(1)
                                     Spacer()
-                                    Text("\(conn.network)")
+                                    Text(String(describing: conn.network))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }

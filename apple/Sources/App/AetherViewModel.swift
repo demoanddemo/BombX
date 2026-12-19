@@ -286,7 +286,7 @@ final class AetherViewModel: ObservableObject {
         )
         self.isBusy = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.addSubscriptionWithOptions(options: normalized)
             }
@@ -309,7 +309,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return }
         self.isBusy = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.refreshSubscription(profileId: profileId)
             }
@@ -412,7 +412,7 @@ final class AetherViewModel: ObservableObject {
         if autoSelectFastest {
             self.smartBanner = "正在智能测速并优选最快节点..."
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.probeAllNodes()
             }
@@ -493,7 +493,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return }
         self.isBusy = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.fetchRemoteRuleset(url: url, name: name)
             }
@@ -550,7 +550,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return }
         self.isBusy = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.dnsLookup(domain: domain, server: server)
             }
@@ -640,7 +640,7 @@ final class AetherViewModel: ObservableObject {
         let sources = GeoDataSources(geoipUrl: geoipUrl, geositeUrl: geositeUrl, asnUrl: asnUrl)
         let profileId = self.activeProfileId
         self.isRefreshingGeoData = true
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { () -> (GeoDataStatus, [NodeView]) in
                 try facade.setGeoDataSources(sources: sources)
                 let status = try facade.refreshGeoData()
@@ -676,7 +676,7 @@ final class AetherViewModel: ObservableObject {
         guard !target.isEmpty else { return }
         isDiagnosingSite = true
         siteDiagnosisError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try facade.diagnoseSite(urlOrDomain: target) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -701,7 +701,7 @@ final class AetherViewModel: ObservableObject {
         self.smartPins = (try? facade.listSmartPins()) ?? []
         self.smartUpgradeCandidates = (try? facade.smartUpgradeCandidates()) ?? []
         self.isLoadingSmartStatus = true
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try facade.smartStatus(groupId: nil) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -858,7 +858,7 @@ final class AetherViewModel: ObservableObject {
 
     func probeSmartNode(nodeId: String) {
         guard let facade else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try facade.probeSmartNode(nodeId: nodeId, testUrl: nil) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -1247,7 +1247,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return }
         self.isBusy = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.activateConfigFile(profileId: profileId)
             }
@@ -1331,7 +1331,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return }
         self.isBusy = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.fetchModuleUrl(url: url)
             }
@@ -1436,7 +1436,7 @@ final class AetherViewModel: ObservableObject {
     /// Runs quietly: failures land in each subscription's report.
     func refreshDueSubscriptions(completion: ((Bool) -> Void)? = nil) {
         guard let facade else { completion?(false); return }
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             let reports = (try? facade.refreshDueSubscriptions()) ?? []
             DispatchQueue.main.async { [weak self] in
                 if !reports.isEmpty { self?.refreshViews() }
@@ -1482,7 +1482,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade else { return }
         self.isBusy = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try facade.refreshAllSubscriptions()
             }
@@ -1572,7 +1572,7 @@ final class AetherViewModel: ObservableObject {
         guard let facade, !isCheckingUnlock else { return }
         self.isCheckingUnlock = true
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try facade.runUnlockCheck() }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -1593,7 +1593,7 @@ final class AetherViewModel: ObservableObject {
         self.isRunningSpeedtest = true
         self.speedtestError = nil
         self.lastError = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try facade.runThroughputSpeedtest() }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -2444,13 +2444,14 @@ final class AetherViewModel: ObservableObject {
             } else {
                 // Ensure the latest merged nodes + active .conf rules + routing mode are
                 // published to shared/current before starting PacketTunnel.
-                if let facade,
-                   let pid = self.activeProfileId
-                       ?? self.subscriptions.first(where: { $0.nodeCount > 0 })?.profileId
-                       ?? self.subscriptions.first?.profileId
-                       ?? self.configFiles.first(where: { $0.isActive })?.profileId
-                       ?? self.configFiles.first?.profileId
-                {
+                let candidates: [String?] = [
+                    self.activeProfileId,
+                    self.subscriptions.first(where: { $0.nodeCount > 0 })?.profileId,
+                    self.subscriptions.first?.profileId,
+                    self.configFiles.first(where: { $0.isActive })?.profileId,
+                    self.configFiles.first?.profileId,
+                ]
+                if let facade, let pid = candidates.compactMap({ $0 }).first {
                     let _ = try? facade.compileAndActivate(profileId: pid)
                 }
                 do {
@@ -2704,7 +2705,7 @@ final class AetherViewModel: ObservableObject {
 
     func refreshScripts() {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         self.isBusy = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2725,7 +2726,7 @@ final class AetherViewModel: ObservableObject {
 
     func testScript(input: ScriptTestInput) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         nonisolated(unsafe) let req = input
         self.isRunningScript = true
         self.lastError = nil
@@ -2746,7 +2747,7 @@ final class AetherViewModel: ObservableObject {
 
     func runScriptNow(name: String) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         self.isRunningScript = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2766,7 +2767,7 @@ final class AetherViewModel: ObservableObject {
 
     func loadScriptStoreKeys() {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try f.listScriptStoreKeys(scriptName: nil) }
             DispatchQueue.main.async {
@@ -2780,7 +2781,7 @@ final class AetherViewModel: ObservableObject {
 
     func clearScriptStore(scriptName: String?) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try f.clearScriptStore(scriptName: scriptName) }
             DispatchQueue.main.async {
@@ -2800,7 +2801,7 @@ final class AetherViewModel: ObservableObject {
 
     func installModuleText(name: String, content: String, sourceUrl: String?) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         self.isBusy = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2823,7 +2824,7 @@ final class AetherViewModel: ObservableObject {
 
     func installModuleFromUrl(url: String, name: String?) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         self.isBusy = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2846,7 +2847,7 @@ final class AetherViewModel: ObservableObject {
 
     func loadModuleDetail(id: String) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try f.moduleDetail(id: id) }
             DispatchQueue.main.async {
@@ -2863,7 +2864,7 @@ final class AetherViewModel: ObservableObject {
 
     func setModuleArguments(id: String, arguments: [ModuleArgumentValue]) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         nonisolated(unsafe) let args = arguments
         self.isBusy = true
         self.lastError = nil
@@ -2886,7 +2887,7 @@ final class AetherViewModel: ObservableObject {
 
     func updateModule(id: String) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         self.isBusy = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2909,7 +2910,7 @@ final class AetherViewModel: ObservableObject {
 
     func updateAllModules() {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         self.isBusy = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2944,7 +2945,7 @@ final class AetherViewModel: ObservableObject {
 
     func importConfigEmbeddedCa(profileId: String) {
         guard let facade else { return }
-        nonisolated(unsafe) let f = facade
+        let f = facade
         self.isBusy = true
         self.lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
