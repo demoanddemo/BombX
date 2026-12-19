@@ -134,15 +134,23 @@ impl FuseStunProber {
             }
             FuseStunServer::Host(host, port) => {
                 tokio::spawn(async move {
-                    let addrs = tokio::time::timeout(
-                        Duration::from_secs(limits::FUSE_STUN_RESOLVE_TIMEOUT_SECS),
-                        tokio::net::lookup_host((host.as_str(), port)),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|it| pick_addrs(it.collect()))
-                    .unwrap_or_default();
+                    // The data plane's direct DNS path, never the system
+                    // resolver: with the tunnel up, the system resolver hands
+                    // out Fake-IPs (198.18.0.0/15) that lead nowhere from the
+                    // tunnel's own sockets.
+                    let limit = Duration::from_secs(limits::FUSE_STUN_RESOLVE_TIMEOUT_SECS);
+                    let (v4, v6) = tokio::join!(
+                        tokio::time::timeout(limit, crate::outbound::resolve_domain_direct(&host)),
+                        tokio::time::timeout(limit, crate::outbound::resolve_bootstrap_v6(&host)),
+                    );
+                    let mut found: Vec<SocketAddr> = Vec::new();
+                    if let Ok(Ok(ip)) = v4 {
+                        found.push(SocketAddr::new(ip, port));
+                    }
+                    if let Ok(Some(ip)) = v6 {
+                        found.push(SocketAddr::new(ip, port));
+                    }
+                    let addrs = pick_addrs(found);
                     if let Ok(mut g) = slot.lock() {
                         *g = Some(addrs);
                     }
@@ -161,6 +169,7 @@ impl FuseStunProber {
             let ready = self.resolved.lock().ok().and_then(|mut g| g.take());
             let Some(addrs) = ready else { return };
             self.resolving = false;
+            let mut sent: Vec<String> = Vec::new();
             for addr in addrs {
                 if addr.is_ipv6() && !transport.supports_ipv6() {
                     continue;
@@ -168,8 +177,18 @@ impl FuseStunProber {
                 let tx = random_tx_id();
                 if transport.send_stun_request(addr, tx).await.is_ok() {
                     self.pending.push((tx, now));
+                    sent.push(addr.to_string());
                 }
             }
+            crate::logfile::event(
+                crate::logfile::Level::Info,
+                &format!(
+                    "引信 STUN：向服务器 #{} 发出 {} 个请求 {:?}",
+                    self.server_idx + 1,
+                    sent.len(),
+                    sent
+                ),
+            );
         }
         let timeout = Duration::from_millis(limits::FUSE_STUN_TIMEOUT_MS);
         self.pending
@@ -177,7 +196,16 @@ impl FuseStunProber {
         if self.pending.is_empty() && !self.resolving {
             if self.round_found {
                 self.round_active = false;
+                let found = self.found.lock().map(|g| g.clone()).unwrap_or_default();
+                crate::logfile::event(
+                    crate::logfile::Level::Info,
+                    &format!("引信 STUN：本机公网地址 {found:?}"),
+                );
             } else {
+                crate::logfile::event(
+                    crate::logfile::Level::Warn,
+                    &format!("引信 STUN：服务器 #{} 没有回应", self.server_idx + 1),
+                );
                 self.server_idx += 1;
                 self.begin_server();
             }

@@ -168,16 +168,37 @@ fn cache_answer(key: String, ip: IpAddr) {
 
 /// Resolves `host` over plain UDP to `servers` (first answer wins).
 async fn resolve_udp(host: &str, servers: &[SocketAddr]) -> Option<IpAddr> {
-    let query = crate::dns::build_query(0xA37E, host, crate::dns::QTYPE_A)?;
+    resolve_udp_qtype(host, servers, crate::dns::QTYPE_A).await
+}
+
+/// Resolves an IPv6 address for `host` through the bootstrap resolvers,
+/// dialed directly (never the system resolver, never a Fake-IP).
+pub(crate) async fn resolve_bootstrap_v6(host: &str) -> Option<IpAddr> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return ip.is_ipv6().then_some(ip);
+    }
+    let servers: Vec<SocketAddr> = BOOTSTRAP_DNS
+        .iter()
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    resolve_udp_qtype(host, &servers, crate::dns::QTYPE_AAAA)
+        .await
+        .filter(IpAddr::is_ipv6)
+}
+
+async fn resolve_udp_qtype(host: &str, servers: &[SocketAddr], qtype: u16) -> Option<IpAddr> {
+    let query = crate::dns::build_query(0xA37E, host, qtype)?;
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
     let mut buf = [0u8; 1500];
     for srv in servers {
         if sock.send_to(&query, srv).await.is_ok()
             && let Ok(Ok((n, _))) =
                 tokio::time::timeout(Duration::from_millis(1200), sock.recv_from(&mut buf)).await
-            && let Some(ip) = buf
-                .get(..n)
-                .and_then(|b| crate::dns::extract_answer_ips(b).into_iter().next())
+            && let Some(ip) = buf.get(..n).and_then(|b| {
+                crate::dns::extract_answer_ips(b)
+                    .into_iter()
+                    .find(|ip| (qtype == crate::dns::QTYPE_AAAA) == ip.is_ipv6())
+            })
         {
             return Some(ip);
         }
