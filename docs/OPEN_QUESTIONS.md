@@ -336,3 +336,23 @@
 - **选项**：(a) M4.15 完成后紧接着做 M4.16；(b) 先做 M4 的 E2EE 同步，再做 M4.16（两者都要 iCloud，可一起开通）。
 - **推荐**：(a)。Q49 选 (a) 时不依赖 E2EE 同步的整套方案，只需要 iCloud 开通。
 - **状态**：已决（2026-12-18，维护者确认按推荐 (a)：M4.15 完成后紧接着做 M4.16）
+
+### Q53 Fuse 用哪个 STUN 服务器拿公网端点（M4.16 追加 T12）
+- **阻塞**：T12。
+- **背景**：打洞要先知道自己在公网上的 IP 和端口。STUN 服务器只看到请求方 IP，不经手任何流量；SPEC §5.4 禁止内置节点、订阅和遥测，但没有提到 STUN。Tailscale 模块用的是控制服务器下发的 DERP STUN。
+- **选项**：(a) 默认 `stun.cloudflare.com:3478`，失败再试 `stun.l.google.com:19302`，设置里可改可关；只在开启 Fuse 且需要公网路径时探测；(b) 默认不填，用户自己填；(c) 不用 STUN，只上报本机 IPv6 全局地址 + 端口（IPv4 公网路径放弃）。
+- **推荐**：(a)。不填就等于默认不能用；IPv6 本机地址照样作为候选一起上报。
+- **状态**：待决
+
+### Q54 Mac Host 怎么及时收到手机的新端点（M4.16 追加 T14）
+- **阻塞**：T14。
+- **背景**：手机切到 5G 后写一条新的 CloudKit 记录，Mac 要尽快读到并开始打洞。读 CloudKit 和写 `fuse_endpoints.bin` 在 App（控制面）里做，Mac 上 App 需要在运行（菜单栏常驻）。
+- **选项**：(a) Host 开启时 App 每 15 s 拉一次 CloudKit 私有库，唤醒/切网时立刻拉；(b) CloudKit 订阅静默推送（需要再开 Push 能力和 `aps-environment`），15 s 轮询兜底；(c) 让 macOS 隧道扩展自己读 CloudKit。
+- **推荐**：(a) 先做，最多约 15 s 延迟；(b) 留作后续优化。(c) 扩展里用 CloudKit 风险大，也违背核重壳薄的分工。
+- **状态**：待决
+
+### Q55 接口怎么加（M4.16 追加 T11 / T14 / T15）
+- **阻塞**：T11。触及 IPC 线格式与 Facade 类型，必须维护者确认。
+- **选项**：(a) IPC v1.7 只追加 `IpcRequest::GetFuseSelfEndpoints` 与 `IpcResponse::FuseSelfEndpoints { endpoints: Vec<String> }`；`export_fuse_signaling_record` 签名不变，`wan_endpoints` 传空时由控制面经 IPC 自动补；`FusePeerInfo` 末尾追加 `direct_hint: Option<String>`（Rust 归纳好的中文诊断）；(b) 新增 Facade 方法 `fuse_self_endpoints()` 让 Swift 自己取再传回去。
+- **推荐**：(a)：Swift 不碰端点逻辑，Facade 只多一个可选字段。
+- **状态**：待决
