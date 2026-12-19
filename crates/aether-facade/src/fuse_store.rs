@@ -1088,7 +1088,10 @@ pub fn direct_failure_hint(i: &DirectHintInput<'_>) -> Option<String> {
                 .to_string(),
         );
     }
-    if i.peer_wan.is_empty() {
+    // A public IPv6 address among the peer's LAN / pairing addresses is
+    // reachable from outside too (no NAT on IPv6), so it counts as public.
+    let peer_public_v6 = has_public_v6(i.peer_lan) || has_public_v6(i.peer_static);
+    if i.peer_wan.is_empty() && !peer_public_v6 {
         return Some(format!(
             "对方没有上报公网地址：确认它开着 BombX、引信已开启并登录了同一个 iCloud。不在同一个局域网时，{PICK_RELAY}"
         ));
@@ -1098,7 +1101,7 @@ pub fn direct_failure_hint(i: &DirectHintInput<'_>) -> Option<String> {
             "本机还没拿到公网地址（STUN 服务器没有回应），稍等片刻会自动重试。也{PICK_RELAY}"
         ));
     }
-    if has_public_v6(i.self_wan) && has_public_v6(i.peer_wan) {
+    if has_public_v6(i.self_wan) && (has_public_v6(i.peer_wan) || peer_public_v6) {
         return Some(format!(
             "已经向对方打洞，但没有收到回应，多半是家里路由器的防火墙挡住了入站 UDP。可以在路由器里放行 UDP 51821，或者{PICK_RELAY}"
         ));
@@ -1163,6 +1166,10 @@ mod direct_hint_tests {
         assert!(unknown.contains("扫码配对"));
         let no_peer_wan = direct_failure_hint(&input("offline", v6_self, none, lan, None)).unwrap();
         assert!(no_peer_wan.contains("没有上报公网地址"));
+        // The peer's public IPv6 among its LAN addresses is enough: no
+        // "no public address" hint, the firewall hint instead.
+        let v6_lan = direct_failure_hint(&input("offline", v6_self, none, v6_peer, None)).unwrap();
+        assert!(v6_lan.contains("UDP 51821"));
         let no_self = direct_failure_hint(&input("offline", none, v6_peer, lan, None)).unwrap();
         assert!(no_self.contains("STUN"));
         let firewall = direct_failure_hint(&input("offline", v6_self, v6_peer, lan, None)).unwrap();
