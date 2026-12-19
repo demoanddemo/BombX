@@ -116,6 +116,36 @@ public enum FuseCloudSync {
         }
     }
 
+    /// Fetches the records of known devices by record ID. Unlike a query this
+    /// needs no queryable index on `recordName`, which CloudKit does not create
+    /// by itself, so paired devices keep syncing on a fresh container.
+    public static func fetchRecords(deviceIds: [String]) async -> Result<[String], FuseCloudSyncError> {
+        guard isCloudKitEnabled else {
+            return .failure(.notConfigured)
+        }
+        let ids = deviceIds.filter { !$0.isEmpty }.map { CKRecord.ID(recordName: "fuse-\($0)") }
+        guard !ids.isEmpty else { return .success([]) }
+        let container = CKContainer(identifier: containerIdentifier)
+        if let accountErr = await checkAccountStatus(container: container) {
+            return .failure(accountErr)
+        }
+        do {
+            let results = try await container.privateCloudDatabase.records(for: ids)
+            var payloads: [String] = []
+            for (_, result) in results {
+                if case .success(let record) = result,
+                   let raw = record[payloadField] as? String,
+                   !raw.isEmpty
+                {
+                    payloads.append(raw)
+                }
+            }
+            return .success(payloads)
+        } catch {
+            return .failure(.cloudKitFailed(error.localizedDescription))
+        }
+    }
+
     /// Deletes this device's record from the user's private CloudKit DB (best-effort).
     public static func deleteRecord(deviceId: String) async {
         guard isCloudKitEnabled else { return }

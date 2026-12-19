@@ -2208,7 +2208,17 @@ final class AetherViewModel: ObservableObject {
                 fusePublishPending = !Self.fuseRecordHasWanEndpoints(record)
             }
         }
-        if case .success(let records) = await FuseCloudSync.fetchAllRecords(),
+        // Known peers by record ID (works without a CloudKit index), plus the
+        // query for devices not paired yet (needs the recordName index).
+        var records: [String] = []
+        let peerIds = fusePeers.map(\.deviceId)
+        if case .success(let byId) = await FuseCloudSync.fetchRecords(deviceIds: peerIds) {
+            records.append(contentsOf: byId)
+        }
+        if case .success(let all) = await FuseCloudSync.fetchAllRecords() {
+            records.append(contentsOf: all.filter { !records.contains($0) })
+        }
+        if !records.isEmpty,
            let merged = try? facade.importFuseSignalingRecords(recordsJson: records)
         {
             if let live = try? facade.getFuseStatus() {
