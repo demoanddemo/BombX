@@ -2396,21 +2396,38 @@ final class AetherViewModel: ObservableObject {
                     return
                 }
             }
+            // Paired devices by record ID (needs no CloudKit index), plus the
+            // query that finds unpaired devices once the recordName index exists.
+            let peerIds = await MainActor.run { self.fusePeers.map(\.deviceId) }
+            var records: [String] = []
+            var byIdFailure: FuseCloudSyncError?
+            switch await FuseCloudSync.fetchRecords(deviceIds: peerIds) {
+            case .success(let byId): records.append(contentsOf: byId)
+            case .failure(let err): byIdFailure = err
+            }
+            var queryFailed = false
             switch await FuseCloudSync.fetchAllRecords() {
-            case .success(let records):
-                await MainActor.run {
-                    do {
-                        let merged = try facade.importFuseSignalingRecords(recordsJson: records)
-                        self.fusePeers = merged
-                        self.fuseSyncMessage = "云同步完成（\(merged.count) 台设备）"
-                        self.lastError = nil
-                    } catch {
-                        self.fuseSyncMessage = "同步解析失败：\(describeError(error))"
-                    }
+            case .success(let all): records.append(contentsOf: all.filter { !records.contains($0) })
+            case .failure: queryFailed = true
+            }
+            let failure = byIdFailure
+            let onlyById = queryFailed && failure == nil
+            let nothingWorked = queryFailed && (failure != nil || peerIds.isEmpty)
+            await MainActor.run {
+                if nothingWorked {
+                    self.fuseSyncMessage = failure?.localizedDescriptionZh
+                        ?? "还没有配对的设备：先扫码配对一次，之后会自动同步。"
+                    return
                 }
-            case .failure(let err):
-                await MainActor.run {
-                    self.fuseSyncMessage = err.localizedDescriptionZh
+                do {
+                    let merged = try facade.importFuseSignalingRecords(recordsJson: records)
+                    self.fusePeers = (try? facade.getFuseStatus()) ?? merged
+                    self.fuseSyncMessage = onlyById
+                        ? "已同步已配对的 \(merged.count) 台设备（新设备请扫码配对）"
+                        : "云同步完成（\(merged.count) 台设备）"
+                    self.lastError = nil
+                } catch {
+                    self.fuseSyncMessage = "同步解析失败：\(describeError(error))"
                 }
             }
         }
