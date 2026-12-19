@@ -576,7 +576,17 @@ impl FuseRuntime {
                 {
                     for snap in list {
                         let key = snap.device_id.to_ascii_lowercase();
-                        by_id.entry(key).or_insert(snap);
+                        // A device can be both our Host peer (it dials us) and a
+                        // Client peer (we dial it). Show whichever side is live,
+                        // preferring the Host side when both are.
+                        match by_id.get(&key) {
+                            Some(existing)
+                                if existing.path_kind != FusePathKind::Offline
+                                    && snap.path_kind == FusePathKind::Offline => {}
+                            _ => {
+                                by_id.insert(key, snap);
+                            }
+                        }
                     }
                 }
 
